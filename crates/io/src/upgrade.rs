@@ -1,6 +1,6 @@
 //! The upgrade of a frozen format version to the next one, when the next one
 //! only adds: a change of the parsed `document.json` before the newer
-//! version's types read it. Versions 4 and 5 (`v4.rs`, `v5.rs`) each hold
+//! version's types read it. Versions 4, 5 and 6 (`v4.rs`, `v5.rs`, `v6.rs`) each hold
 //! only the lists of what the version after them adds; this module applies
 //! them:
 //!

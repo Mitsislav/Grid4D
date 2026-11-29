@@ -1274,7 +1274,7 @@ workflow, then characters, simulation, nodes, speed and the pipeline.
 | v1.1 | 15 | Materials, UVs and textures | Image textures on every channel, UVs on everything, a UV editor with unwrapping, textures in the viewport and the render, glTF / OBJ materials in and out |
 | v1.2 | 16 | Render quality | Area lights, sky and HDRI, glass and transmission, depth of field, motion blur, render passes, a denoiser, a render queue |
 | v1.3 | 17 | Modelling 2 | Booleans, Symmetry, Instance and Connect objects, soft selection, slide, knife variants, edge creases, more deformers |
-| v1.4 | 18 | Fields and motion graphics 2 | Layered fields for effectors, deformers and selections; vertex maps; a dozen effectors; Matrix, text cloning, Fracture, Tracer |
+| v1.4 | 18 | Fields and motion graphics 2 | Layered fields for effectors, deformers and selections; vertex maps; a dozen effectors; Matrix, text cloning, Fracture, Trails |
 | v1.5 | 19 | Sculpting and painting | Brushes on a multi-resolution mesh, masks, symmetry; vertex colour and weight painting |
 | v1.6 | 20 | Characters and animation 2 | Joints, skinning, weights, IK, constraints, pose morphs; a dope sheet and motion layers; skinned glTF |
 | v1.7 | 21 | Simulation 2 | Particles and forces, cloth and soft bodies (XPBD), ropes; caches on disk |
@@ -1709,7 +1709,7 @@ signature, strong enough for broadcast-style work without a single key:
 **fields** that say *where and how much* (shapes, noise, formulas, pictures,
 layered and remapped), one field list driving effectors, deformers and
 vertex maps; a dozen **effectors**; and the objects that turn anything into
-clones — **Matrix**, **text clones**, **Fracture**, **Tracer**, a Cloner on
+clones — **Matrix**, **text clones**, **Fracture**, **Trails**, a Cloner on
 splines and surfaces. Everything undoable, saved, rendered, within the
 frame budget, and in our own words (R2, R8).
 
@@ -1800,7 +1800,7 @@ frame budget, and in our own words (R2, R8).
   `CloneData` in reused per-Cloner buffers. A **Clone Selection tag** on a
   Cloner keeps a set of clone indices (picked with a selection tool in
   the viewport); an effector may be restricted to it.
-* **Effectors** (working names, reviewed under R8 in 18.1), all with the
+* **Effectors** (names reviewed under R8 in 18.1, see below), all with the
   shared parameters (strength, position / rotation / scale / colour /
   weight / visibility, a field list, a clone selection):
   * **Picture** — a texture read at each clone's UV or position drives
@@ -1810,7 +1810,7 @@ frame budget, and in our own words (R2, R8).
     (a curve);
   * **Time** — the change grows with time (per second);
   * **Look At** — clones turned towards an object or the camera;
-  * **Push Apart** — overlapping clones pushed away or hidden (a radius,
+  * **Spacing** — overlapping clones pushed away or hidden (a radius,
     a few iterations; a spatial grid, deterministic);
   * **Volume** — clones inside (or outside) an object's closed mesh
     changed (the BVH's inside test);
@@ -1832,26 +1832,31 @@ frame budget, and in our own words (R2, R8).
     in the bounds with a seed, or an object's points) — D51. Inner faces
     get their own material slot; pieces can be **Dynamics** bodies
     (`BodyKey::Clone`) for shatter-and-fall;
-  * **Tracer** — a **curve generator** (D45) of trails: the paths of
+  * **Trails** — a **curve generator** (D45) of trails: the paths of
     objects or clones over the last frames (time-dependent, D49), or
     clones joined in index order; a Sweep turns it into tubes.
 * **Point Offsets** (from 17.9): edits made on a deformed mesh kept as
   per-point offsets in a deformer-like object applied at the end of the
   chain.
 * **Time-dependent results** (D49): Delay and Decay field layers, the
-  Delay effector and the Tracer need earlier frames. They are stepped from
+  Delay effector and Trails need earlier frames. They are stepped from
   the start frame and cached per frame in editor state — like the
   simulation cache (`ui::simulation::Sim`) and beside it — keyed by their
   inputs, fed to evaluation as per-frame history; renders take a replay
   copy; jumping backwards recomputes from the start within a frame budget.
   Without such objects nothing changes: evaluation stays a pure function
   of the frame.
-* **Names (R2, R8)**: "motion graphics", never another product's brand
-  term; plain names for the general ideas (Field, Noise, Formula, Picture,
-  Step, Time, Delay, Volume, Matrix, Fracture, Vertex Map); our own where
-  the reference's name is its own (**Look At**, **Push Apart**, **Copy
-  From**, **Text Clones**, **Tracer** reviewed in 18.1). Shortcuts stay
-  unbound until verified.
+* **Names (R2, R8, reviewed in 18.1)**: "motion graphics", never another
+  product's brand term; plain words kept for the general ideas (Field and
+  its shapes, Noise, Formula, Random, Solid, Clamp, Remap, Quantize,
+  Invert, Delay, Decay, Step, Time, Volume, Matrix, Fracture, Honeycomb,
+  Vertex Map); where the reference's name is its own, Grid4D uses
+  another: **Picture** (its Shader field and effector), **Look At** (its
+  Target effector), **Spacing** (its Push Apart effector), **Along
+  Spline** (its Spline effector), **Copy From** (its Inheritance effector),
+  **Text Clones** (its motion-graphics Text), **Clone Selection** (its
+  selection tag), **Trails** (its Tracer), **Point Offsets** (17.1).
+  Shortcuts stay unbound until verified.
 * **Scripts and plugins**: the script API learns field objects, field
   lists and the new kinds through its existing setters (`docs/scripting.md`
   examples tested); a plugin deformer receives its per-point strengths
@@ -1866,14 +1871,14 @@ frame budget, and in our own words (R2, R8).
 
 | Step | Size | Work |
 |------|------|------|
-| 18.1 | M | Specs (`field-basics.md` — shapes, remap, layers and blending —, `field-sources.md` — random, noise, formula, picture —, `vertex-map.md`, `mograph-cloner-2.md`, `mograph-effectors-2.md`, `mograph-matrix-text.md`, `mograph-fracture.md`, `mograph-tracer.md`, `mograph-history.md`, `deformer-point-offsets.md`, `app-format-v7.md`); the names reviewed (R8); `.g4d` v7 (`v6.rs` read-only with `ADDED` / `NEW_VALUES`, `v7.rs`, `FILE_FORMAT.md`, golden fixtures, fuzz and property tests); a motion-graphics budget measured (10 000 clones under effectors, a field on a 100 000-point deformer) |
+| 18.1 | M | Specs (`field-basics.md` — shapes, remap, layers and blending —, `field-sources.md` — random, noise, formula, picture —, `vertex-map.md`, `mograph-cloner-2.md`, `mograph-effectors-2.md`, `mograph-matrix-text.md`, `mograph-fracture.md`, `mograph-trails.md`, `mograph-history.md`, `deformer-point-offsets.md`, `app-format-v7.md`); the names reviewed (R8); `.g4d` v7 (`v6.rs` read-only with `ADDED` / `NEW_VALUES`, `v7.rs`, `FILE_FORMAT.md`, golden fixtures, fuzz and property tests); a motion-graphics budget measured (10 000 clones under effectors, a field on a 100 000-point deformer) |
 | 18.2 | L | **Fields core**: `grid4d_geom::field` (shapes, `Remap`, layers, blend modes, batched sampling), `grid4d_geom::noise`, the **Formula** language (D48: parser, checker, compiled stack program, fuzzed); field objects in scene / eval (outlines, picking); the effectors' falloff replaced by field lists (v6 falloffs → inline layers); the Fields tab; the value preview in the viewport |
 | 18.3 | M | **Fields everywhere**: deformers weighted per point by a field list (plugin deformers too); **Vertex Map tags** (stored and field-made, carried by `Rebuilt::carry`, deformers restricted to one, to a point selection by a threshold); the **Picture** field (pictures handed to evaluation, D44); **Point Offsets** |
 | 18.4 | M | **Cloner 2**: Along Spline, On Surface (by area), Honeycomb; per-clone data (colour, weight, visibility, UV) in reused buffers; the **Clone Selection tag** and its viewport tool; effectors restricted to a selection |
-| 18.5 | L | **Effectors**: Picture, Formula, Step, Time, Look At, Push Apart, Volume, Along Spline, Copy From — each with field lists and selections, drawn and picked, in the random-command test |
+| 18.5 | L | **Effectors**: Picture, Formula, Step, Time, Look At, Spacing, Volume, Along Spline, Copy From — each with field lists and selections, drawn and picked, in the random-command test |
 | 18.6 | M | **Matrix** (placements only; a source for Object mode, Copy From and Look At) and **Text Clones** (letters, words or lines as extruded clones) |
 | 18.7 | L | **Fracture**: connected parts; Voronoi cells (D51) cut exactly and closed, inner faces with their own material slot, cached by inputs; pieces as clones under effectors and as Dynamics bodies |
-| 18.8 | L | **Time-dependent results** (D49): the history cache in editor state (stepped, keyed, replayed by renders); **Delay** / **Decay** field layers, the **Delay** effector, the **Tracer** (trails as a curve generator, Sweep-able) |
+| 18.8 | L | **Time-dependent results** (D49): the history cache in editor state (stepped, keyed, replayed by renders); **Delay** / **Decay** field layers, the **Delay** effector, **Trails** (a curve generator, Sweep-able) |
 | 18.9 | S | The manual's motion-graphics chapters with pictures, the walkthrough and an acceptance test, the budget re-measured; release v1.4 (`.g4d` v7 frozen) |
 
 ### Acceptance
@@ -1882,9 +1887,9 @@ A user makes a 10-second logo reveal without keys on the clones: the
 title is **Text Clones** whose letters fly in one after another as a
 **Linear field** sweeps across them (a Plain effector) with a **Delay**
 effector's overshoot; a ring of spheres is a Cloner **Along Spline**,
-coloured by a **Picture** effector and kept apart by **Push Apart**; a
+coloured by a **Picture** effector and kept apart by **Spacing**; a
 slab is **Fractured** into 100 Voronoi pieces that a **Sphere field**
-pushes out and **Dynamics** lets fall; **Tracer** trails of a few pieces
+pushes out and **Dynamics** lets fall; **Trails** of a few pieces
 are **Swept** into glowing tubes; a **Bend** deformer acts only where a
 **Noise field**'s **vertex map** lets it; a **Formula** effector waves a
 **Matrix** grid whose placements a second Cloner fills with cubes. Scrubbing back and forth gives the
@@ -2075,7 +2080,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D46 | The file format in 1.4 | `.g4d` v7 holds Phase 18's data (field objects and lists, the new effectors and objects, Cloner modes, vertex-map and clone-selection tags, deformer field lists, Point Offsets); `v6.rs` read-only listing what v7 adds, migrated as JSON; v6 falloffs become one inline field layer; additive until 1.4 ships, then frozen | Phase 18 |
 | D47 | Fields | Pure functions in `grid4d_geom::field` sampled in batches (no allocation in steady state); field *objects* are ordinary scene objects referenced by `NodeId` from field lists, beside inline shapes and modifier layers; one `FieldList` type serves effectors, deformers (a per-point strength mixed in the chain, plugins included) and vertex maps | Phase 18 |
 | D48 | Formulas | Our own small expression language in `grid4d-geom` (numbers, variables, arithmetic, comparisons, a fixed set of functions), parsed and checked once, compiled to a stack program and run per point or clone — not Rhai per point (speed, determinism, no sandbox needed); errors shown with their place in the Attribute Manager; fuzzed | Phase 18 |
-| D49 | Time-dependent results | Delay / Decay layers, the Delay effector and the Tracer read earlier frames from a history stepped from the start frame and cached per frame in editor state, keyed by its inputs, like the simulation cache (D12); renders take a replay copy; without such objects evaluation stays a pure function of the frame | Phase 18 |
+| D49 | Time-dependent results | Delay / Decay layers, the Delay effector and Trails read earlier frames from a history stepped from the start frame and cached per frame in editor state, keyed by its inputs, like the simulation cache (D12); renders take a replay copy; without such objects evaluation stays a pure function of the frame | Phase 18 |
 | D50 | Vertex maps | A Vertex Map tag holding a weight per point (stored and carried by `Rebuilt::carry`) or made live by a field list; deformers can be restricted to one; the base for weight painting (Phase 19) and skin weights (Phase 20) | Phase 18 |
 | D51 | Fracture | Connected parts by the topology; Voronoi cells as convex solids intersected with the input through the exact Boolean (D39), so every piece is closed and its inner faces are known; pieces cached by inputs and seeds, drawn as clones | Phase 18 |
 | R5 | Scope against capacity | The suites Grid4D is compared with have large teams. Ship one phase per minor release in the order above; a phase may be cut, never the rules (undo, tests, docs, the frame budget) | ongoing |
@@ -2084,12 +2089,15 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R8 | Feature names | Other products' feature names are often trademarks; every new feature gets a plain, descriptive name of our own (reviewed with R2 at each release) | ongoing |
 | R9 | Live generators under a drag | A Boolean or Reduce rebuilt on every frame of an input's drag can drop the viewport below its budget; measured from 17.1, and if one rebuild exceeds its share the drag shows the last result and rebuilds on release (said in the status bar). 17.3: built — a generator whose last rebuild took over 33 ms keeps its result while any pointer button is held | Phase 17 |
 | R10 | Fields on the hot path | Every clone or point samples every layer each frame: 10 000 clones × a few layers, or 100 000 deformed points, must stay within the frame budget — batched sampling, layers skipped outside their bounds, results kept while nothing they read changes; measured from 18.1 and guarded by `steady_frame.rs` | Phase 18 |
-| R11 | Scrubbing history | Jumping backwards through Delay, Decay or a Tracer recomputes from the start frame; stepped within a frame budget like the simulation, with progress in the status bar; a scene without them pays nothing | Phase 18 |
+| R11 | Scrubbing history | Jumping backwards through Delay, Decay or Trails recomputes from the start frame; stepped within a frame budget like the simulation, with progress in the status bar; a scene without them pays nothing | Phase 18 |
 
 ---
 
 **Next action:** Phase 17 (modelling 2, v1.3) is complete and released
-(2026-11-26). Phase 18 (fields and motion graphics 2, v1.4) is planned in
-detail (2026-11-29, decisions D46 – D51, risks R10 – R11): next is step
-18.1 — its specs, the names reviewed (R8), `.g4d` v7 and the
-motion-graphics budget measured.
+(2026-11-26). Phase 18 (fields and motion graphics 2, v1.4) started on
+2026-11-29: 18.1 is done (eleven specs in `docs/reference/`, the names
+reviewed, `.g4d` v7 written with version 6 frozen and upgraded as JSON, the
+motion-graphics budget measured and targets set in `docs/performance.md`).
+Next: 18.2 — the fields core (`grid4d_geom::field`, the noise moved, the
+Formula language), field objects, the effectors' falloffs replaced by field
+lists, the Fields tab.

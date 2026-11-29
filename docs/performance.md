@@ -378,6 +378,37 @@ stack per point. It now visits the nearer child first, with a fixed stack
 (65 ms at 20 cm; 24 ms at 2 cm, where decals and shrink-wrapped shells
 are). The search's cost grows with how far the points travel.
 
+## Motion graphics (Grid4D 1.4, step 18.1: before Phase 18)
+
+`cargo run --release -p grid4d-eval --example motion_budget` times what
+today's clones and deformers cost, so the field lists of steps 18.2 – 18.3
+have numbers to keep (risk R10). Measured on 2026-11-29 on the reference
+machine (release build), medians of a frame of playback (`set_frame` +
+`update`, the viewport's Evaluation part), steady over three runs:
+
+| What | A frame |
+|------|---------|
+| 10 000 clones (a moving Cloner's grid of cubes), no effector | 0.88 – 0.90 ms |
+| … under one effector (Plain, a moving Sphere falloff) | 0.98 – 0.99 ms |
+| … under two (Plain, Random) | 1.03 – 1.07 ms |
+| … under three (Plain, Random, Plain with rotation) | 1.13 – 1.16 ms |
+| A four-layer field list on 10 000 points by hand — sphere, box, linear, value noise, blended (the floor under 18.2's sampling) | 0.17 ms |
+| A Bend on an editable sphere of 99 906 points, moving | 5.7 – 5.9 ms |
+| A sphere field weighting it by hand — the points' values and the mix of bent and unbent points (the floor under 18.3) | 0.31 – 0.36 ms |
+
+An effector costs about 0.1 ms per 10 000 clones today (its built-in
+falloff included), and a whole four-layer list done by hand costs less than
+two effectors. The targets Phase 18's specs set from these (re-measured when
+each step lands; the viewport's whole frame for 10 000 objects is 6.2 –
+6.7 ms, so these leave the 60 fps budget room):
+
+| Case | Target |
+|------|--------|
+| 10 000 clones under three effectors, each with a four-layer field list | ≤ 3 ms of evaluation a frame |
+| A deformer on 100 000 points weighted by a two-layer field list | ≤ 1.5 × the deformer alone (≈ 9 ms) |
+| A Vertex Map made by a field on 100 000 points | ≤ 2 ms a frame while its field moves; nothing when nothing moves |
+| Every one | idle frames: no sampling, no allocation (the steady-frame test gains 10 000 clones under three effectors and a four-layer list) |
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

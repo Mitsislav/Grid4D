@@ -127,3 +127,14 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 17.6 – 17.7 | [`modeling-tools-2.md`](modeling-tools-2.md) — Slide, Plane Cut, Polygon Pen, Extrude along Spline, Mirror, Array, Bevel's custom profile and mitres | implemented 2026-11-25 |
 | 17.8 | [`modeling-creases-normals.md`](modeling-creases-normals.md) — edge creases (semi-sharp rules), hard edges, weighted normals (replaces the planned `modeling-sds-weights.md`) | implemented 2026-11-25 |
 | 17.9 | [`deformer-2.md`](deformer-2.md) — Wrap, Follow Spline, Displace (pictures in evaluation), Project to Surface, Smooth, Explode, Point Offsets | implemented 2026-11-25 (Point Offsets moved to 1.4) |
+| 18.1 | [`app-format-v7.md`](app-format-v7.md) — `.g4d` version 7: what Phase 18 adds by step, reading version 6 (fields dropped, new values refused, effectors' falloffs converted from 18.2) | implemented 2026-11-29 (the container; each later step adds its data) |
+| 18.2 | [`field-basics.md`](field-basics.md) — field objects and shapes, remapping, field lists: layers, blend modes, opacity; one list for effectors, deformers and vertex maps | draft 2026-11-29 |
+| 18.2 – 18.3 | [`field-sources.md`](field-sources.md) — Random, Noise (value and gradient), Formula (our expression language), Picture | draft 2026-11-29 |
+| 18.3 | [`vertex-map.md`](vertex-map.md) — the Vertex Map tag: stored or made by fields, carried through modelling, deformers restricted to one | draft 2026-11-29 |
+| 18.3 | [`deformer-point-offsets.md`](deformer-point-offsets.md) — edits on a deformed mesh kept as per-point offsets | draft 2026-11-29 |
+| 18.4 | [`mograph-cloner-2.md`](mograph-cloner-2.md) — Along Spline, On Surface, Honeycomb; clone data (colour, weight, visibility, UV); the Clone Selection tag | draft 2026-11-29 |
+| 18.5 | [`mograph-effectors-2.md`](mograph-effectors-2.md) — shared effector parameters; Picture, Formula, Step, Time, Look At, Spacing, Volume, Along Spline, Copy From; the names reviewed (R8) | draft 2026-11-29 |
+| 18.6 | [`mograph-matrix-text.md`](mograph-matrix-text.md) — the Matrix (placements only) and Text Clones (letters, words or lines as extruded clones) | draft 2026-11-29 |
+| 18.7 | [`mograph-fracture.md`](mograph-fracture.md) — pieces from children, connected parts or Voronoi cells (cut exactly), inner faces, Dynamics | draft 2026-11-29 |
+| 18.8 | [`mograph-history.md`](mograph-history.md) — the history cache, the Delay effector, Delay and Decay field layers | draft 2026-11-29 |
+| 18.8 | [`mograph-trails.md`](mograph-trails.md) — Trails: paths of objects and clones, or clones joined, as a curve generator | draft 2026-11-29 |

@@ -12,10 +12,10 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 18 — Fields and motion graphics 2 (v1.4): planned in detail (2026-11-29) |
-| Last step done | 17.10b — release 1.3.0 prepared; Phase 17 complete (2026-11-26) |
-| Next step | 18.1 — the specs, the names reviewed (R8), `.g4d` v7, the motion-graphics budget measured |
-| Tests | 1057 (and 25 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's and the deformers' pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Current phase | 18 — Fields and motion graphics 2 (v1.4): started 2026-11-29 |
+| Last step done | 18.1 — the specs, the names reviewed, `.g4d` v7, the motion-graphics budget (2026-11-29) |
+| Next step | 18.2 — the fields core: `grid4d_geom::field`, the noise, the Formula language, field objects, effectors' falloffs as field lists, the Fields tab |
+| Tests | 1061 (and 25 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's and the deformers' pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
 
@@ -3566,6 +3566,51 @@ risks R5 – R8 go with it.
   an object refers to others, and textures are remapped for Environments.
 - **"Include" with nothing listed** lights nothing, as the words say; the
   default (Exclude, empty) lights everything and needs no bit.
+
+---
+
+## Phase 18 — Fields and motion graphics 2 (2026-11-29 – )
+
+| Step | What was built | Tests |
+|------|----------------|-------|
+| — | Phase 18 planned in detail (`docs/IMPLEMENTATION_PLAN.md`): fields (shapes, sources, layers and blending) for effectors, deformers and vertex maps; Vertex Map and Clone Selection tags; the Cloner's Along Spline, On Surface and Honeycomb; nine effectors; Matrix, Text Clones, Fracture, Trails; Point Offsets; the history cache; `.g4d` v7; decisions D46 – D51, risks R10 – R11 | 1057 |
+| 18.1 | Eleven specs (the format version 7, field basics, field sources, the Vertex Map, Point Offsets, the Cloner 2, the effectors 2, Matrix and Text Clones, Fracture, the history cache with Delay and Decay, Trails), written from the reference's pages that load (fields, field layers and blending, remapping, the Random and Formula fields, the Push Apart, Delay, Inheritance, Formula, Step and Time effectors, the Vertex Map tag, the Tracer, Fracture, Text and Matrix objects); the names reviewed (R8: Picture, Look At, Spacing, Along Spline, Copy From, Text Clones, Clone Selection, Trails); `.g4d` version 7 written (version 6's module moved to `v7.rs`; `v6.rs` now only lists what version 7 adds; versions 3 – 6 upgraded one at a time); `FILE_FORMAT.md` for version 7, golden `demo_v7.g4d` / `full_v7.g4d`, the version 6 fixtures frozen and checked to read exactly as before, the property tests relabel documents as version 6 too; the motion-graphics budget measured (`grid4d-eval` example `motion_budget`, `docs/performance.md`) and targets set for field lists on clones, deformers and vertex maps | 1061 |
+
+**18.1 — Specs, the format version 7, the motion-graphics budget**
+
+*Problems and solutions:*
+- **The fourth move of the format, now routine.** Version 6's module
+  became `v7.rs` as in 15.1, 16.1 and 17.1; since 17.1 the upgrade
+  mechanism is shared (`upgrade.rs`), so the new `v6.rs` is only its two
+  (still empty) lists and an `upgrade` function, and `lib.rs` gains one
+  more step in the chain. Two tests inside the moved module relabelled
+  `"version": 6` to older versions; they now start from 7 and also check
+  that the same document labelled 6 reads the same.
+- **A frozen number in a test.** Phase 17's acceptance test asserted the
+  format version equals 6; it now asserts at least 6 (in a `const` block,
+  so clippy does not call it a constant assertion).
+- **The reference's manual is a script.** Its pages render only in a
+  browser, and fetching them returned an empty shell; the in-app browser
+  loaded the manual's table of contents and the pages by their resource
+  names (`FLINEAR`, `OEPUSHAPART`, …), and their main text was read there.
+  The pages for the Cloner's modes, the selection tag, the cell fracture
+  and the correction deformer were not found; those specs say so and
+  describe the features by what they do, with options of our own.
+- **Names.** Plain words stay where they name the general idea (Field,
+  Noise, Formula, Step, Time, Volume, Delay, Decay, Matrix, Fracture,
+  Honeycomb, Vertex Map); the reference's own names are replaced —
+  Picture (Shader), Look At (Target), Spacing (Push Apart), Along Spline
+  (Spline), Copy From (Inheritance), Text Clones, Clone Selection, Trails
+  (Tracer).
+- **What to measure before fields exist.** A playing scene whose Cloner
+  does not move does no work at all (evaluation is skipped for an
+  unchanged revision and frame), so the first "no effector" line read
+  0 ms; the Cloner itself now moves, so every line builds its 10 000 clones
+  every frame (0.9 ms; each effector adds about 0.1 ms). The floors under
+  the field lists are done by hand with the same batching the specs ask
+  for: four layers on 10 000 points 0.17 ms, a sphere field weighting a
+  Bend on 100 000 points 0.3 ms beside the Bend's own 5.8 ms. The targets
+  follow from them.
 
 ---
 

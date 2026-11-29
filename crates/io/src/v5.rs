@@ -1,4 +1,5 @@
-//! Format version 5 (Grid4D 1.2), frozen: read only, through version 6.
+//! Format version 5 (Grid4D 1.2), frozen: read only, through version 6
+//! (and from there through version 7, `v6.rs`).
 //!
 //! Version 6 keeps version 5's layout and only adds to it, so a version 5
 //! `document.json` is read by turning it into a version 6 one ([`upgrade`], a

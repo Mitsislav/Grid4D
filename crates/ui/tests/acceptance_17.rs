@@ -515,12 +515,13 @@ fn phase_17_a_product_shell_modelled_saved_and_rendered() {
     assert_eq!(grid4d_io::to_bytes(&e.doc).unwrap(), end, "redone to the end");
     check_deformers(&e.doc);
 
-    // 11. Saved as version 6, it opens the same.
+    // 11. Saved (as version 6 in 1.3; the current version since), it opens
+    // the same.
     let path = dir.join("shell.g4d");
     grid4d_io::save(&e.doc, &path).unwrap();
     let again = grid4d_io::load(&path).unwrap();
     assert_eq!(grid4d_io::to_bytes(&again).unwrap(), end);
-    assert_eq!(grid4d_io::FORMAT_VERSION, 6);
+    const { assert!(grid4d_io::FORMAT_VERSION >= 6) };
 
     // 12. The scene renders.
     let look = glam::camera::rh::view::look_at_mat4(Vec3::new(0.0, 300.0, -700.0), Vec3::ZERO, Vec3::Y);

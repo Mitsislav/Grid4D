@@ -5,6 +5,17 @@ Notable changes to Grid4D, newest first. Versions follow
 opens every file of the same major version; the plugin and script interfaces
 may grow in a minor version and change only in a major one.
 
+## [Unreleased]
+
+Grid4D 1.4 in development: fields and motion graphics (planned: fields that
+shape where effectors and deformers act, vertex maps, new Cloner modes and
+effectors, Matrix, Text Clones, Fracture, Trails).
+
+- **Files** — documents are saved in `.g4d` format version 7. It holds
+  nothing new yet; Grid4D 1.4's features will add to it until 1.4 is
+  released. Every earlier file opens unchanged; Grid4D 1.3 cannot open
+  version 7 files and says they come from a newer Grid4D.
+
 ## [1.3.0] - 2026-11-26
 
 Modelling: live Booleans, Symmetry, Instances, Join and Reduce; Spline

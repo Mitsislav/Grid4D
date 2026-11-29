@@ -1,17 +1,20 @@
 # The `.g4d` file format
 
 The specification of Grid4D's document files, so that other programs can read
-and write them. This describes **format version 6**, which Grid4D 1.3
-writes (**frozen**). Version 5 (Grid4D 1.2, **frozen**), version 4
+and write them. This describes **format version 7**, which Grid4D 1.4
+writes (in development: it grows additively until 1.4 is released). Version
+6 (Grid4D 1.3, **frozen**), version 5 (Grid4D 1.2, **frozen**), version 4
 (Grid4D 1.1, **frozen**) and version 3 (Grid4D 1.0, **frozen**) are the same
 format without the later versions' additions — see
+[Version 7 and version 6](#version-7-and-version-6),
 [Version 6 and version 5](#version-6-and-version-5),
 [Version 5 and version 4](#version-5-and-version-4),
 [Version 4 and version 3](#version-4-and-version-3) and
 [Versions](#versions).
 
-> Version 6 was completed with Grid4D 1.3 (2026-11-26) and is **frozen**:
-> it never changes; later data will come in a version 7. Version 5 was
+> Version 7 grows with Phase 18 (fields and motion graphics) and will be
+> frozen with Grid4D 1.4. Version 6 was completed with Grid4D 1.3
+> (2026-11-26) and is **frozen**: it never changes. Version 5 was
 > completed with Grid4D 1.2 (2026-11-09) and version 4 with Grid4D 1.1
 > (2026-11-07); they never change either.
 
@@ -38,7 +41,7 @@ The top level:
 ```json
 {
   "format": "grid4d",
-  "version": 5,
+  "version": 7,
   "document": { … },
   "meshes": [ { "points": 8, "faces": 6, "corners": 24, "uvs": false } ]
 }
@@ -47,7 +50,7 @@ The top level:
 | Field | Type | Meaning |
 |-------|------|---------|
 | `format` | string | Always `"grid4d"` |
-| `version` | integer | `5` (`4` or `3` for an older file) |
+| `version` | integer | `7` (`6`, `5`, `4` or `3` for an older file) |
 | `document` | object | The document (below) |
 | `meshes` | array | One entry per `meshes/<n>.bin`, in order: its numbers of `points`, `faces`, `corners` and whether it has `uvs` |
 
@@ -332,6 +335,23 @@ memory). Indices out of range, a parent index not smaller than the object's
 own, mesh faces pointing past their points, and numbers that are not finite
 make the file invalid.
 
+## Version 7 and version 6
+
+Version 7 keeps everything about version 6 — the container, every field and
+its meaning — and only adds to it. What it adds (Grid4D 1.4, Phase 18):
+
+| Addition | Since |
+|----------|-------|
+| nothing yet but the version number | step 18.1 |
+
+A version 6 file is read as a version 7 file with the version number
+changed, minus any field this table lists; a `type` or other value version 7
+adds to a closed set stays an error in a version 6 file, as it was for
+Grid4D 1.3. A version 7 file that uses none of the additions is a valid
+version 6 file once its `version` says `6`. (From step 18.2 one old field
+gets a new form: an effector's `falloff` is read from a version 6 file and
+written as a field list; this section will say how.)
+
 ## Version 6 and version 5
 
 Version 6 keeps everything about version 5 — the container, every field and
@@ -405,11 +425,13 @@ its `version` says `3`.
 | 3 | the zip archive above, `"format": "grid4d"`; Grid4D 1.0 | yes, converted when opened |
 | 4 | the same archive with version 4's additions; Grid4D 1.1 (frozen) | yes, converted when opened |
 | 5 | the same archive with version 5's additions; Grid4D 1.2 (frozen) | yes, converted when opened |
-| 6 | the same archive with version 6's additions; Grid4D 1.3 (frozen) | yes; written |
+| 6 | the same archive with version 6's additions; Grid4D 1.3 (frozen) | yes, converted when opened |
+| 7 | the same archive with version 7's additions; Grid4D 1.4 (in development) | yes; written |
 
 A version grows during development only by optional fields and new types.
 **From Grid4D 1.0 a released version never changes:** new data means a new
 version number, written by newer Grid4Ds and converted from every older
 version when opened. A Grid4D refuses files with a version newer than it
 knows, with a message naming both versions (Grid4D 1.0 refuses version 4
-files this way, Grid4D 1.1 version 5 files, Grid4D 1.2 version 6 files).
+files this way, Grid4D 1.1 version 5 files, Grid4D 1.2 version 6 files,
+Grid4D 1.3 version 7 files).
