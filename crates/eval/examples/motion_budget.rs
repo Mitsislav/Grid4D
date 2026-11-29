@@ -14,6 +14,9 @@
 //!   no effector, then under one, two and three effectors (Plain, Random,
 //!   Plain, each with a Sphere falloff and moving, so every clone changes
 //!   every frame);
+//! * **10 000 clones under three effectors with four-layer field lists**
+//!   (step 18.2: a sphere, a moving Box field object, a linear ramp and a
+//!   noise, blended);
 //! * **what a field list adds per clone** — the floor under 18.2's sampling:
 //!   10 000 points through four layers by hand (a sphere, a box, a linear
 //!   ramp and a value noise, each blended), no allocation;
@@ -35,6 +38,7 @@ use grid4d_geom::{
     cloner::{Cloner, GridArray, Layout},
     deform::Bend,
     effector::{Effector, Falloff, FalloffShape},
+    field::{Blend, Field, FieldKind, FieldLayer, LayerSource, NoiseField, Shape, ShapeField},
     primitives,
 };
 use grid4d_scene::{Axis, Components, Curve, Document, Key, MeshHandle, Node, NodeId, ObjectKind, Param, Track};
@@ -78,23 +82,48 @@ fn playback(doc: &Document, frames: usize) -> Duration {
 }
 
 /// A Cloner of 10 000 cubes under the first `effectors` of Plain, Random and
-/// Plain, each with a moving Sphere falloff.
-fn clones(effectors: usize) -> Result<(usize, Duration), Box<dyn Error>> {
+/// Plain, each with a moving Sphere falloff (a 1.3 falloff's field list) or,
+/// `layered`, a four-layer field list: a sphere, a moving Box field object
+/// (Max), a linear ramp (Multiply) and a noise (Add, half opacity).
+fn clones(effectors: usize, layered: bool) -> Result<(usize, Duration), Box<dyn Error>> {
     let mut doc = Document::new("clones");
     let mut ids: Vec<NodeId> = Vec::new();
+    let mut boxed = Node::new("Box Field", ObjectKind::Field(Field::shape(Shape::Box)));
+    boxed.data.tracks.push(rising());
+    let boxed = doc.scene.insert(boxed);
     for k in 0..effectors {
         let mut effector = if k == 1 { Effector::random() } else { Effector::plain() };
-        effector.falloff = Falloff {
+        effector.use_rotation = k == 2;
+        effector.rotation = Vec3::new(0.5, 0.0, 0.0);
+        let mut fields = Falloff {
             shape: FalloffShape::Sphere,
             size: Vec3::splat(800.0),
             soft: 0.8,
-        };
-        effector.use_rotation = k == 2;
-        effector.rotation = Vec3::new(0.5, 0.0, 0.0);
+        }
+        .to_fields();
+        if layered {
+            let linear = FieldKind::Shape(ShapeField {
+                size: Vec3::splat(2000.0),
+                ..ShapeField::of(Shape::Linear)
+            });
+            fields
+                .layers
+                .push(FieldLayer::new(LayerSource::Object(boxed), Blend::Max));
+            fields.layers.push(FieldLayer::new(
+                LayerSource::Inline(Field::new(linear)),
+                Blend::Multiply,
+            ));
+            let mut noise = FieldLayer::new(
+                LayerSource::Inline(Field::new(FieldKind::Noise(NoiseField::default()))),
+                Blend::Add,
+            );
+            noise.opacity = 0.5;
+            fields.layers.push(noise);
+        }
         let kind = if k == 1 {
-            ObjectKind::RandomEffector(effector)
+            ObjectKind::RandomEffector { effector, fields }
         } else {
-            ObjectKind::PlainEffector(effector)
+            ObjectKind::PlainEffector { effector, fields }
         };
         let mut node = Node::new("Effector", kind);
         node.data.tracks.push(rising());
@@ -244,16 +273,89 @@ fn field_floor_deformer() -> (usize, Duration) {
     (before.len(), runs)
 }
 
+/// One layer of each kind sampled on 10 000 points (`grid4d_geom::field::sample`).
+fn layer_costs() -> Vec<(&'static str, Duration)> {
+    use grid4d_geom::field::{Context, FormulaField, NoiseType, Resolved, ResolvedSource, Scratch, sample};
+    let points: Vec<Vec3> = (0..10_000u16)
+        .map(|i| {
+            let (x, y, z) = (i % 25, (i / 25) % 16, i / 400);
+            Vec3::new(f32::from(x), f32::from(y), f32::from(z)) * 80.0 - Vec3::new(1000.0, 600.0, 1000.0)
+        })
+        .collect();
+    let value_noise = NoiseField {
+        noise: NoiseType::Value,
+        ..NoiseField::default()
+    };
+    let one_octave = NoiseField {
+        octaves: 1,
+        ..NoiseField::default()
+    };
+    let cases: [(&'static str, Field, Option<glam::Mat4>); 7] = [
+        ("sphere", Field::shape(Shape::Sphere), None),
+        (
+            "box, a field object (a matrix)",
+            Field::shape(Shape::Box),
+            Some(glam::Mat4::from_translation(Vec3::X)),
+        ),
+        ("linear", Field::shape(Shape::Linear), None),
+        (
+            "gradient noise, 3 octaves",
+            Field::new(FieldKind::Noise(NoiseField::default())),
+            None,
+        ),
+        (
+            "gradient noise, 1 octave",
+            Field::new(FieldKind::Noise(one_octave)),
+            None,
+        ),
+        (
+            "value noise, 3 octaves",
+            Field::new(FieldKind::Noise(value_noise)),
+            None,
+        ),
+        (
+            "formula 0.5 + 0.5 * sin(x / 50 + t * 2)",
+            Field::new(FieldKind::Formula(FormulaField::default())),
+            None,
+        ),
+    ];
+    let (mut values, mut scratch) = (Vec::new(), Scratch::default());
+    cases
+        .into_iter()
+        .map(|(name, field, matrix)| {
+            let layers = [Resolved {
+                source: ResolvedSource::Field(field, matrix),
+                blend: Blend::Normal,
+                opacity: 1.0,
+            }];
+            let time = median(31, || {
+                sample(&layers, &points, Context::default(), &mut values, &mut scratch);
+                black_box(values.first().copied());
+            });
+            (name, time)
+        })
+        .collect()
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     println!("Motion-graphics budget (medians, a frame of playback)");
     for effectors in 0..=3 {
-        let (count, time) = clones(effectors)?;
+        let (count, time) = clones(effectors, false)?;
         println!("  {count} clones under {effectors} effector(s): {} a frame", ms(time));
     }
+    let (count, time) = clones(3, true)?;
+    println!(
+        "  {count} clones under 3 effectors, each with a four-layer field list: {} a frame",
+        ms(time)
+    );
     println!(
         "  a four-layer field list on 10 000 points, by hand (the floor): {}",
         ms(field_floor_clones())
     );
+    println!("  one layer on 10 000 points:");
+    for (name, time) in layer_costs() {
+        println!("    {name:<42} {}", ms(time));
+    }
     let (points, time) = deformer()?;
     println!("  a Bend on a sphere of {points} points, moving: {} a frame", ms(time));
     let (points, time) = field_floor_deformer();

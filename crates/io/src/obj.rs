@@ -614,8 +614,9 @@ fn texts(
             | ObjectKind::SplineBoolean(_)
             | ObjectKind::Reduce(_)
             | ObjectKind::Cloner { .. }
-            | ObjectKind::PlainEffector(_)
-            | ObjectKind::RandomEffector(_)
+            | ObjectKind::PlainEffector { .. }
+            | ObjectKind::RandomEffector { .. }
+            | ObjectKind::Field(_)
             | ObjectKind::Bend(_)
             | ObjectKind::Twist(_)
             | ObjectKind::Taper(_)

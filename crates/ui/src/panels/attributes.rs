@@ -15,7 +15,11 @@ use grid4d_geom::deformers::{
     AxisDirection, Displace, DisplaceDirection, DisplaceMapping, DisplaceSource, Explode, FollowSpline, PathFit,
     ProjectMode, Smooth, Wrap, WrapShape,
 };
-use grid4d_geom::effector::{Effector, FalloffShape};
+use grid4d_geom::effector::Effector;
+use grid4d_geom::field::{
+    Blend, Contour, Field, FieldKind, FormulaField, Interpolation as FieldInterpolation, LayerSource, Modifier,
+    NoiseField, NoiseSpace, NoiseType, RandomField, Remap, Shape as FieldShape, ShapeField,
+};
 use grid4d_geom::loops::WalkOptions;
 use grid4d_geom::primitives::MAX_SEGMENTS;
 use grid4d_geom::soft::{Falloff as SoftFalloff, SoftDistance, SoftSelection};
@@ -53,6 +57,8 @@ enum Tab {
     #[default]
     Coord,
     Object,
+    /// An effector's field list.
+    Fields,
 }
 
 impl Tab {
@@ -62,6 +68,7 @@ impl Tab {
             Self::Basic => key("Edit Basic Properties"),
             Self::Coord => key("Edit Coordinates"),
             Self::Object => key("Edit Object Properties"),
+            Self::Fields => key("Edit Fields"),
         }
     }
 }
@@ -154,6 +161,7 @@ impl AttributesPanel {
                                     .iter()
                                     .find(|(node, _)| *node == id)
                                     .map(|&(_, note)| note),
+                                preview: editor.field_preview,
                             };
                             self.node_ui(ui, doc, id, shown, &mut editor.commands);
                         }
@@ -372,6 +380,7 @@ impl AttributesPanel {
             selection_len,
             keying,
             note,
+            preview,
         } = shown;
         // Widgets edit a copy; the scene is only written (and its revision only
         // bumped) when a value actually changed, so idle frames stay idle.
@@ -433,14 +442,20 @@ impl AttributesPanel {
         });
         ui.add_space(4.0);
 
-        // Tab buttons.
+        // Tab buttons (Fields only for an object with a field list).
+        let has_fields = data.kind.fields().is_some();
+        if self.tab == Tab::Fields && !has_fields {
+            self.tab = Tab::Object;
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (tab, label) in [
+            let tabs = [
                 (Tab::Basic, key("Basic")),
                 (Tab::Coord, key("Coord.")),
                 (Tab::Object, key("Object")),
-            ] {
+                (Tab::Fields, key("Fields")),
+            ];
+            for (tab, label) in tabs.into_iter().filter(|(t, _)| *t != Tab::Fields || has_fields) {
                 let button = Button::new(tr(label))
                     .selected(self.tab == tab)
                     .min_size(Vec2::new(64.0, 20.0));
@@ -460,6 +475,9 @@ impl AttributesPanel {
                 if fit {
                     commands.push(EditorCommand::FitToParent(id));
                 }
+            }
+            Tab::Fields => {
+                label = fields_tab(ui, &mut data, keying, &doc.scene, id, preview, commands).unwrap_or(label);
             }
         }
         self.finish_node_edit(ui, doc, id, &data, label, commands);
@@ -722,6 +740,8 @@ struct Shown {
     keying: Keying,
     /// What the object's generator has to say about its result.
     note: Option<GeneratorNote>,
+    /// The effector whose field values the viewport shows.
+    preview: Option<NodeId>,
 }
 
 /// The Object tab at the current frame (`keying`): the parameters as they are
@@ -1097,8 +1117,12 @@ fn object_tab(
                     effector_list_rows(ui, effectors, scene);
                 }
             }
-            ObjectKind::PlainEffector(effector) => effector_rows(ui, k, effector, false),
-            ObjectKind::RandomEffector(effector) => effector_rows(ui, k, effector, true),
+            ObjectKind::PlainEffector { effector, .. } => effector_rows(ui, k, effector, false),
+            ObjectKind::RandomEffector { effector, .. } => effector_rows(ui, k, effector, true),
+            ObjectKind::Field(field) => {
+                field_rows(ui, k, field, true);
+                hint_row(ui, "Add it to an effector's Fields");
+            }
             ObjectKind::SplinePrimitive(primitive) => spline_rows(ui, k, primitive),
             ObjectKind::Text(text) => text_rows(ui, k, text),
             ObjectKind::Sky(sky) => {
@@ -2802,8 +2826,8 @@ fn group_row(ui: &mut Ui, group: &mut String) {
     ui.end_row();
 }
 
-/// A Plain or Random effector: Strength, the changes it makes, its colour and
-/// falloff.
+/// A Plain or Random effector: Strength, the changes it makes, its colour
+/// (where it works is its Fields tab).
 fn effector_rows(ui: &mut Ui, k: &mut KeyRows, effector: &mut Effector, random: bool) {
     strength_row(ui, k, &mut effector.strength);
     if random {
@@ -2839,27 +2863,421 @@ fn effector_rows(ui: &mut Ui, k: &mut KeyRows, effector: &mut Effector, random: 
         widgets::colour_button(ui, &mut effector.color);
         ui.end_row();
     }
-    let falloff = &mut effector.falloff;
-    attr_label(ui, "Falloff", LABEL_WIDTH);
-    egui::ComboBox::from_id_salt("grid4d.attr.effector.falloff")
-        .selected_text(tr(falloff.shape.label()))
-        .show_ui(ui, |ui| {
-            for option in FalloffShape::ALL {
-                ui.selectable_value(&mut falloff.shape, option, tr(option.label()));
-            }
-        });
-    ui.end_row();
-    if falloff.shape != FalloffShape::Infinite {
-        for (axis, label) in ["Size . X", "Size . Y", "Size . Z"].into_iter().enumerate() {
-            length_row(ui, k, label, &mut falloff.size[axis]);
-        }
-        if falloff.shape != FalloffShape::Linear {
-            percent_row(ui, k, "Soft Edge", &mut falloff.soft);
-        }
-    }
+    hint_row(ui, "Where it works: its Fields tab (empty: everywhere)");
     ui.label("");
     ui.label(RichText::new(tr("Add it to a Cloner's Effectors")).color(p().text_dim));
     ui.end_row();
+}
+
+/// A field's settings (a field object's Object tab, or an inline layer's in
+/// a Fields tab): its shape or source, then its remapping. `keyed_remap`:
+/// the remap's Strength row gets its key button (a field object's own).
+fn field_rows(ui: &mut Ui, k: &mut KeyRows, field: &mut Field, keyed_remap: bool) {
+    match &mut field.kind {
+        FieldKind::Shape(shape) => {
+            let mut kind = shape.shape;
+            choice_row(ui, "Shape", &mut kind, &FieldShape::ALL, |s| tr(s.label()));
+            if kind != shape.shape {
+                *shape = ShapeField { shape: kind, ..*shape };
+            }
+            if shape.shape != FieldShape::Radial {
+                for (axis, label) in ["Size . X", "Size . Y", "Size . Z"].into_iter().enumerate() {
+                    length_row(ui, k, label, &mut shape.size[axis]);
+                }
+            }
+            match shape.shape {
+                FieldShape::Torus => plain_length_row(ui, "Pipe Radius", &mut shape.pipe, 0.0),
+                FieldShape::Radial => {
+                    let mut none = KeyRows::default();
+                    angle_row(ui, &mut none, "Start Angle", &mut shape.start, -36_000.0..=36_000.0);
+                    angle_row(ui, &mut none, "End Angle", &mut shape.end, -36_000.0..=36_000.0);
+                }
+                FieldShape::Linear | FieldShape::Sphere | FieldShape::Box | FieldShape::Cylinder | FieldShape::Cone => {
+                }
+            }
+            if !matches!(shape.shape, FieldShape::Linear | FieldShape::Radial) {
+                percent_row(ui, &mut KeyRows::default(), "Fade", &mut shape.fade);
+            }
+            choice_row(
+                ui,
+                "Interpolation",
+                &mut shape.interpolation,
+                &FieldInterpolation::ALL,
+                |i| tr(i.label()),
+            );
+        }
+        FieldKind::Random(random) => bounded_count_row(ui, "Seed", &mut random.seed, 0, 9_999_999),
+        FieldKind::Noise(noise) => {
+            choice_row(ui, "Noise", &mut noise.noise, &NoiseType::ALL, |n| tr(n.label()));
+            choice_row(ui, "Space", &mut noise.space, &NoiseSpace::ALL, |n| tr(n.label()));
+            plain_length_row(ui, "Scale", &mut noise.scale, NoiseField::MIN_SCALE);
+            for (axis, label) in [key("Relative X"), key("Relative Y"), key("Relative Z")]
+                .into_iter()
+                .enumerate()
+            {
+                unbounded_percent_row(ui, label, &mut noise.relative[axis], 0.01);
+            }
+            bounded_count_row(ui, "Octaves", &mut noise.octaves, 1, grid4d_geom::noise::MAX_OCTAVES);
+            attr_label(ui, "Speed", LABEL_WIDTH);
+            let field = ui
+                .add_sized(
+                    [FIELD_WIDTH, 19.0],
+                    DragValue::new(&mut noise.speed).speed(0.01).range(-100.0..=100.0),
+                )
+                .on_hover_text(tr("Noise cells per second: the noise moves by itself"));
+            name_field(ui, &field, "Speed");
+            ui.end_row();
+            bounded_count_row(ui, "Seed", &mut noise.seed, 0, 9_999_999);
+        }
+        FieldKind::Formula(formula) => formula_rows(ui, formula),
+    }
+    remap_rows(ui, k, &mut field.remap, keyed_remap);
+}
+
+/// The formula errors' messages as the interface translates them (the same
+/// as `grid4d_geom::formula::ERROR_KEYS`; a test keeps them equal).
+const FORMULA_ERRORS: [&str; 18] = [
+    key("longer than {0} characters"),
+    key("unexpected {0}"),
+    key("`{0}` is not a number"),
+    key("write `&&` for “and”"),
+    key("write `||` for “or”"),
+    key("write `==` to compare"),
+    key("unexpected `{0}`"),
+    key("expected `{0}`, found {1}"),
+    key("nested too deeply"),
+    key("the formula ends too soon"),
+    key("`{0}` is a function: write `{0}(…)`"),
+    key("unknown name `{0}`"),
+    key("`{0}` takes one to three values, not {1}"),
+    key("unknown function `{0}`"),
+    key("`{0}` takes no values, not {1}"),
+    key("`{0}` takes one value, not {1}"),
+    key("`{0}` takes two values, not {1}"),
+    key("`{0}` takes three values, not {1}"),
+];
+
+/// A Formula field's formula (checked as it is typed) and its Frequency.
+fn formula_rows(ui: &mut Ui, formula: &mut FormulaField) {
+    attr_label(ui, "Formula", LABEL_WIDTH);
+    let mut text = formula.formula.source().to_owned();
+    let field = ui
+        .add_sized([FIELD_WIDTH * 1.8, 19.0], TextEdit::singleline(&mut text))
+        .on_hover_text(tr(
+            "Variables: x y z u v index count t frame value f pi; functions: sin cos min max clamp mix noise …",
+        ));
+    name_field(ui, &field, "Formula");
+    if text != formula.formula.source() {
+        *formula = FormulaField {
+            frequency: formula.frequency,
+            ..FormulaField::new(&text)
+        };
+    }
+    ui.end_row();
+    if let Some(error) = formula.formula.error() {
+        let args: Vec<&dyn std::fmt::Display> = error.args.iter().map(|a| a as &dyn std::fmt::Display).collect();
+        // Translated through the interface's own list of the messages.
+        let text = FORMULA_ERRORS
+            .iter()
+            .find(|k| **k == error.key)
+            .copied()
+            .unwrap_or(error.key);
+        let message = trf("Column {0}: {1}", &[&error.column, &trf(text, &args)]);
+        ui.label("");
+        ui.label(RichText::new(message).color(p().warning));
+        ui.end_row();
+    }
+    attr_label(ui, "Frequency", LABEL_WIDTH);
+    let field = ui.add_sized([FIELD_WIDTH, 19.0], DragValue::new(&mut formula.frequency).speed(0.01));
+    name_field(ui, &field, "Frequency");
+    ui.end_row();
+}
+
+/// A field's (or a Remap modifier's) remapping.
+fn remap_rows(ui: &mut Ui, k: &mut KeyRows, remap: &mut Remap, keyed: bool) {
+    check_row(ui, "Remap", &mut remap.enabled);
+    if !remap.enabled {
+        return;
+    }
+    let mut none = KeyRows::default();
+    strength_row(ui, if keyed { k } else { &mut none }, &mut remap.strength);
+    check_row(ui, "Invert", &mut remap.invert);
+    percent_row(ui, &mut none, "Inner Offset", &mut remap.inner_offset);
+    percent_row(ui, &mut none, "Outer Offset", &mut remap.outer_offset);
+    signed_percent_row(ui, "Min", &mut remap.min);
+    signed_percent_row(ui, "Max", &mut remap.max);
+    check_row(ui, "Clamp Min", &mut remap.clamp_min);
+    check_row(ui, "Clamp Max", &mut remap.clamp_max);
+    let curve = matches!(remap.contour, Contour::Curve(_));
+    let mut choice = match remap.contour {
+        Contour::None => 0usize,
+        Contour::Steps(_) => 1,
+        Contour::Curve(_) => 2,
+    };
+    let options: &[usize] = if curve { &[0, 1, 2] } else { &[0, 1] };
+    choice_row(ui, "Contour", &mut choice, options, |i| {
+        tr(Contour::LABELS.get(i).copied().unwrap_or("None"))
+    });
+    remap.contour = match (choice, &remap.contour) {
+        (1, Contour::Steps(n)) => Contour::Steps(*n),
+        (1, _) => Contour::Steps(4),
+        (2, contour) => contour.clone(),
+        _ => Contour::None,
+    };
+    if let Contour::Steps(steps) = &mut remap.contour {
+        bounded_count_row(ui, "Steps", steps, 2, 100);
+    }
+}
+
+/// A modifier layer's settings.
+fn modifier_rows(ui: &mut Ui, modifier: &mut Modifier) {
+    match modifier {
+        Modifier::Solid(value) => percent_row(ui, &mut KeyRows::default(), "Value", value),
+        Modifier::Clamp { min, max } => {
+            signed_percent_row(ui, "Min", min);
+            signed_percent_row(ui, "Max", max);
+        }
+        Modifier::Remap(remap) => remap_rows(ui, &mut KeyRows::default(), remap, false),
+        Modifier::Quantize(steps) => bounded_count_row(ui, "Steps", steps, 2, 100),
+        Modifier::Invert => hint_row(ui, "1 − the value below"),
+    }
+}
+
+/// The name a layer shows in its list: its field object's, or its field's or
+/// modifier's (translated).
+fn layer_name(layer: &grid4d_scene::FieldLayer, scene: &Scene) -> String {
+    match &layer.source {
+        LayerSource::Object(id) => scene
+            .get(*id)
+            .map_or_else(|| tr("Missing object").to_owned(), |n| n.data.name.clone()),
+        LayerSource::Inline(_) | LayerSource::Modifier(_) => tr(layer.label().unwrap_or("Layer")).to_owned(),
+    }
+}
+
+/// An effector's Fields tab: its layers from the top (the last applied) to
+/// the bottom, each switched, blended and faded here; the selected layer's
+/// settings below; menus to add fields and modifiers. Edits go through the
+/// object at the current frame like the Object tab's (its first inline
+/// shape's Size keyed, where a 1.3 falloff's size was).
+fn fields_tab(
+    ui: &mut Ui,
+    data: &mut NodeData,
+    keying: Keying,
+    scene: &Scene,
+    id: NodeId,
+    preview: Option<NodeId>,
+    commands: &mut CommandQueue,
+) -> Option<&'static str> {
+    let frame = keying.frame;
+    let shown = data.kind_at(frame).into_owned();
+    let mut edited = shown.clone();
+    let mut keys = KeyRows::new(data, &shown, frame);
+    let selected_id = ui.make_persistent_id(("grid4d.attr.fields.selected", id));
+    let mut selected: usize = ui.data(|d| d.get_temp(selected_id)).unwrap_or(usize::MAX);
+    section_heading(ui, "Fields");
+    if let Some(list) = edited.fields_mut() {
+        if list.layers.is_empty() {
+            hint_row_plain(ui, "No fields: the effector works everywhere, fully");
+        }
+        let count = list.layers.len();
+        let mut action: Option<(usize, i32)> = None;
+        Grid::new("grid4d.attr.fields.list")
+            .num_columns(6)
+            .spacing([4.0, 3.0])
+            .show(ui, |ui| {
+                for index in (0..count).rev() {
+                    let Some(layer) = list.layers.get_mut(index) else {
+                        continue;
+                    };
+                    let name = layer_name(layer, scene);
+                    let on = ui.checkbox(&mut layer.enabled, "");
+                    name_field(ui, &on, "Enabled");
+                    let row = ui.selectable_label(selected == index, &name);
+                    if row.clicked() {
+                        selected = index;
+                    }
+                    egui::ComboBox::from_id_salt(("grid4d.attr.fields.blend", index))
+                        .width(78.0)
+                        .selected_text(tr(layer.blend.label()))
+                        .show_ui(ui, |ui| {
+                            for blend in Blend::ALL {
+                                ui.selectable_value(&mut layer.blend, blend, tr(blend.label()));
+                            }
+                        });
+                    let mut percent = layer.opacity * 100.0;
+                    let opacity = ui.add_sized(
+                        [52.0, 19.0],
+                        DragValue::new(&mut percent).speed(0.5).range(0.0..=100.0).suffix(" %"),
+                    );
+                    name_field(ui, &opacity, "Opacity");
+                    if opacity.changed() {
+                        layer.opacity = percent / 100.0;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 1.0;
+                        if ui
+                            .add_enabled(index + 1 < count, Button::new("+"))
+                            .on_hover_text(tr("Move up (applied later)"))
+                            .clicked()
+                        {
+                            action = Some((index, 1));
+                        }
+                        if ui
+                            .add_enabled(index > 0, Button::new("−"))
+                            .on_hover_text(tr("Move down (applied earlier)"))
+                            .clicked()
+                        {
+                            action = Some((index, -1));
+                        }
+                        if ui.button("×").on_hover_text(tr("Remove the layer")).clicked() {
+                            action = Some((index, 0));
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        match action {
+            Some((index, 0)) if index < list.layers.len() => {
+                list.layers.remove(index);
+                selected = usize::MAX;
+            }
+            Some((index, 1)) if index + 1 < list.layers.len() => {
+                list.layers.swap(index, index + 1);
+                selected = index + 1;
+            }
+            Some((index, -1)) if index > 0 && index < list.layers.len() => {
+                list.layers.swap(index, index - 1);
+                selected = index - 1;
+            }
+            _ => {}
+        }
+        ui.horizontal(|ui| {
+            ui.menu_button(tr("Add Field"), |ui| {
+                for (label, field) in [
+                    (key("Linear"), Field::shape(FieldShape::Linear)),
+                    (key("Sphere"), Field::shape(FieldShape::Sphere)),
+                    (key("Box"), Field::shape(FieldShape::Box)),
+                    (key("Cylinder"), Field::shape(FieldShape::Cylinder)),
+                    (key("Cone"), Field::shape(FieldShape::Cone)),
+                    (key("Torus"), Field::shape(FieldShape::Torus)),
+                    (key("Radial"), Field::shape(FieldShape::Radial)),
+                    (key("Random"), Field::new(FieldKind::Random(RandomField::default()))),
+                    (key("Noise"), Field::new(FieldKind::Noise(NoiseField::default()))),
+                    (key("Formula"), Field::new(FieldKind::Formula(FormulaField::default()))),
+                ] {
+                    if ui.button(tr(label)).clicked() {
+                        let blend = list.next_blend();
+                        list.layers
+                            .push(grid4d_scene::FieldLayer::new(LayerSource::Inline(field), blend));
+                        selected = list.layers.len() - 1;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                ui.label(RichText::new(tr("Field objects")).color(p().text_dim));
+                let mut any = false;
+                for (field_id, node) in scene.iter().filter(|(_, n)| n.data.kind.is_field()) {
+                    any = true;
+                    if ui.button(&node.data.name).clicked() {
+                        let blend = list.next_blend();
+                        list.layers
+                            .push(grid4d_scene::FieldLayer::new(LayerSource::Object(field_id), blend));
+                        selected = list.layers.len() - 1;
+                        ui.close();
+                    }
+                }
+                if !any {
+                    ui.label(RichText::new(tr("None in the scene (Create › Field)")).color(p().text_dim));
+                }
+            });
+            ui.menu_button(tr("Add Modifier"), |ui| {
+                for modifier in Modifier::defaults() {
+                    if ui.button(tr(modifier.label())).clicked() {
+                        list.layers.push(grid4d_scene::FieldLayer::new(
+                            LayerSource::Modifier(modifier),
+                            Blend::Normal,
+                        ));
+                        selected = list.layers.len() - 1;
+                        ui.close();
+                    }
+                }
+            });
+            let showing = preview == Some(id);
+            if ui
+                .add(Button::new(tr("Show Values")).selected(showing))
+                .on_hover_text(tr(
+                    "Colours the clones by the fields' value in the view (blue 0, yellow 1)",
+                ))
+                .clicked()
+            {
+                commands.push(EditorCommand::PreviewFields((!showing).then_some(id)));
+            }
+        });
+        // The selected layer's settings.
+        let first_shape = list.layers.iter().position(|l| {
+            matches!(
+                l.source,
+                LayerSource::Inline(Field {
+                    kind: FieldKind::Shape(_),
+                    ..
+                })
+            )
+        });
+        if let Some(layer) = list.layers.get_mut(selected) {
+            section_heading(ui, "Layer");
+            Grid::new("grid4d.attr.fields.layer")
+                .num_columns(3)
+                .spacing([6.0, 4.0])
+                .show(ui, |ui| match &mut layer.source {
+                    LayerSource::Inline(field) => {
+                        let mut none = KeyRows::default();
+                        let k = if first_shape == Some(selected) {
+                            &mut keys
+                        } else {
+                            &mut none
+                        };
+                        field_rows(ui, k, field, false);
+                    }
+                    LayerSource::Modifier(modifier) => modifier_rows(ui, modifier),
+                    LayerSource::Object(object) => {
+                        attr_label(ui, "Field Object", LABEL_WIDTH);
+                        let current = scene
+                            .get(*object)
+                            .map_or(key("Missing object"), |n| n.data.name.as_str());
+                        egui::ComboBox::from_id_salt("grid4d.attr.fields.object")
+                            .selected_text(tr(current))
+                            .show_ui(ui, |ui| {
+                                for (field_id, node) in scene.iter().filter(|(_, n)| n.data.kind.is_field()) {
+                                    ui.selectable_value(object, field_id, &node.data.name);
+                                }
+                            });
+                        ui.end_row();
+                        hint_row(ui, "Select the field object to change its shape");
+                    }
+                });
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(selected_id, selected));
+    if edited != shown {
+        data.set_kind_at(&edited, frame, keying.autokey);
+    }
+    let (param, click) = keys.clicked?;
+    let param = Param::Object(param);
+    Some(match click {
+        KeyClick::Toggle => {
+            data.toggle_key(param, frame);
+            key("Set Key")
+        }
+        KeyClick::DeleteTrack => {
+            data.delete_track(param, frame);
+            key("Delete Track")
+        }
+    })
+}
+
+/// A dimmed line of text across the panel (outside a grid).
+fn hint_row_plain(ui: &mut Ui, hint: &str) {
+    ui.add(egui::Label::new(RichText::new(tr(hint)).color(p().text_dim)).wrap());
 }
 
 /// A change in percent that may be negative (a scale change: −50 % halves).
@@ -3793,6 +4211,11 @@ fn small_label(ui: &mut Ui, text: &str) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_formula_error_is_translated() {
+        assert_eq!(FORMULA_ERRORS, grid4d_geom::formula::ERROR_KEYS);
+    }
 
     /// Showing an object's parameters must not change them.
     #[test]

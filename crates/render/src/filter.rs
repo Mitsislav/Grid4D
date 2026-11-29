@@ -15,6 +15,8 @@ pub enum FilterItem {
     Deformer,
     /// Effectors (their markers and falloffs; their effect stays).
     Effector,
+    /// Field objects (their outlines; their effect stays).
+    Field,
     Camera,
     Light,
     /// A Sky's or Environment's background (its light stays).
@@ -27,13 +29,14 @@ pub enum FilterItem {
 }
 
 impl FilterItem {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Polygon,
         Self::Generator,
         Self::SubdivisionSurface,
         Self::Spline,
         Self::Deformer,
         Self::Effector,
+        Self::Field,
         Self::Camera,
         Self::Light,
         Self::Sky,
@@ -95,6 +98,16 @@ impl FilterItem {
             | ObjectKindTag::Explode
             | ObjectKindTag::Ffd => Some(Self::Deformer),
             ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector => Some(Self::Effector),
+            ObjectKindTag::LinearField
+            | ObjectKindTag::SphereField
+            | ObjectKindTag::BoxField
+            | ObjectKindTag::CylinderField
+            | ObjectKindTag::ConeField
+            | ObjectKindTag::TorusField
+            | ObjectKindTag::RadialField
+            | ObjectKindTag::RandomField
+            | ObjectKindTag::NoiseField
+            | ObjectKindTag::FormulaField => Some(Self::Field),
         }
     }
 
@@ -112,6 +125,7 @@ impl FilterItem {
             Self::Deformer => 1 << 9,
             Self::Effector => 1 << 10,
             Self::Sky => 1 << 11,
+            Self::Field => 1 << 12,
         }
     }
 }
@@ -126,7 +140,7 @@ impl ViewFilter {
     /// Everything shown.
     pub const ALL: Self = Self { hidden: 0 };
     /// Everything hidden.
-    pub const NONE: Self = Self { hidden: 0xFFF };
+    pub const NONE: Self = Self { hidden: 0x1FFF };
 
     #[must_use]
     pub const fn shows(self, item: FilterItem) -> bool {

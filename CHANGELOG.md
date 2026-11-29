@@ -11,10 +11,20 @@ Grid4D 1.4 in development: fields and motion graphics (planned: fields that
 shape where effectors and deformers act, vertex maps, new Cloner modes and
 effectors, Matrix, Text Clones, Fracture, Trails).
 
-- **Files** — documents are saved in `.g4d` format version 7. It holds
-  nothing new yet; Grid4D 1.4's features will add to it until 1.4 is
-  released. Every earlier file opens unchanged; Grid4D 1.3 cannot open
-  version 7 files and says they come from a newer Grid4D.
+- **Fields** — field objects say where and how much an effector works:
+  Linear, Sphere, Box, Cylinder, Cone, Torus and Radial shapes, and Random,
+  Noise and Formula sources, each with its remapping (strength, invert,
+  offsets, range, steps). An effector's new **Fields** tab stacks fields and
+  modifiers (Solid, Clamp, Remap, Quantize, Invert) with blend modes and
+  opacity, and **Show Values** colours its clones by the result. A Formula
+  field reads an expression of the clone's place, number and the time, with
+  mistakes shown where they are. Fields replace the effectors' single
+  falloff: a 1.3 effector's falloff opens as one field of the same shape and
+  moves its clones exactly as before.
+- **Files** — documents are saved in `.g4d` format version 7, which holds
+  field objects and effectors' field lists; Grid4D 1.4's features add to it
+  until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3
+  cannot open version 7 files and says they come from a newer Grid4D.
 
 ## [1.3.0] - 2026-11-26
 

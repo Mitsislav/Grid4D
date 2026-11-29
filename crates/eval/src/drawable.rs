@@ -275,9 +275,11 @@ pub fn drawable(kind: &ObjectKind, color: [f32; 3]) -> Option<Drawable> {
         | ObjectKind::Reduce(_)
         // A Cloner draws its clones (instances evaluation makes).
         | ObjectKind::Cloner { .. }
-        // An effector draws its falloff as lines, sampled during evaluation.
-        | ObjectKind::PlainEffector(_)
-        | ObjectKind::RandomEffector(_) => None,
+        // An effector draws its marker and inline shapes, a field its
+        // outline, as lines sampled during evaluation.
+        | ObjectKind::PlainEffector { .. }
+        | ObjectKind::RandomEffector { .. }
+        | ObjectKind::Field(_) => None,
         // A deformer draws its box as lines, sampled during evaluation.
         ObjectKind::Bend(_)
         | ObjectKind::Twist(_)
@@ -340,8 +342,9 @@ pub fn editable_mesh(kind: &ObjectKind) -> Option<PolyMesh> {
         | ObjectKind::SplineBoolean(_)
         | ObjectKind::Reduce(_)
         | ObjectKind::Cloner { .. }
-        | ObjectKind::PlainEffector(_)
-        | ObjectKind::RandomEffector(_)
+        | ObjectKind::PlainEffector { .. }
+        | ObjectKind::RandomEffector { .. }
+        | ObjectKind::Field(_)
         | ObjectKind::Bend(_)
         | ObjectKind::Twist(_)
         | ObjectKind::Taper(_)
@@ -410,6 +413,16 @@ mod tests {
                     | ObjectKindTag::Cloner
                     | ObjectKindTag::PlainEffector
                     | ObjectKindTag::RandomEffector
+                    | ObjectKindTag::LinearField
+                    | ObjectKindTag::SphereField
+                    | ObjectKindTag::BoxField
+                    | ObjectKindTag::CylinderField
+                    | ObjectKindTag::ConeField
+                    | ObjectKindTag::TorusField
+                    | ObjectKindTag::RadialField
+                    | ObjectKindTag::RandomField
+                    | ObjectKindTag::NoiseField
+                    | ObjectKindTag::FormulaField
                     | ObjectKindTag::Bend
                     | ObjectKindTag::Twist
                     | ObjectKindTag::Taper

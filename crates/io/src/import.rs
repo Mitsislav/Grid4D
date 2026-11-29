@@ -148,6 +148,12 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
         ObjectKind::Light { linking, .. } => {
             linking.objects.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
         }
+        ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
+            fields.layers.retain_mut(|layer| match &mut layer.source {
+                grid4d_scene::LayerSource::Object(id) => map(*id).map(|new| *id = new).is_some(),
+                _ => true,
+            });
+        }
         ObjectKind::Camera { lens, .. } => lens.focus_object = lens.focus_object.and_then(&map),
         ObjectKind::Instance { reference }
         | ObjectKind::FollowSpline { spline: reference, .. }
@@ -170,6 +176,9 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
     let kind = match &data.kind {
         ObjectKind::Cloner { object, effectors, .. } => object.is_some() || !effectors.is_empty(),
         ObjectKind::Light { linking, .. } => !linking.objects.is_empty(),
+        ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
+            fields.objects().next().is_some()
+        }
         ObjectKind::Camera { lens, .. } => lens.focus_object.is_some(),
         ObjectKind::Instance { reference }
         | ObjectKind::FollowSpline { spline: reference, .. }

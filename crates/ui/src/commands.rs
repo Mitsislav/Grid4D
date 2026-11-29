@@ -226,6 +226,9 @@ pub enum EditorCommand {
         group: Option<grid4d_scene::OverrideGroup>,
     },
     CreateObject(ObjectKindTag),
+    /// Shows an effector's field values on its clones in the viewport (none:
+    /// off). Editor state, not a document edit.
+    PreviewFields(Option<NodeId>),
     /// Creates an object under the active one (Shift + create for deformers),
     /// a deformer fitted to it; at the top without an active object.
     CreateChild(ObjectKindTag),
@@ -725,6 +728,10 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
         EditorCommand::CreateObject(tag) if ObjectKindTag::EFFECTORS.contains(&tag) => {
             create_effector(doc, editor, viewport, tag);
         }
+        EditorCommand::CreateObject(tag) if ObjectKindTag::FIELDS.contains(&tag) => {
+            create_field(doc, editor, viewport, tag);
+        }
+        EditorCommand::PreviewFields(owner) => editor.field_preview = owner,
         EditorCommand::CreateObject(tag) => {
             let mut data = new_object_data(tag, &doc.scene, viewport.camera());
             // A new Instance shows the selected object.
@@ -2071,6 +2078,49 @@ fn create_effector(doc: &mut Document, editor: &mut EditorState, viewport: &View
         .record(doc, "Create Object", undo, selection_before, selection_after);
 }
 
+/// A new field object; with effectors selected, it is added on top of each
+/// one's field list (one undo step).
+fn create_field(doc: &mut Document, editor: &mut EditorState, viewport: &ViewportPanel, tag: ObjectKindTag) {
+    let selection_before = editor.selection.clone();
+    let owners: Vec<NodeId> = editor
+        .selection
+        .as_slice()
+        .iter()
+        .copied()
+        .filter(|&id| doc.scene.get(id).is_some_and(|n| n.data.kind.fields().is_some()))
+        .collect();
+    let insert = SceneEdit::Insert {
+        parent: None,
+        index: usize::MAX,
+        data: new_object_data(tag, &doc.scene, viewport.camera()),
+    };
+    let Ok(undo_insert) = doc.apply(insert) else { return };
+    let Some(field) = undo_insert.node() else { return };
+    let mut undo = Vec::with_capacity(owners.len() + 1);
+    for id in owners {
+        let Some(mut data) = doc.scene.get(id).map(|n| n.data.clone()) else {
+            continue;
+        };
+        if let Some(list) = data.kind.fields_mut() {
+            let blend = list.next_blend();
+            list.layers.push(grid4d_scene::FieldLayer::new(
+                grid4d_scene::LayerSource::Object(field),
+                blend,
+            ));
+        }
+        if let Ok(inverse) = doc.apply(SceneEdit::SetData { id, data }) {
+            undo.push(inverse);
+        }
+    }
+    undo.reverse();
+    undo.push(undo_insert);
+    editor.selection.set_single(field);
+    let selection_after = editor.selection.clone();
+    editor
+        .history
+        .record(doc, "Create Object", undo, selection_before, selection_after);
+}
+
 /// `inner` is `outer` or below it.
 fn is_inside(scene: &Scene, inner: NodeId, outer: NodeId) -> bool {
     let mut at = Some(inner);
@@ -2926,6 +2976,17 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector => {
             data.display_color = [0.95, 0.6, 0.35];
         }
+        // A pale yellow outline, apart from effectors and deformers.
+        ObjectKindTag::LinearField
+        | ObjectKindTag::SphereField
+        | ObjectKindTag::BoxField
+        | ObjectKindTag::CylinderField
+        | ObjectKindTag::ConeField
+        | ObjectKindTag::TorusField
+        | ObjectKindTag::RadialField
+        | ObjectKindTag::RandomField
+        | ObjectKindTag::NoiseField
+        | ObjectKindTag::FormulaField => data.display_color = [0.95, 0.85, 0.4],
         ObjectKindTag::Null
         | ObjectKindTag::Cube
         | ObjectKindTag::Sphere
@@ -3026,7 +3087,18 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::Smooth
         | ObjectKindTag::Explode
         | ObjectKindTag::Ffd => palette().icon_deformer,
-        ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector => palette().icon_effector,
+        ObjectKindTag::PlainEffector
+        | ObjectKindTag::RandomEffector
+        | ObjectKindTag::LinearField
+        | ObjectKindTag::SphereField
+        | ObjectKindTag::BoxField
+        | ObjectKindTag::CylinderField
+        | ObjectKindTag::ConeField
+        | ObjectKindTag::TorusField
+        | ObjectKindTag::RadialField
+        | ObjectKindTag::RandomField
+        | ObjectKindTag::NoiseField
+        | ObjectKindTag::FormulaField => palette().icon_effector,
         ObjectKindTag::Cube
         | ObjectKindTag::Sphere
         | ObjectKindTag::Cylinder

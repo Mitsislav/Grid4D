@@ -435,7 +435,7 @@ impl ObjectKind {
                 Layout::Radial(_) => &[P::Radius, P::StartAngle, P::EndAngle],
                 Layout::Grid(_) => &[P::Size(Axis::X), P::Size(Axis::Y), P::Size(Axis::Z)],
             },
-            Self::PlainEffector(_) | Self::RandomEffector(_) => &[
+            Self::PlainEffector { .. } | Self::RandomEffector { .. } | Self::Field(_) => &[
                 P::Amount,
                 P::Size(Axis::X),
                 P::Size(Axis::Y),
@@ -565,12 +565,25 @@ impl ObjectKind {
                 None
             };
         }
-        // An effector's falloff size only while it has one (the rows are shown then).
-        if let Self::PlainEffector(effector) | Self::RandomEffector(effector) = self {
-            let sized = effector.falloff.shape != grid4d_geom::effector::FalloffShape::Infinite;
+        // An effector's strength, and the size of its first inline shape
+        // (where a 1.3 falloff's animated size went) while it has one.
+        if let Self::PlainEffector { effector, fields } | Self::RandomEffector { effector, fields } = self {
             return match param {
                 P::Amount => Some(&mut effector.strength),
-                P::Size(axis) if sized => Some(&mut effector.falloff.size[axis.index()]),
+                P::Size(axis) => fields.first_shape_mut().map(|shape| &mut shape.size[axis.index()]),
+                _ => None,
+            };
+        }
+        // A field's strength (its remapping's), and a shape's size (a Radial
+        // has none).
+        if let Self::Field(field) = self {
+            return match (param, &mut field.kind) {
+                (P::Amount, _) => Some(&mut field.remap.strength),
+                (P::Size(axis), grid4d_geom::field::FieldKind::Shape(shape))
+                    if shape.shape != grid4d_geom::field::Shape::Radial =>
+                {
+                    Some(&mut shape.size[axis.index()])
+                }
                 _ => None,
             };
         }

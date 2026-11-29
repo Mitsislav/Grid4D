@@ -32,7 +32,11 @@ use grid4d_geom::{
         AxisDirection, Displace, DisplaceDirection, DisplaceMapping, DisplaceSource, Explode, FollowSpline, PathFit,
         ProjectMode, ProjectToSurface, Smooth, Wrap, WrapShape,
     },
-    effector::{Effector, Falloff as EffectorFalloff, FalloffShape},
+    effector::Effector,
+    field::{
+        Blend, Contour, Field, FieldKind, FormulaField, Interpolation as FieldInterpolation, LayerSource, Modifier,
+        NoiseField, NoiseSpace, NoiseType, RandomField, Remap, Shape as FieldShape, ShapeField,
+    },
     spline::{
         ArcType, Interpolation as SplineInterpolation, Segment, Spline, SplinePlane, SplinePrimitive, SplineShape,
         SplineType, Text, TextAlign,
@@ -52,8 +56,8 @@ use grid4d_scene::{
     SimulationSettings, SplineHandle, Tag, Take, TakeId, Takes, Tangents, TimeSettings, Track, Transform,
 };
 use grid4d_scene::{
-    Channel, ColorSpace, MaterialTag, PictureChannel, Placement, Projection, Texture, TextureId, TextureSlot,
-    TextureSource,
+    Channel, ColorSpace, FieldLayer, FieldList, MaterialTag, PictureChannel, Placement, Projection, Texture, TextureId,
+    TextureSlot, TextureSource,
 };
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
@@ -2529,6 +2533,10 @@ enum KindDto {
     PlainEffector(EffectorDto),
     /// A Random effector (added in step 10.8).
     RandomEffector(EffectorDto),
+    /// A field object (version 7, step 18.2).
+    Field {
+        field: FieldDto,
+    },
     /// A Wrap deformer (version 6, step 17.9); angles in radians.
     Wrap {
         #[serde(default, skip_serializing_if = "WrapShapeDto::is_cylinder")]
@@ -2810,7 +2818,7 @@ impl ExtrudeDirectionDto {
 
 /// An effector's settings (added in step 10.8); angles in radians, the
 /// scale change as a fraction, defaults omitted.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct EffectorDto {
     strength: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2824,46 +2832,14 @@ struct EffectorDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     color: Option<[f32; 3]>,
     seed: u32,
-    #[serde(default, skip_serializing_if = "EffectorFalloffDto::is_infinite")]
-    falloff: EffectorFalloffDto,
-}
-
-/// Omitted while it is the default falloff (Infinite, 200 cm, half soft).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-struct EffectorFalloffDto {
-    shape: FalloffShapeDto,
-    size: [f32; 3],
-    soft: f32,
-}
-
-impl Default for EffectorFalloffDto {
-    fn default() -> Self {
-        Self {
-            shape: FalloffShapeDto::Infinite,
-            size: [200.0; 3],
-            soft: 0.5,
-        }
-    }
-}
-
-impl EffectorFalloffDto {
-    fn is_infinite(&self) -> bool {
-        self.shape == FalloffShapeDto::Infinite && self.size == [200.0; 3] && self.soft == 0.5
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum FalloffShapeDto {
-    #[default]
-    Infinite,
-    Sphere,
-    Box,
-    Linear,
+    /// Where it works (version 7, step 18.2; a version 6 `falloff` is
+    /// converted to it by `v6.rs`); everywhere when absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<FieldLayerDto>,
 }
 
 impl EffectorDto {
-    fn new(e: &Effector) -> Self {
+    fn new(e: &Effector, fields: &FieldList) -> Self {
         Self {
             strength: e.strength,
             position: e.use_position.then(|| e.position.to_array()),
@@ -2872,22 +2848,14 @@ impl EffectorDto {
             rotation: e.use_rotation.then(|| e.rotation.to_array()),
             color: e.use_color.then_some(e.color),
             seed: e.seed,
-            falloff: EffectorFalloffDto {
-                shape: match e.falloff.shape {
-                    FalloffShape::Infinite => FalloffShapeDto::Infinite,
-                    FalloffShape::Sphere => FalloffShapeDto::Sphere,
-                    FalloffShape::Box => FalloffShapeDto::Box,
-                    FalloffShape::Linear => FalloffShapeDto::Linear,
-                },
-                size: e.falloff.size.to_array(),
-                soft: e.falloff.soft,
-            },
+            fields: fields.layers.iter().map(FieldLayerDto::new).collect(),
         }
     }
 
-    /// The effector, starting from `defaults` for what the file leaves out.
-    fn into_effector(self, defaults: Effector) -> Effector {
-        Effector {
+    /// The effector, starting from `defaults` for what the file leaves out,
+    /// and its field list (object layers linked afterwards).
+    fn into_parts(self, defaults: Effector) -> (Effector, FieldList) {
+        let effector = Effector {
             strength: self.strength,
             use_position: self.position.is_some(),
             position: self.position.map_or(defaults.position, Vec3::from_array),
@@ -2899,28 +2867,571 @@ impl EffectorDto {
             use_color: self.color.is_some(),
             color: self.color.unwrap_or(defaults.color),
             seed: self.seed,
-            falloff: EffectorFalloff {
-                shape: match self.falloff.shape {
-                    FalloffShapeDto::Infinite => FalloffShape::Infinite,
-                    FalloffShapeDto::Sphere => FalloffShape::Sphere,
-                    FalloffShapeDto::Box => FalloffShape::Box,
-                    FalloffShapeDto::Linear => FalloffShape::Linear,
-                },
-                size: Vec3::from_array(self.falloff.size).abs(),
-                soft: self.falloff.soft.clamp(0.0, 1.0),
-            },
-        }
+        };
+        let fields = FieldList {
+            layers: self.fields.into_iter().filter_map(FieldLayerDto::into_layer).collect(),
+        };
+        (effector, fields)
     }
 
     fn parameters(&self) -> Vec<f32> {
-        let mut numbers = vec![self.strength, self.falloff.soft];
-        numbers.extend(self.falloff.size);
+        let mut numbers = vec![self.strength];
         for values in [self.position, self.scale, self.rotation, self.color]
             .into_iter()
             .flatten()
         {
             numbers.extend(values);
         }
+        numbers.extend(self.fields.iter().flat_map(FieldLayerDto::parameters));
+        numbers
+    }
+
+    /// The field objects its layers name, by index in `objects`, in order.
+    fn linked_objects(&self) -> Vec<usize> {
+        self.fields.iter().filter_map(|l| l.object).collect()
+    }
+}
+
+/// One layer of a field list (version 7, step 18.2): a field object by
+/// index in `objects`, an inline field or a modifier — exactly one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FieldLayerDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    object: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    field: Option<FieldDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modifier: Option<ModifierDto>,
+    #[serde(default, skip_serializing_if = "is_normal")]
+    blend: BlendDto,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    opacity: f32,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    enabled: bool,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_normal(blend: &BlendDto) -> bool {
+    *blend == BlendDto::Normal
+}
+
+impl FieldLayerDto {
+    /// `layer`; an object layer's index is written by `link_objects`.
+    fn new(layer: &FieldLayer) -> Self {
+        let (field, modifier) = match &layer.source {
+            LayerSource::Object(_) => (None, None),
+            LayerSource::Inline(field) => (Some(FieldDto::new(field)), None),
+            LayerSource::Modifier(modifier) => (None, Some(ModifierDto::new(modifier))),
+        };
+        Self {
+            object: None,
+            field,
+            modifier,
+            blend: layer.blend.into(),
+            opacity: layer.opacity,
+            enabled: layer.enabled,
+        }
+    }
+
+    /// The layer (an object layer with a placeholder id, linked once every
+    /// object exists); `None` for one that is none of the three, or two.
+    fn into_layer(self) -> Option<FieldLayer> {
+        let source = match (self.object, self.field, self.modifier) {
+            (Some(_), None, None) => LayerSource::Object(NodeId::default()),
+            (None, Some(field), None) => LayerSource::Inline(field.into_field()),
+            (None, None, Some(modifier)) => LayerSource::Modifier(modifier.into_modifier()),
+            _ => return None,
+        };
+        Some(FieldLayer {
+            source,
+            blend: self.blend.into(),
+            opacity: self.opacity.clamp(0.0, 1.0),
+            enabled: self.enabled,
+        })
+    }
+
+    fn parameters(&self) -> Vec<f32> {
+        let mut numbers = vec![self.opacity];
+        numbers.extend(self.field.iter().flat_map(FieldDto::parameters));
+        numbers.extend(self.modifier.iter().flat_map(ModifierDto::parameters));
+        numbers
+    }
+}
+
+/// Links an effector's object layers to `ids` by the indices the file gave,
+/// in order; a layer whose index names no object is dropped.
+fn link_field_objects(fields: &mut FieldList, indices: &[usize], ids: &[NodeId]) {
+    let mut next = indices.iter();
+    fields.layers.retain_mut(|layer| {
+        let LayerSource::Object(id) = &mut layer.source else {
+            return true;
+        };
+        match next.next().and_then(|&i| ids.get(i)) {
+            Some(&found) => {
+                *id = found;
+                true
+            }
+            None => false,
+        }
+    });
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BlendDto {
+    #[default]
+    Normal,
+    Add,
+    Subtract,
+    Multiply,
+    Max,
+    Min,
+    Screen,
+    Overlay,
+}
+
+impl From<Blend> for BlendDto {
+    fn from(blend: Blend) -> Self {
+        match blend {
+            Blend::Normal => Self::Normal,
+            Blend::Add => Self::Add,
+            Blend::Subtract => Self::Subtract,
+            Blend::Multiply => Self::Multiply,
+            Blend::Max => Self::Max,
+            Blend::Min => Self::Min,
+            Blend::Screen => Self::Screen,
+            Blend::Overlay => Self::Overlay,
+        }
+    }
+}
+
+impl From<BlendDto> for Blend {
+    fn from(blend: BlendDto) -> Self {
+        match blend {
+            BlendDto::Normal => Self::Normal,
+            BlendDto::Add => Self::Add,
+            BlendDto::Subtract => Self::Subtract,
+            BlendDto::Multiply => Self::Multiply,
+            BlendDto::Max => Self::Max,
+            BlendDto::Min => Self::Min,
+            BlendDto::Screen => Self::Screen,
+            BlendDto::Overlay => Self::Overlay,
+        }
+    }
+}
+
+/// What a field is (version 7, step 18.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FieldTypeDto {
+    Linear,
+    Sphere,
+    Box,
+    Cylinder,
+    Cone,
+    Torus,
+    Radial,
+    Random,
+    Noise,
+    Formula,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FieldInterpolationDto {
+    Linear,
+    Smooth,
+    EaseIn,
+    EaseOut,
+}
+
+/// A field (version 7, step 18.2): its type and the settings that type has
+/// (others absent); angles in radians; the remapping when not the default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FieldDto {
+    #[serde(rename = "type")]
+    field: FieldTypeDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fade: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interpolation: Option<FieldInterpolationDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pipe: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noise: Option<NoiseTypeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    space: Option<NoiseSpaceDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relative: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    octaves: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speed: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    formula: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    frequency: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remap: Option<RemapDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NoiseTypeDto {
+    Value,
+    Gradient,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum NoiseSpaceDto {
+    Field,
+    World,
+}
+
+impl FieldDto {
+    fn empty(field: FieldTypeDto) -> Self {
+        Self {
+            field,
+            size: None,
+            fade: None,
+            interpolation: None,
+            pipe: None,
+            start: None,
+            end: None,
+            seed: None,
+            noise: None,
+            space: None,
+            scale: None,
+            relative: None,
+            octaves: None,
+            speed: None,
+            formula: None,
+            frequency: None,
+            remap: None,
+        }
+    }
+
+    fn new(field: &Field) -> Self {
+        let mut dto = match &field.kind {
+            FieldKind::Shape(shape) => {
+                let mut dto = Self::empty(match shape.shape {
+                    FieldShape::Linear => FieldTypeDto::Linear,
+                    FieldShape::Sphere => FieldTypeDto::Sphere,
+                    FieldShape::Box => FieldTypeDto::Box,
+                    FieldShape::Cylinder => FieldTypeDto::Cylinder,
+                    FieldShape::Cone => FieldTypeDto::Cone,
+                    FieldShape::Torus => FieldTypeDto::Torus,
+                    FieldShape::Radial => FieldTypeDto::Radial,
+                });
+                dto.size = Some(shape.size.to_array());
+                dto.fade = Some(shape.fade);
+                dto.interpolation = Some(match shape.interpolation {
+                    FieldInterpolation::Linear => FieldInterpolationDto::Linear,
+                    FieldInterpolation::Smooth => FieldInterpolationDto::Smooth,
+                    FieldInterpolation::EaseIn => FieldInterpolationDto::EaseIn,
+                    FieldInterpolation::EaseOut => FieldInterpolationDto::EaseOut,
+                });
+                if shape.shape == FieldShape::Torus {
+                    dto.pipe = Some(shape.pipe);
+                }
+                if shape.shape == FieldShape::Radial {
+                    dto.start = Some(shape.start);
+                    dto.end = Some(shape.end);
+                }
+                dto
+            }
+            FieldKind::Random(random) => {
+                let mut dto = Self::empty(FieldTypeDto::Random);
+                dto.seed = Some(random.seed);
+                dto
+            }
+            FieldKind::Noise(noise) => {
+                let mut dto = Self::empty(FieldTypeDto::Noise);
+                dto.noise = Some(match noise.noise {
+                    NoiseType::Value => NoiseTypeDto::Value,
+                    NoiseType::Gradient => NoiseTypeDto::Gradient,
+                });
+                dto.space = Some(match noise.space {
+                    NoiseSpace::Field => NoiseSpaceDto::Field,
+                    NoiseSpace::World => NoiseSpaceDto::World,
+                });
+                dto.scale = Some(noise.scale);
+                dto.relative = Some(noise.relative.to_array());
+                dto.octaves = Some(noise.octaves);
+                dto.speed = Some(noise.speed);
+                dto.seed = Some(noise.seed);
+                dto
+            }
+            FieldKind::Formula(formula) => {
+                let mut dto = Self::empty(FieldTypeDto::Formula);
+                dto.formula = Some(formula.formula.source().to_owned());
+                dto.frequency = Some(formula.frequency);
+                dto
+            }
+        };
+        dto.remap = (field.remap != Remap::default()).then(|| RemapDto::new(&field.remap));
+        dto
+    }
+
+    /// The field, its numbers kept in range; what the file leaves out at
+    /// the type's defaults.
+    fn into_field(self) -> Field {
+        let shape = |shape: FieldShape| {
+            let d = ShapeField::of(shape);
+            FieldKind::Shape(ShapeField {
+                shape,
+                size: self.size.map_or(d.size, |s| Vec3::from_array(s).abs()),
+                fade: self.fade.map_or(d.fade, |f| f.clamp(0.0, 1.0)),
+                interpolation: match self.interpolation {
+                    None => d.interpolation,
+                    Some(FieldInterpolationDto::Linear) => FieldInterpolation::Linear,
+                    Some(FieldInterpolationDto::Smooth) => FieldInterpolation::Smooth,
+                    Some(FieldInterpolationDto::EaseIn) => FieldInterpolation::EaseIn,
+                    Some(FieldInterpolationDto::EaseOut) => FieldInterpolation::EaseOut,
+                },
+                pipe: self.pipe.map_or(d.pipe, f32::abs),
+                start: self.start.unwrap_or(d.start),
+                end: self.end.unwrap_or(d.end),
+            })
+        };
+        let kind = match self.field {
+            FieldTypeDto::Linear => shape(FieldShape::Linear),
+            FieldTypeDto::Sphere => shape(FieldShape::Sphere),
+            FieldTypeDto::Box => shape(FieldShape::Box),
+            FieldTypeDto::Cylinder => shape(FieldShape::Cylinder),
+            FieldTypeDto::Cone => shape(FieldShape::Cone),
+            FieldTypeDto::Torus => shape(FieldShape::Torus),
+            FieldTypeDto::Radial => shape(FieldShape::Radial),
+            FieldTypeDto::Random => FieldKind::Random(RandomField {
+                seed: self.seed.unwrap_or(RandomField::default().seed),
+            }),
+            FieldTypeDto::Noise => {
+                let d = NoiseField::default();
+                FieldKind::Noise(NoiseField {
+                    noise: match self.noise {
+                        None => d.noise,
+                        Some(NoiseTypeDto::Value) => NoiseType::Value,
+                        Some(NoiseTypeDto::Gradient) => NoiseType::Gradient,
+                    },
+                    space: match self.space {
+                        None => d.space,
+                        Some(NoiseSpaceDto::Field) => NoiseSpace::Field,
+                        Some(NoiseSpaceDto::World) => NoiseSpace::World,
+                    },
+                    scale: self.scale.map_or(d.scale, |s| s.abs().max(NoiseField::MIN_SCALE)),
+                    relative: self.relative.map_or(d.relative, |r| Vec3::from_array(r).abs()),
+                    octaves: self
+                        .octaves
+                        .map_or(d.octaves, |o| o.clamp(1, grid4d_geom::noise::MAX_OCTAVES)),
+                    speed: self.speed.unwrap_or(d.speed),
+                    seed: self.seed.unwrap_or(d.seed),
+                })
+            }
+            FieldTypeDto::Formula => {
+                let mut formula = FormulaField::new(self.formula.as_deref().unwrap_or(FormulaField::DEFAULT));
+                formula.frequency = self.frequency.unwrap_or(1.0);
+                FieldKind::Formula(formula)
+            }
+        };
+        Field {
+            kind,
+            remap: self.remap.map(RemapDto::into_remap).unwrap_or_default(),
+        }
+    }
+
+    fn parameters(&self) -> Vec<f32> {
+        let mut numbers: Vec<f32> = self.size.into_iter().flatten().collect();
+        numbers.extend(self.relative.into_iter().flatten());
+        numbers.extend(
+            [
+                self.fade,
+                self.pipe,
+                self.start,
+                self.end,
+                self.scale,
+                self.speed,
+                self.frequency,
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        numbers.extend(self.remap.iter().flat_map(RemapDto::parameters));
+        numbers
+    }
+}
+
+/// A field's remapping (version 7, step 18.2), written only when it is not
+/// the default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RemapDto {
+    enabled: bool,
+    strength: f32,
+    invert: bool,
+    inner_offset: f32,
+    outer_offset: f32,
+    min: f32,
+    max: f32,
+    clamp_min: bool,
+    clamp_max: bool,
+    /// Steps (2 – 100), when the contour is steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steps: Option<u32>,
+    /// Points (input, output), when the contour is a curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    curve: Option<Vec<[f32; 2]>>,
+}
+
+/// The most points a remap curve keeps.
+const MAX_CURVE_POINTS: usize = 64;
+
+impl RemapDto {
+    fn new(remap: &Remap) -> Self {
+        Self {
+            enabled: remap.enabled,
+            strength: remap.strength,
+            invert: remap.invert,
+            inner_offset: remap.inner_offset,
+            outer_offset: remap.outer_offset,
+            min: remap.min,
+            max: remap.max,
+            clamp_min: remap.clamp_min,
+            clamp_max: remap.clamp_max,
+            steps: match remap.contour {
+                Contour::Steps(n) => Some(n),
+                Contour::None | Contour::Curve(_) => None,
+            },
+            curve: match &remap.contour {
+                Contour::Curve(points) => Some(points.iter().map(|p| p.to_array()).collect()),
+                Contour::None | Contour::Steps(_) => None,
+            },
+        }
+    }
+
+    fn into_remap(self) -> Remap {
+        let contour = match (self.steps, self.curve) {
+            (Some(n), _) => Contour::Steps(n.clamp(2, 100)),
+            (None, Some(points)) => {
+                let mut points: Vec<Vec2> = points
+                    .into_iter()
+                    .take(MAX_CURVE_POINTS)
+                    .map(|[x, y]| Vec2::new(x.clamp(0.0, 1.0), y))
+                    .collect();
+                points.sort_by(|a, b| a.x.total_cmp(&b.x));
+                Contour::Curve(points.into())
+            }
+            (None, None) => Contour::None,
+        };
+        Remap {
+            enabled: self.enabled,
+            strength: self.strength,
+            invert: self.invert,
+            inner_offset: self.inner_offset.clamp(0.0, 1.0),
+            outer_offset: self.outer_offset.clamp(0.0, 1.0),
+            min: self.min,
+            max: self.max,
+            clamp_min: self.clamp_min,
+            clamp_max: self.clamp_max,
+            contour,
+        }
+    }
+
+    fn parameters(&self) -> Vec<f32> {
+        let mut numbers = vec![self.strength, self.inner_offset, self.outer_offset, self.min, self.max];
+        numbers.extend(self.curve.iter().flatten().flatten());
+        numbers
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ModifierTypeDto {
+    Solid,
+    Clamp,
+    Remap,
+    Quantize,
+    Invert,
+}
+
+/// A modifier layer (version 7, step 18.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ModifierDto {
+    #[serde(rename = "type")]
+    modifier: ModifierTypeDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    value: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remap: Option<RemapDto>,
+}
+
+impl ModifierDto {
+    fn new(modifier: &Modifier) -> Self {
+        let mut dto = Self {
+            modifier: ModifierTypeDto::Invert,
+            value: None,
+            min: None,
+            max: None,
+            steps: None,
+            remap: None,
+        };
+        match modifier {
+            Modifier::Solid(v) => {
+                dto.modifier = ModifierTypeDto::Solid;
+                dto.value = Some(*v);
+            }
+            Modifier::Clamp { min, max } => {
+                dto.modifier = ModifierTypeDto::Clamp;
+                dto.min = Some(*min);
+                dto.max = Some(*max);
+            }
+            Modifier::Remap(remap) => {
+                dto.modifier = ModifierTypeDto::Remap;
+                dto.remap = Some(RemapDto::new(remap));
+            }
+            Modifier::Quantize(steps) => {
+                dto.modifier = ModifierTypeDto::Quantize;
+                dto.steps = Some(*steps);
+            }
+            Modifier::Invert => {}
+        }
+        dto
+    }
+
+    fn into_modifier(self) -> Modifier {
+        match self.modifier {
+            ModifierTypeDto::Solid => Modifier::Solid(self.value.unwrap_or(1.0)),
+            ModifierTypeDto::Clamp => Modifier::Clamp {
+                min: self.min.unwrap_or(0.0),
+                max: self.max.unwrap_or(1.0),
+            },
+            ModifierTypeDto::Remap => Modifier::Remap(self.remap.map(RemapDto::into_remap).unwrap_or_default()),
+            ModifierTypeDto::Quantize => Modifier::Quantize(self.steps.unwrap_or(4).clamp(2, 100)),
+            ModifierTypeDto::Invert => Modifier::Invert,
+        }
+    }
+
+    fn parameters(&self) -> Vec<f32> {
+        let mut numbers: Vec<f32> = [self.value, self.min, self.max].into_iter().flatten().collect();
+        numbers.extend(self.remap.iter().flat_map(RemapDto::parameters));
         numbers
     }
 }
@@ -3713,6 +4224,9 @@ fn link_objects(kind: &mut ObjectKind, indices: &[usize], ids: &[NodeId]) {
         ObjectKind::Instance { reference } => *reference = indices.first().and_then(|&i| ids.get(i).copied()),
         ObjectKind::FollowSpline { spline: link, .. } | ObjectKind::ProjectToSurface { target: link, .. } => {
             *link = indices.first().and_then(|&i| ids.get(i).copied());
+        }
+        ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
+            link_field_objects(fields, indices, ids);
         }
         _ => {}
     }
@@ -5119,6 +5633,7 @@ impl KindDto {
             Self::FollowSpline { spline: link, .. } | Self::ProjectToSurface { target: link, .. } => {
                 link.iter().copied().collect()
             }
+            Self::PlainEffector(dto) | Self::RandomEffector(dto) => dto.linked_objects(),
             _ => Vec::new(),
         }
     }
@@ -5141,6 +5656,21 @@ impl KindDto {
             | (Self::FollowSpline { spline: dto, .. }, ObjectKind::FollowSpline { spline: reference, .. })
             | (Self::ProjectToSurface { target: dto, .. }, ObjectKind::ProjectToSurface { target: reference, .. }) => {
                 *dto = reference.and_then(|id| objects.get(&id).copied());
+            }
+            // Field objects by index; a layer naming a deleted one is left out.
+            (Self::PlainEffector(dto) | Self::RandomEffector(dto), kind) => {
+                let Some(fields) = kind.fields() else { return };
+                let mut kept = Vec::with_capacity(dto.fields.len());
+                for (mut layer, own) in dto.fields.drain(..).zip(&fields.layers) {
+                    if let LayerSource::Object(id) = own.source {
+                        match objects.get(&id) {
+                            Some(&index) => layer.object = Some(index),
+                            None => continue,
+                        }
+                    }
+                    kept.push(layer);
+                }
+                dto.fields = kept;
             }
             _ => {}
         }
@@ -5484,8 +6014,17 @@ impl KindDto {
                 seed: cloner.seed,
                 reset_coordinates: cloner.reset_coordinates,
             },
-            ObjectKind::PlainEffector(effector) => Self::PlainEffector(EffectorDto::new(&effector)),
-            ObjectKind::RandomEffector(effector) => Self::RandomEffector(EffectorDto::new(&effector)),
+            ObjectKind::PlainEffector {
+                ref effector,
+                ref fields,
+            } => Self::PlainEffector(EffectorDto::new(effector, fields)),
+            ObjectKind::RandomEffector {
+                ref effector,
+                ref fields,
+            } => Self::RandomEffector(EffectorDto::new(effector, fields)),
+            ObjectKind::Field(ref field) => Self::Field {
+                field: FieldDto::new(field),
+            },
             ObjectKind::Boolean(boolean) => Self::Boolean {
                 mode: boolean.mode.into(),
                 merge_faces: boolean.merge_faces,
@@ -5938,8 +6477,15 @@ impl KindDto {
                 end_cap,
                 cap_type: cap_type.into(),
             }),
-            Self::PlainEffector(dto) => ObjectKind::PlainEffector(dto.into_effector(Effector::plain())),
-            Self::RandomEffector(dto) => ObjectKind::RandomEffector(dto.into_effector(Effector::random())),
+            Self::PlainEffector(dto) => {
+                let (effector, fields) = dto.into_parts(Effector::plain());
+                ObjectKind::PlainEffector { effector, fields }
+            }
+            Self::RandomEffector(dto) => {
+                let (effector, fields) = dto.into_parts(Effector::random());
+                ObjectKind::RandomEffector { effector, fields }
+            }
+            Self::Field { field } => ObjectKind::Field(field.into_field()),
             Self::Cloner {
                 layout,
                 object: _,
@@ -6263,6 +6809,7 @@ impl KindDto {
             Self::Reduce { keep, .. } => vec![keep],
             Self::Cloner { ref layout, .. } => layout.parameters(),
             Self::PlainEffector(ref dto) | Self::RandomEffector(ref dto) => dto.parameters(),
+            Self::Field { ref field } => field.parameters(),
             Self::Extrude { offset, movement, .. } => vec![offset, movement[0], movement[1], movement[2]],
             Self::Lathe {
                 angle,
@@ -7350,22 +7897,25 @@ mod tests {
         use grid4d_geom::effector::{Effector, Falloff, FalloffShape};
         let mut doc = Document::new("effectors");
         let plain = ObjectKindTag::PlainEffector.default_kind();
-        let random = ObjectKind::RandomEffector(Effector {
-            strength: 0.75,
-            use_position: false,
-            use_scale: true,
-            scale: Vec3::new(0.5, -0.25, 1.0),
-            use_rotation: true,
-            rotation: Vec3::new(0.1, 0.2, 0.3),
-            use_color: true,
-            seed: 99,
-            falloff: Falloff {
+        let random = ObjectKind::RandomEffector {
+            effector: Effector {
+                strength: 0.75,
+                use_position: false,
+                use_scale: true,
+                scale: Vec3::new(0.5, -0.25, 1.0),
+                use_rotation: true,
+                rotation: Vec3::new(0.1, 0.2, 0.3),
+                use_color: true,
+                seed: 99,
+                ..Effector::random()
+            },
+            fields: Falloff {
                 shape: FalloffShape::Box,
                 size: Vec3::new(100.0, 200.0, 300.0),
                 soft: 0.25,
-            },
-            ..Effector::random()
-        });
+            }
+            .to_fields(),
+        };
         let a = doc.scene.insert(Node::new("Plain", plain.clone()));
         let b = doc.scene.insert(Node::new("Random", random.clone()));
         doc.scene.insert(Node::new(

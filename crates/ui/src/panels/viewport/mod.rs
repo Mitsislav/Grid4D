@@ -166,13 +166,14 @@ const STYLE_MENU: [(DisplayStyle, &str, &str); 2] = [
 ];
 
 /// The Filter menu: object types, then elements of the view.
-const FILTER_OBJECTS: [(FilterItem, &str); 9] = [
+const FILTER_OBJECTS: [(FilterItem, &str); 10] = [
     (FilterItem::Polygon, key("Polygon")),
     (FilterItem::Generator, key("Generator")),
     (FilterItem::SubdivisionSurface, key("Subdivision Surface")),
     (FilterItem::Spline, key("Spline")),
     (FilterItem::Deformer, key("Deformer")),
     (FilterItem::Effector, key("Effector")),
+    (FilterItem::Field, key("Field")),
     (FilterItem::Camera, key("Camera")),
     (FilterItem::Light, key("Light")),
     (FilterItem::Sky, key("Sky")),
@@ -329,6 +330,8 @@ pub struct ViewportPanel {
     region_drag: Option<render_region::RegionDrag>,
     /// View ▸ Frame Time: how long frames and their parts take.
     times: frame_time::FrameTimes,
+    /// The effector whose field values colour its clones (from the editor).
+    field_preview: Option<NodeId>,
 }
 
 /// The Render View's picture as a texture, with the version it was made from.
@@ -398,6 +401,7 @@ impl ViewportPanel {
             deformer_drag: None,
             region_drag: None,
             times: frame_time::FrameTimes::default(),
+            field_preview: None,
         }
     }
 
@@ -676,6 +680,7 @@ impl ViewportPanel {
             return;
         }
         self.times.begin(ui.input(|i| i.unstable_dt));
+        self.field_preview = editor.field_preview.filter(|&id| doc.scene.contains(id));
         // The simulation at this frame: a little more of it each refresh.
         let frame = doc.time.frame();
         if editor.simulation.advance(doc, frame) {
@@ -1024,6 +1029,8 @@ impl ViewportPanel {
     fn evaluate(&mut self, doc: &Document) {
         let start = Instant::now();
         self.evaluated.set_frame(f64::from(doc.time.frame()));
+        self.evaluated.set_fps(doc.time.fps());
+        self.evaluated.set_field_preview(self.field_preview);
         self.evaluated.update(&doc.scene);
         self.times.add(Part::Evaluation, start);
     }
@@ -1205,6 +1212,7 @@ impl ViewportPanel {
         }
         let frame = f64::from(doc.time.frame());
         self.evaluated.set_frame(frame);
+        self.evaluated.set_fps(doc.time.fps());
         self.evaluated.update(&doc.scene);
         // Where the object is drawn (animation, Target tags); a hidden one from the scene.
         let world = self

@@ -32,6 +32,7 @@ pub(crate) fn bake(
     let frame = f64::from(doc.time.frame());
     let mut eval = EvaluatedScene::new();
     eval.set_frame(frame);
+    eval.set_fps(doc.time.fps());
     eval.set_overrides(simulated);
     eval.set_pictures(pictures);
     eval.update(&doc.scene);

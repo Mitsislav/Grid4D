@@ -143,7 +143,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(57) {
+    match rng.below(58) {
         0..=2 => EditorCommand::CreateObject(tag(rng)),
         3 => EditorCommand::CreateObject(ObjectKindTag::Cube),
         4 => EditorCommand::CreateChild(tag(rng)),
@@ -499,6 +499,15 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
             EditorCommand::StopRenderQueue,
         ][rng.below(3)]
         .clone(),
+        // A field made with the active object selected (added to its field
+        // list when it is an effector), or an effector's values shown.
+        57 => {
+            if rng.chance(3) {
+                EditorCommand::PreviewFields(active.filter(|_| rng.chance(2)))
+            } else {
+                EditorCommand::CreateObject(ObjectKindTag::FIELDS[rng.below(ObjectKindTag::FIELDS.len())])
+            }
+        }
         // Mesh ▸ Normals.
         55 => EditorCommand::HardEdges(crate::modeling::HardOp::ALL[rng.below(4)]),
         // The Polygon Pen closing a polygon on the active polygon object.

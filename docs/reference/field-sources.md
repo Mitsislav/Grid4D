@@ -21,9 +21,7 @@ own) or an inline layer, and every one goes through the same `Remap`.
 
 | Name | Type / range | Default | Effect |
 |------|--------------|---------|--------|
-| Mode | Random, Noise | Random | Random: a value per point from its index and the seed; Noise: from its position (see Noise) |
-| Seed | 0 – 9 999 999 | 12 345 *(ours)* | Another seed, another set of values |
-| Colour | on / off | on | Also a random colour per point (else the remap's colour) |
+| Seed | 0 – 9 999 999 | 12 345 *(ours)* | Another seed, another set of values *(18.2: the noise mode is the Noise field; colours come with 18.5's Field colour)* |
 
 - A point's value depends only on its **index** (a clone's number, a mesh
   point's number) and the seed, so it never flickers while things move; the
@@ -106,10 +104,10 @@ while running); its length is limited to 1 000 characters.
 
 ## Acceptance criteria
 
-- [ ] Random values depend only on index and seed (moving a clone keeps its
+- [x] Random values depend only on index and seed (moving a clone keeps its
       value); the same seed gives the same values after save and load.
-- [ ] The value noise gives exactly what the Displace deformer gave in 1.3.
-- [ ] Formulas: every operator and function against hand-computed values;
+- [x] The value noise gives exactly what the Displace deformer gave in 1.3.
+- [x] Formulas: every operator and function against hand-computed values;
       errors carry their column; malformed and hostile input never panics
       (fuzzed); a formula runs per point without allocating.
 - [ ] A picture field over a clone grid gives the picture's luminance at

@@ -319,6 +319,16 @@ const fn create_tooltip(tag: ObjectKindTag) -> &'static str {
         ObjectKindTag::Cloner => key("Add Cloner: repeats its children (Alt: around the selected object)"),
         ObjectKindTag::PlainEffector => key("Add Plain effector: moves, turns, scales the selected Cloner's clones"),
         ObjectKindTag::RandomEffector => key("Add Random effector: varies the selected Cloner's clones at random"),
+        ObjectKindTag::LinearField
+        | ObjectKindTag::SphereField
+        | ObjectKindTag::BoxField
+        | ObjectKindTag::CylinderField
+        | ObjectKindTag::ConeField
+        | ObjectKindTag::TorusField
+        | ObjectKindTag::RadialField
+        | ObjectKindTag::RandomField
+        | ObjectKindTag::NoiseField
+        | ObjectKindTag::FormulaField => key("Add a field: with effectors selected, it is added to their Fields"),
         ObjectKindTag::Bend => key("Add Bend (Shift: under the selected object, fitted to it)"),
         ObjectKindTag::Twist => key("Add Twist (Shift: under the selected object, fitted to it)"),
         ObjectKindTag::Taper => key("Add Taper (Shift: under the selected object, fitted to it)"),

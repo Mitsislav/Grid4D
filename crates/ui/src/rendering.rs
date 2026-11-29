@@ -321,6 +321,7 @@ impl Job {
             segments,
             passes,
             denoising,
+            fps,
         } = look;
         let control = Arc::new(RenderControl::default());
         let (sender, updates) = mpsc::channel();
@@ -334,6 +335,7 @@ impl Job {
                     pictures: &pictures,
                     frames: &frames,
                     eye,
+                    fps,
                 };
                 work(
                     &input,
@@ -778,6 +780,7 @@ impl Renders {
                 segments: settings.motion_blur.then_some(settings.segments),
                 passes: settings.passes,
                 denoising: Denoising::render(&settings),
+                fps: doc.time.fps(),
             },
         );
         if job.is_none() {
@@ -962,6 +965,8 @@ struct Look {
     /// The render passes gathered beside the picture.
     passes: Passes,
     denoising: Denoising,
+    /// The document's frame rate (fields that move with time).
+    fps: u32,
 }
 
 /// Which of a render's pictures are denoised, and how strongly (0…1).
@@ -1028,6 +1033,7 @@ fn view_scene(
             // The Render View shows the picture only.
             passes: Passes::NONE,
             denoising: Denoising::view(&settings),
+            fps: doc.time.fps(),
         },
     }
 }
@@ -1039,6 +1045,7 @@ struct Input<'a> {
     pictures: &'a Pictures,
     frames: &'a [i32],
     eye: Eye,
+    fps: u32,
 }
 
 /// The scene's camera objects as evaluated, for Camera projections.
@@ -1086,8 +1093,12 @@ fn work(
         pictures,
         frames,
         eye,
+        fps,
     } = input;
-    let mut evaluation = Evaluation::default();
+    let mut evaluation = Evaluation {
+        fps,
+        ..Evaluation::default()
+    };
     for &frame in frames {
         let (render_scene, camera) = build_frame(
             &mut evaluation,
@@ -1172,6 +1183,8 @@ fn work(
 #[derive(Default)]
 struct Evaluation {
     evaluated: Option<EvaluatedScene>,
+    /// The document's frame rate.
+    fps: u32,
     simulated: grid4d_eval::Overrides,
     /// The grey pictures Displace deformers read, made once per render
     /// from its texture pictures.
@@ -1194,6 +1207,7 @@ fn build_frame(
         .get_or_insert_with(|| crate::textures::grey_pictures(scene, pictures, &mut std::collections::HashMap::new()));
     let evaluated = evaluation.evaluated.get_or_insert_with(EvaluatedScene::for_render);
     evaluated.set_pictures(grey);
+    evaluated.set_fps(evaluation.fps);
     let simulated = &mut evaluation.simulated;
     let at = f64::from(frame);
     // With motion blur, the scene at moments of the shutter interval.
@@ -1290,6 +1304,7 @@ fn view_worker(
                 eye,
                 look,
             } = &mut state;
+            evaluation.fps = look.fps;
             built = Some(build_frame(
                 &mut evaluation,
                 (scene, pictures),

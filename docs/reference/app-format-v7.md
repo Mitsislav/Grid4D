@@ -32,7 +32,7 @@ Point Offsets. Version 6 is frozen (Grid4D 1.3), so 1.4 writes **version
 | Step | Addition | Where in the file |
 |------|----------|-------------------|
 | 18.1 | nothing yet but the version number | — |
-| 18.2 | **field objects** (`type: "field"` with a shape or source and a `remap`); **field lists** (`fields: [layers]`, each a field object by index, an inline shape or a modifier, with `blend`, `opacity`, `enabled`); effectors' `fields` | a new kind; a new field on the effector kinds. A version 6 effector's `falloff` is **converted** to a list with one inline layer (Infinite: an empty list), so it acts as before |
+| 18.2 | **field objects** (`type: "field"`, its `field` with a `type` of shape or source and a `remap`); **field lists** (`fields: [layers]`, each a field object by index, an inline field or a modifier, with `blend`, `opacity`, `enabled`); effectors' `fields` (done) | a new kind (refused in version 6); a new field on the effector kinds (dropped). A version 6 effector's `falloff` is **converted** to a list with one inline layer (Infinite: an empty list), so it acts as before |
 | 18.3 | deformers' `fields` and `vertex_map`; the **Vertex Map** tag (`type: "vertex_map"`, stored weights or a field list); the **Picture** field source; **Point Offsets** (`point_offsets`) | fields on the deformer kinds (dropped from a version 6 file); a new tag type and kind (refused) |
 | 18.4 | the Cloner's **Along Spline**, **On Surface**, **Honeycomb** layouts; the **Clone Selection** tag; effectors' `selection`, `weight`, `visibility` | new layout values and a tag type (refused in version 6); fields on effectors (dropped) |
 | 18.5 | the **Picture**, **Formula**, **Step**, **Time**, **Look At**, **Spacing**, **Volume**, **Along Spline**, **Copy From** effectors; their keyable parameters | new kinds and parameter names (refused); links by index |
@@ -85,7 +85,7 @@ values of a track's parameter name; each is listed with its step.
 | Piece | Where |
 |-------|-------|
 | The current format (read and write) | `grid4d-io` `v7.rs` (version 6's module, moved and renamed) |
-| Version 6, read only | `grid4d-io` `v6.rs`: `upgrade`, the lists `ADDED` and `NEW_VALUES` (empty in 18.1), the falloff conversion from 18.2 |
+| Version 6, read only | `grid4d-io` `v6.rs`: `upgrade`, the lists `ADDED` and `NEW_VALUES`, `falloff_to_fields` (18.2, through `upgrade.rs::rewrite_kinds`) |
 | Versions 5, 4, 3, read only | `v5.rs`, `v4.rs` (their lists, unchanged since 1.3), `v3.rs` |
 | The upgrade mechanism | `upgrade.rs` (`Place`, `Added`, `NewValue`, `additions`), shared |
 | Dispatch by version | `lib.rs` (`read_bytes`, `upgraded`: 3 → 4 → 5 → 6 → 7 as needed) |
@@ -106,5 +106,7 @@ values of a track's parameter name; each is listed with its step.
 - [x] A version newer than 7 is refused with both version numbers.
 - [ ] Each later step lists its additions in `v6.rs` and `FILE_FORMAT.md`,
       extends `full_v7.g4d` and the property tests.
-- [ ] 18.2: every 1.3 effector's falloff, converted, moves its clones
-      exactly as before (the v6 fixtures' effectors compared clone by clone).
+- [x] 18.2: every 1.3 effector's falloff, converted, gives exactly its old
+      weight (`field::tests::a_1_3_falloff_converted_gives_exactly_its_weight`
+      on every shape and soft edge; the JSON conversion in `v6.rs`'s tests,
+      in objects and takes).

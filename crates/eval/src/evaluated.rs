@@ -8,6 +8,7 @@ use grid4d_geom::{
     BitSet,
     cloner::Layout,
     effector::{Effector, Randoms},
+    field::Resolved,
     spline::Polyline,
 };
 use grid4d_scene::{
@@ -243,6 +244,11 @@ pub struct EvaluatedScene {
     pictures: crate::Pictures,
     /// The frame animation is evaluated at.
     frame: f64,
+    /// Frames per second (0: 30), for fields that move with time.
+    fps: u32,
+    /// The effector whose field values colour its clones (the Fields tab's
+    /// Show Values; viewport only).
+    field_preview: Option<NodeId>,
     /// Whether the last update found animated objects (only then does a new frame
     /// need a new evaluation).
     animated: bool,
@@ -375,6 +381,32 @@ impl EvaluatedScene {
     #[must_use]
     pub const fn frame(&self) -> f64 {
         self.frame
+    }
+
+    /// Sets the frame rate, so fields that move with time (a noise's speed,
+    /// a formula's `t`) know the seconds (30 until set).
+    pub fn set_fps(&mut self, fps: u32) {
+        if self.fps != fps {
+            self.fps = fps;
+            self.revision = None;
+        }
+    }
+
+    /// Colours the clones `effector` reaches by its field list's value (a
+    /// ramp from blue at 0 to yellow at 1) instead of their colour; `None`:
+    /// off.
+    pub fn set_field_preview(&mut self, effector: Option<NodeId>) {
+        if self.field_preview != effector {
+            self.field_preview = effector;
+            self.revision = None;
+        }
+    }
+
+    /// The seconds at the current frame (from the start of time, frame 0).
+    #[must_use]
+    pub fn seconds(&self) -> f32 {
+        let fps = if self.fps == 0 { 30 } else { self.fps };
+        (self.frame / f64::from(fps)) as f32
     }
 
     /// Brings the evaluation up to date with `scene`. Returns `true` if it was
@@ -528,9 +560,10 @@ impl EvaluatedScene {
                     deform::Deformer::of(&kind).map(CurveSource::Deformer)
                 }
                 kind if deform::is_deformer(kind) => deform::Deformer::of(kind).map(CurveSource::Deformer),
-                ObjectKind::PlainEffector(effector) | ObjectKind::RandomEffector(effector) => {
-                    Some(CurveSource::Effector(*effector))
+                ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
+                    Some(CurveSource::Effector(crate::curve::InlineShapes::of(fields)))
                 }
+                ObjectKind::Field(field) => Some(CurveSource::Field(crate::curve::FieldOutline::of(field))),
                 _ => None,
             };
             if let Some(source) = source {
@@ -564,7 +597,8 @@ impl EvaluatedScene {
                 });
                 curves.insert(handle.id(), handle);
             }
-            let mut bounds = if kind.is_spline() || deform::is_deformer(&kind) || kind.is_effector() {
+            let mut bounds = if kind.is_spline() || deform::is_deformer(&kind) || kind.is_effector() || kind.is_field()
+            {
                 bounds_of_curve
             } else {
                 kind.local_bounds()
@@ -696,7 +730,7 @@ impl EvaluatedScene {
                 // Shown by the clones: a child of the Cloner with everything
                 // below it (deformers have done their work; light and camera
                 // markers are not cloned).
-                if !deform::is_deformer(&kind) && !kind.is_effector() {
+                if !deform::is_deformer(&kind) && !kind.is_effector() && !kind.is_field() {
                     sources.push(Source {
                         cloner,
                         top: depth == cloner_depth + 1,
@@ -752,13 +786,15 @@ impl EvaluatedScene {
         self.instances.clear();
         build_instances(
             scene,
-            self.frame,
+            (self.frame, self.seconds(), self.field_preview),
             &mut self.nodes,
             &self.meshes,
             &self.sources,
             &mut self.cloning,
             &mut self.instances,
         );
+        // Fields that read the time change every frame.
+        self.animated |= self.cloning.timed;
         // Simulated clones where the simulation put them.
         crate::overrides::apply_clones(&self.overrides, &mut self.instances, &mut self.nodes);
         // What Instances show again, the clones included.
@@ -943,16 +979,90 @@ struct Cloning {
     /// Object mode's objects that are primitives, as meshes, kept while used.
     surfaces: HashMap<NodeId, (ObjectKind, MeshHandle)>,
     used: Vec<NodeId>,
-    /// The current Cloner's effectors: settings, world → effector space, Random.
-    effects: Vec<(Effector, Mat4, bool)>,
+    /// The current Cloner's effectors: settings, world → effector space,
+    /// Random, and its field list's resolved layers (a range of `layers`).
+    effects: Vec<(NodeId, Effector, Mat4, bool, std::ops::Range<usize>)>,
+    /// The previewed effector's values per clone (empty: no preview here).
+    shown: Vec<f32>,
+    layers: Vec<Resolved>,
+    /// Per clone of the current Cloner: its matrix, and its colour as
+    /// `colour × keep + tint`.
+    clones: Vec<Mat4>,
+    keep: Vec<f32>,
+    tint: Vec<[f32; 3]>,
+    /// Field sampling: the clones in an effector's space, their values.
+    points: Vec<Vec3>,
+    values: Vec<f32>,
+    scratch: grid4d_geom::field::Scratch,
+    /// A field list read the time in the last update (a moving noise, a
+    /// formula of `t`): every frame needs a new evaluation.
+    pub(crate) timed: bool,
+}
+
+/// A field value's preview colour: blue at 0 to yellow at 1 (linear RGB).
+fn value_colour(value: f32) -> [f32; 3] {
+    let v = value.clamp(0.0, 1.0);
+    let (low, high) = ([0.05, 0.12, 0.75], [1.0, 0.85, 0.1]);
+    [0, 1, 2].map(|i| low[i] + (high[i] - low[i]) * v)
+}
+
+/// `list` (of an effector at `owner_world`) as layers ready to sample in the
+/// effector's space, appended to `layers`; field objects are read at
+/// `frame` where evaluation placed them. Returns whether any reads the time.
+fn resolve_fields(
+    scene: &Scene,
+    frame: f64,
+    nodes: &[EvaluatedNode],
+    list: &grid4d_scene::FieldList,
+    owner_world: Mat4,
+    layers: &mut Vec<Resolved>,
+) -> bool {
+    use grid4d_geom::field::{LayerSource, ResolvedSource};
+    let mut timed = false;
+    for layer in list.layers.iter().filter(|l| l.enabled) {
+        let source = match &layer.source {
+            LayerSource::Inline(field) => {
+                timed |= field.reads_time();
+                ResolvedSource::Field(field.clone(), None)
+            }
+            LayerSource::Modifier(modifier) => ResolvedSource::Modifier(modifier.clone()),
+            LayerSource::Object(id) => {
+                let Some(node) = scene.get(*id).filter(|n| n.data.enabled) else {
+                    continue;
+                };
+                let kind = node.data.kind_at(frame);
+                let ObjectKind::Field(field) = &*kind else {
+                    continue;
+                };
+                let at = nodes
+                    .iter()
+                    .find(|n| n.id == *id)
+                    .map_or_else(|| scene.world_matrix_at(*id, frame), |n| n.world);
+                let to_local = if field.in_world() {
+                    owner_world
+                } else {
+                    at.inverse() * owner_world
+                };
+                timed |= field.reads_time();
+                ResolvedSource::Field(field.clone(), Some(to_local))
+            }
+        };
+        layers.push(Resolved {
+            source,
+            blend: layer.blend,
+            opacity: layer.opacity.clamp(0.0, 1.0),
+        });
+    }
+    timed
 }
 
 /// Makes the clones of every enabled Cloner, the deepest first (a Cloner
 /// inside another is cloned with its clones), and gives each Cloner the bounds
 /// of its clones. Only the outermost Cloners' instances are kept.
+#[allow(clippy::too_many_arguments, reason = "the evaluation's buffers, borrowed apart")]
 fn build_instances(
     scene: &Scene,
-    frame: f64,
+    (frame, seconds, preview): (f64, f32, Option<NodeId>),
     nodes: &mut [EvaluatedNode],
     meshes: &HashMap<MeshId, MeshHandle>,
     sources: &[Source],
@@ -968,7 +1078,17 @@ fn build_instances(
         surfaces,
         used,
         effects,
+        layers,
+        clones,
+        keep,
+        tint,
+        points,
+        values,
+        scratch,
+        timed,
+        shown,
     } = cloning;
+    *timed = false;
     order.clear();
     built.clear();
     nested.clear();
@@ -1003,22 +1123,26 @@ fn build_instances(
             continue;
         };
         let (cloner, object) = (*cloner, *object);
-        // Its enabled effectors, where they are (hidden ones work too).
+        // Its enabled effectors, where they are (hidden ones work too), and
+        // their field lists.
         effects.clear();
+        layers.clear();
         for &id in effectors {
             let Some(node) = scene.get(id).filter(|n| n.data.enabled) else {
                 continue;
             };
             let effector_kind = node.data.kind_at(frame);
-            let Some(effector) = effector_kind.effector() else {
+            let (Some(effector), Some(fields)) = (effector_kind.effector(), effector_kind.fields()) else {
                 continue;
             };
             let at = nodes
                 .iter()
                 .find(|n| n.id == id)
                 .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world);
-            let random = matches!(*effector_kind, ObjectKind::RandomEffector(_));
-            effects.push((*effector, at.inverse(), random));
+            let random = matches!(*effector_kind, ObjectKind::RandomEffector { .. });
+            let start = layers.len();
+            *timed |= resolve_fields(scene, frame, nodes, fields, at, layers);
+            effects.push((id, *effector, at.inverse(), random, start..layers.len()));
         }
         let inverse = world.inverse();
         // Object mode: the object's shape, in the Cloner's space.
@@ -1034,11 +1158,59 @@ fn build_instances(
             normals,
             placements,
         );
+        // The effectors in order, each on every clone as strongly as its
+        // field list says where the clone is (one batch per effector);
+        // colours blend into `colour = c × keep + tint`.
+        clones.clear();
+        clones.extend(placements.iter().map(|p| world * *p));
+        keep.clear();
+        keep.resize(clones.len(), 1.0);
+        tint.clear();
+        tint.resize(clones.len(), [0.0; 3]);
+        let context = grid4d_geom::field::Context {
+            count: u32::try_from(clones.len()).unwrap_or(u32::MAX),
+            time: seconds,
+            frame: frame as f32,
+        };
+        shown.clear();
+        for (id, effector, to_effector, random, range) in effects.iter() {
+            points.clear();
+            points.extend(clones.iter().map(|c| to_effector.transform_point3(c.w_axis.truncate())));
+            grid4d_geom::field::sample(&layers[range.clone()], points, context, values, scratch);
+            if preview == Some(*id) {
+                shown.clone_from(values);
+            }
+            for (number, ((clone, value), (keep, tint))) in clones
+                .iter_mut()
+                .zip(values.iter())
+                .zip(keep.iter_mut().zip(tint.iter_mut()))
+                .enumerate()
+            {
+                let amount = effector.strength * *value;
+                if amount == 0.0 {
+                    continue;
+                }
+                let randoms = if *random {
+                    Randoms::of(effector.seed, u32::try_from(number).unwrap_or(u32::MAX))
+                } else {
+                    Randoms::NONE
+                };
+                *clone *= effector.offset(amount, &randoms);
+                if effector.use_color {
+                    let w = amount.clamp(0.0, 1.0);
+                    let colour = effector.tint(&randoms);
+                    *keep *= 1.0 - w;
+                    for (t, c) in tint.iter_mut().zip(colour) {
+                        *t = *t * (1.0 - w) + c * w;
+                    }
+                }
+            }
+        }
         let mine = |s: &&Source| s.cloner == owner;
         let tops = sources.iter().filter(mine).filter(|s| s.top).count();
         let first = instances.len();
         let mut bounds: Option<Aabb> = None;
-        for (index, placement) in placements.iter().enumerate() {
+        for index in 0..placements.len() {
             let pick = cloner.source(index, tops);
             // The chosen child, then the parts below it.
             let Some(start) = sources
@@ -1061,34 +1233,11 @@ fn build_instances(
                 inverse * top.world
             };
             let number = u32::try_from(index).unwrap_or(u32::MAX);
-            // The effectors in order, each as strongly as its falloff lets it
-            // where the clone is; colours blend into `colour = c × keep + tint`.
-            let mut clone = world * *placement;
-            let (mut keep, mut tint) = (1.0f32, [0.0f32; 3]);
-            for (effector, to_effector, random) in effects.iter() {
-                let here = to_effector.transform_point3(clone.w_axis.truncate());
-                let amount = effector.strength * effector.falloff.weight(here);
-                if amount == 0.0 {
-                    continue;
-                }
-                let randoms = if *random {
-                    Randoms::of(effector.seed, number)
-                } else {
-                    Randoms::NONE
-                };
-                clone *= effector.offset(amount, &randoms);
-                if effector.use_color {
-                    let w = amount.clamp(0.0, 1.0);
-                    let colour = effector.tint(&randoms);
-                    keep *= 1.0 - w;
-                    for (t, c) in tint.iter_mut().zip(colour) {
-                        *t = *t * (1.0 - w) + c * w;
-                    }
-                }
-            }
+            let (clone, keep, tint) = (clones[index], keep[index], tint[index]);
+            let preview_colour = shown.get(index).map(|&v| value_colour(v));
             let coloured = |drawable: Option<Drawable>| {
                 drawable.map(|d| Drawable {
-                    color: [0, 1, 2].map(|i| d.color[i] * keep + tint[i]),
+                    color: preview_colour.unwrap_or_else(|| [0, 1, 2].map(|i| d.color[i] * keep + tint[i])),
                     ..d
                 })
             };
@@ -1673,7 +1822,18 @@ fn curve_of(kind: &ObjectKind) -> Polyline {
         kind if deform::is_deformer(kind) => {
             deform::Deformer::of(kind).map_or_else(Polyline::default, |d| d.box_lines())
         }
-        ObjectKind::PlainEffector(effector) | ObjectKind::RandomEffector(effector) => effector.lines(),
+        ObjectKind::PlainEffector { effector, fields } | ObjectKind::RandomEffector { effector, fields } => {
+            let mut lines = effector.lines();
+            for layer in &fields.layers {
+                if let grid4d_geom::field::LayerSource::Inline(field) = &layer.source {
+                    let outline = field.lines();
+                    lines.points.extend_from_slice(&outline.points);
+                    lines.segments.extend_from_slice(&outline.segments);
+                }
+            }
+            lines
+        }
+        ObjectKind::Field(field) => field.lines(),
         ObjectKind::Spline {
             spline, interpolation, ..
         } => spline.spline().sample(*interpolation),
@@ -1728,7 +1888,7 @@ fn pick_shape(kind: &ObjectKind) -> PickShape {
         | ObjectKind::Plugin(_) => PickShape::None,
         ObjectKind::Cloner { .. } => PickShape::Clones,
         // Picked by its lines (set during evaluation).
-        ObjectKind::PlainEffector(_) | ObjectKind::RandomEffector(_) => PickShape::None,
+        ObjectKind::PlainEffector { .. } | ObjectKind::RandomEffector { .. } | ObjectKind::Field(_) => PickShape::None,
     }
 }
 
@@ -3199,6 +3359,16 @@ mod tests {
                 | K::Cloner
                 | K::PlainEffector
                 | K::RandomEffector
+                | K::LinearField
+                | K::SphereField
+                | K::BoxField
+                | K::CylinderField
+                | K::ConeField
+                | K::TorusField
+                | K::RadialField
+                | K::RandomField
+                | K::NoiseField
+                | K::FormulaField
                 | K::Bend
                 | K::Twist
                 | K::Taper
@@ -3803,6 +3973,88 @@ mod tests {
     }
 
     #[test]
+    fn field_objects_and_modifiers_shape_where_effectors_work() {
+        use grid4d_geom::field::{Blend, Field, FieldKind, FieldLayer, FormulaField, LayerSource, Modifier, Shape};
+        use grid4d_scene::FieldList;
+        let mut doc = Document::new("fields");
+        // A sphere field object of 200 cm with a hard edge, at the second clone.
+        let mut sphere = Field::shape(Shape::Sphere);
+        if let FieldKind::Shape(shape) = &mut sphere.kind {
+            shape.fade = 0.0;
+        }
+        let mut field = Node::new("Sphere Field", ObjectKind::Field(sphere));
+        field.data.transform.position = Vec3::Y * 250.0;
+        let field = doc.scene.insert(field);
+        let fields = FieldList {
+            layers: vec![FieldLayer::new(LayerSource::Object(field), Blend::Normal)],
+        };
+        let effector = doc.scene.insert(Node::new(
+            "Plain",
+            ObjectKind::PlainEffector {
+                effector: Effector::plain(),
+                fields,
+            },
+        ));
+        let cloner = doc.scene.insert(Node::new(
+            "Cloner",
+            ObjectKind::Cloner {
+                cloner: grid4d_geom::cloner::Cloner::default(),
+                object: None,
+                effectors: vec![effector],
+            },
+        ));
+        doc.scene
+            .insert_child(cloner, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let at = |eval: &EvaluatedScene| -> Vec<f32> { eval.instances().iter().map(|c| c.world.w_axis.y).collect() };
+        assert_eq!(at(&eval), [0.0, 350.0, 500.0], "only the clone inside the field");
+        assert!(node(&eval, field).drawable.is_some(), "the field draws its outline");
+        assert!(matches!(node(&eval, field).pick, PickShape::Curve(_)));
+
+        // Moved, the field reaches another clone.
+        doc.scene.get_mut(field).unwrap().data.transform.position = Vec3::Y * 500.0;
+        eval.update(&doc.scene);
+        assert_eq!(at(&eval), [0.0, 250.0, 600.0]);
+
+        // Inverted by a modifier on top: every other clone.
+        let push = |doc: &mut Document, layer: grid4d_scene::FieldLayer| {
+            if let Some(list) = doc.scene.get_mut(effector).unwrap().data.kind.fields_mut() {
+                list.layers.push(layer);
+            }
+        };
+        push(
+            &mut doc,
+            FieldLayer::new(LayerSource::Modifier(Modifier::Invert), Blend::Normal),
+        );
+        eval.update(&doc.scene);
+        assert_eq!(at(&eval), [100.0, 350.0, 500.0]);
+
+        // A switched-off field object does nothing (the layer below the
+        // modifier gives 0, inverted 1 everywhere).
+        doc.scene.get_mut(field).unwrap().data.enabled = false;
+        eval.update(&doc.scene);
+        assert_eq!(at(&eval), [100.0, 350.0, 600.0]);
+
+        // A formula of the time makes every frame a new evaluation.
+        doc.scene.get_mut(field).unwrap().data.enabled = true;
+        push(
+            &mut doc,
+            FieldLayer::new(
+                LayerSource::Inline(Field::new(FieldKind::Formula(FormulaField::new("t > 1 ? 1 : 0")))),
+                Blend::Normal,
+            ),
+        );
+        eval.set_fps(10);
+        eval.update(&doc.scene);
+        assert_eq!(at(&eval), [0.0, 250.0, 500.0], "at frame 0, t = 0");
+        eval.set_frame(20.0);
+        assert!(eval.update(&doc.scene), "the time moved: evaluated again");
+        assert_eq!(at(&eval), [100.0, 350.0, 600.0], "2 seconds at 10 fps");
+    }
+
+    #[test]
     fn effectors_move_and_colour_clones_within_their_falloff() {
         use grid4d_geom::effector::{Effector, Falloff, FalloffShape};
         let mut doc = Document::new("effectors");
@@ -3811,7 +4063,13 @@ mod tests {
             color: [1.0, 0.0, 0.0],
             ..Effector::plain()
         };
-        let effector = doc.scene.insert(Node::new("Plain", ObjectKind::PlainEffector(plain)));
+        let effector = doc.scene.insert(Node::new(
+            "Plain",
+            ObjectKind::PlainEffector {
+                effector: plain,
+                fields: grid4d_scene::FieldList::default(),
+            },
+        ));
         let cloner = doc.scene.insert(Node::new(
             "Cloner",
             ObjectKind::Cloner {
@@ -3837,13 +4095,16 @@ mod tests {
         assert_eq!(bounds.max.y, 700.0, "bounds follow the moved clones");
 
         // A sphere falloff around the origin reaches only the first clone.
-        plain.falloff = Falloff {
-            shape: FalloffShape::Sphere,
-            size: Vec3::splat(200.0),
-            soft: 0.0,
-        };
         plain.strength = 0.5;
-        doc.scene.get_mut(effector).unwrap().data.kind = ObjectKind::PlainEffector(plain);
+        doc.scene.get_mut(effector).unwrap().data.kind = ObjectKind::PlainEffector {
+            effector: plain,
+            fields: Falloff {
+                shape: FalloffShape::Sphere,
+                size: Vec3::splat(200.0),
+                soft: 0.0,
+            }
+            .to_fields(),
+        };
         eval.update(&doc.scene);
         assert_eq!(at(&eval), [50.0, 250.0, 500.0]);
         let colour = eval.instances()[0].drawable.unwrap().color;

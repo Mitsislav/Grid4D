@@ -136,13 +136,123 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
     ObjectKindTag::Explode,
 ];
 
-/// The kinds of object version 7 adds ([`full_document`] has them; none yet).
-const VERSION_7_KINDS: [ObjectKindTag; 0] = [];
+/// The kinds of object version 7 adds ([`full_document`] has them).
+const VERSION_7_KINDS: [ObjectKindTag; 10] = ObjectKindTag::FIELDS;
 
 /// Everything a version 7 file can hold (see `docs/FILE_FORMAT.md`): version
-/// 6's, and what Phase 18 adds as it arrives (nothing yet in 18.1).
+/// 6's, and what Phase 18 adds as it arrives — a field object of every
+/// kind with its settings changed, one with a remap curve and its Strength
+/// keyed, and an effector whose field list has every kind of layer (18.2).
 fn full_document() -> (Document, SimulationCache) {
-    full_v6_document()
+    use glam::Vec2;
+    use grid4d_geom::field::{
+        Blend, Contour, Field, FieldKind, FieldLayer, Interpolation, LayerSource, Modifier, NoiseSpace, NoiseType,
+        Remap, Shape,
+    };
+    let (mut doc, cache) = full_v6_document();
+    let mut first = None;
+    for tag in ObjectKindTag::FIELDS {
+        let mut kind = tag.default_kind();
+        let ObjectKind::Field(field) = &mut kind else {
+            unreachable!("a field kind")
+        };
+        match &mut field.kind {
+            FieldKind::Shape(shape) => {
+                shape.size = Vec3::new(120.0, 80.0, 60.0);
+                shape.fade = 0.4;
+                shape.interpolation = Interpolation::EaseOut;
+                shape.pipe = 15.0;
+                if shape.shape == Shape::Radial {
+                    shape.start = 0.5;
+                    shape.end = 2.0;
+                }
+            }
+            FieldKind::Random(random) => random.seed = 77,
+            FieldKind::Noise(noise) => {
+                noise.noise = NoiseType::Value;
+                noise.space = NoiseSpace::World;
+                noise.scale = 40.0;
+                noise.relative = Vec3::new(1.0, 2.0, 0.5);
+                noise.octaves = 5;
+                noise.speed = 0.25;
+                noise.seed = 9;
+            }
+            FieldKind::Formula(formula) => {
+                *formula = grid4d_geom::field::FormulaField::new("x / 100 + index * 0.1");
+                formula.frequency = 2.0;
+            }
+        }
+        if tag == ObjectKindTag::SphereField {
+            field.remap = Remap {
+                enabled: true,
+                strength: 0.8,
+                invert: true,
+                inner_offset: 0.1,
+                outer_offset: 0.2,
+                min: 0.1,
+                max: 0.9,
+                clamp_min: false,
+                clamp_max: true,
+                contour: Contour::Curve(std::sync::Arc::from([Vec2::new(0.0, 0.2), Vec2::new(1.0, 0.7)])),
+            };
+        }
+        if tag == ObjectKindTag::BoxField {
+            field.remap.contour = Contour::Steps(5);
+        }
+        let mut node = Node::new(tag.label(), kind);
+        if tag == ObjectKindTag::SphereField {
+            node.data.tracks.push(Track {
+                param: Param::Object(ObjectParam::Amount),
+                curve: Curve::from_keys([Key::new(0.0, 0.2), Key::new(30.0, 1.0)]),
+            });
+        }
+        let id = doc.scene.insert(node);
+        first.get_or_insert(id);
+    }
+    let layer = |source, blend, opacity: f32, enabled: bool| FieldLayer {
+        source,
+        blend,
+        opacity,
+        enabled,
+    };
+    let fields = grid4d_scene::FieldList {
+        layers: vec![
+            layer(LayerSource::Object(first.unwrap()), Blend::Normal, 1.0, true),
+            layer(
+                LayerSource::Inline(Field::shape(Shape::Cylinder)),
+                Blend::Screen,
+                0.5,
+                true,
+            ),
+            layer(LayerSource::Modifier(Modifier::Solid(0.3)), Blend::Overlay, 1.0, false),
+            layer(
+                LayerSource::Modifier(Modifier::Clamp { min: 0.1, max: 0.8 }),
+                Blend::Max,
+                1.0,
+                true,
+            ),
+            layer(
+                LayerSource::Modifier(Modifier::Remap(Remap {
+                    invert: true,
+                    ..Remap::default()
+                })),
+                Blend::Multiply,
+                0.75,
+                true,
+            ),
+            layer(LayerSource::Modifier(Modifier::Quantize(6)), Blend::Subtract, 1.0, true),
+            layer(LayerSource::Modifier(Modifier::Invert), Blend::Min, 1.0, true),
+            layer(LayerSource::Inline(Field::shape(Shape::Torus)), Blend::Add, 1.0, true),
+        ],
+    };
+    doc.scene.insert(Node::new(
+        "Fielded",
+        ObjectKind::PlainEffector {
+            effector: grid4d_geom::effector::Effector::plain(),
+            fields,
+        },
+    ));
+    (doc, cache)
 }
 
 /// Everything a version 6 file can hold, which 1.3 froze (`full_v6.g4d`; never

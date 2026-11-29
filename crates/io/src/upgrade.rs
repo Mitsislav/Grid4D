@@ -189,6 +189,27 @@ fn strip_kinds(value: &mut Value, kind: &str, fields: &[&str]) {
     }
 }
 
+/// Calls `change` on every object kind of type `kind` in `value` (on objects
+/// and in takes' overrides, wherever it is): a version's change of an old
+/// field's form.
+pub(crate) fn rewrite_kinds(value: &mut Value, kind: &str, change: &mut impl FnMut(&mut Map<String, Value>)) {
+    match value {
+        Value::Object(map) => {
+            for (name, value) in map.iter_mut() {
+                if (name == "kind" || name == "parameters")
+                    && has_type(value, kind)
+                    && let Some(kind_map) = value.as_object_mut()
+                {
+                    change(kind_map);
+                }
+                rewrite_kinds(value, kind, change);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| rewrite_kinds(item, kind, change)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
 /// Removes `fields` from every tag of type `tag` in `value` (any `tags` list,
 /// wherever it is).
 fn strip_tags(value: &mut Value, tag: &str, fields: &[&str]) {

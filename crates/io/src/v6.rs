@@ -22,27 +22,76 @@
 //! ([`crate::v3::upgrade`], [`crate::v4::upgrade`], [`crate::v5::upgrade`]),
 //! then through here.
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::{
     IoError,
-    upgrade::{Added, NewValue, additions},
+    upgrade::{Added, NewValue, Place, additions, rewrite_kinds},
 };
 
 pub(crate) const VERSION: u32 = 6;
 
-/// Everything version 7 adds as fields, by step of Phase 18 (nothing yet in
-/// 18.1).
-const ADDED: &[Added] = &[];
+/// Everything version 7 adds as fields, by step of Phase 18.
+const ADDED: &[Added] = &[
+    // Step 18.2: effectors' field lists (a version 6 effector gets one from
+    // its falloff, below).
+    Added {
+        place: Place::Kind("plain_effector"),
+        fields: &["fields"],
+    },
+    Added {
+        place: Place::Kind("random_effector"),
+        fields: &["fields"],
+    },
+];
 
-/// Every value version 7 adds to a closed set, by step of Phase 18 (nothing
-/// yet in 18.1).
-const NEW_VALUES: &[NewValue] = &[];
+/// Every value version 7 adds to a closed set, by step of Phase 18.
+const NEW_VALUES: &[NewValue] = &[
+    // Step 18.2: field objects.
+    NewValue {
+        field: "type",
+        value: "field",
+    },
+];
 
 /// A version 6 `document.json`, already parsed, as version 7 (see the module
 /// documentation).
 pub(crate) fn upgrade(json: Value) -> Result<Value, IoError> {
-    additions(json, VERSION, ADDED, NEW_VALUES)
+    let mut json = additions(json, VERSION, ADDED, NEW_VALUES)?;
+    if let Some(document) = json.get_mut("document") {
+        for kind in ["plain_effector", "random_effector"] {
+            for place in ["objects", "takes"] {
+                if let Some(value) = document.get_mut(place) {
+                    rewrite_kinds(value, kind, &mut falloff_to_fields);
+                }
+            }
+        }
+    }
+    Ok(json)
+}
+
+/// Step 18.2: a version 6 effector's `falloff` (`shape`, `size`, `soft`;
+/// absent: Infinite) as version 7's `fields` — nothing for Infinite (an empty
+/// list works everywhere), else one inline shape whose value is exactly the
+/// falloff's weight (`fade` = the soft edge, a smooth fall).
+fn falloff_to_fields(kind: &mut Map<String, Value>) {
+    let Some(falloff) = kind.remove("falloff") else {
+        return;
+    };
+    let shape = falloff.get("shape").and_then(Value::as_str).unwrap_or("infinite");
+    if !matches!(shape, "sphere" | "box" | "linear") {
+        return;
+    }
+    let mut field = Map::new();
+    field.insert("type".to_owned(), Value::from(shape));
+    if let Some(size) = falloff.get("size") {
+        field.insert("size".to_owned(), size.clone());
+    }
+    if let Some(soft) = falloff.get("soft") {
+        field.insert("fade".to_owned(), soft.clone());
+    }
+    field.insert("interpolation".to_owned(), Value::from("smooth"));
+    kind.insert("fields".to_owned(), json!([{ "field": field }]));
 }
 
 #[cfg(test)]
@@ -73,6 +122,58 @@ mod tests {
         assert_eq!(v7["document"], v6["document"], "nothing version 7 adds is in it");
         assert_eq!(v7["format"], "grid4d");
         assert_eq!(v7["meshes"], v6["meshes"]);
+    }
+
+    #[test]
+    fn falloffs_become_field_lists_and_new_values_are_refused() {
+        let effector = |falloff: Option<Value>| {
+            let mut kind = json!({ "type": "plain_effector", "strength": 1.0, "seed": 1 });
+            if let Some(falloff) = falloff {
+                kind["falloff"] = falloff;
+            }
+            json!({
+                "format": "grid4d",
+                "version": 6,
+                "document": {
+                    "name": "Shot",
+                    "objects": [{ "name": "E", "kind": kind.clone() }],
+                    "takes": { "takes": [{ "name": "T", "objects": [{ "object": 0, "parameters": kind }] }] }
+                },
+                "meshes": []
+            })
+        };
+        let v7 = upgrade(effector(Some(
+            json!({ "shape": "box", "size": [1.0, 2.0, 3.0], "soft": 0.25 }),
+        )))
+        .unwrap();
+        let want =
+            json!([{ "field": { "type": "box", "size": [1.0, 2.0, 3.0], "fade": 0.25, "interpolation": "smooth" } }]);
+        let kind = &v7["document"]["objects"][0]["kind"];
+        assert_eq!(kind["fields"], want);
+        assert!(kind.get("falloff").is_none());
+        assert_eq!(
+            v7["document"]["takes"]["takes"][0]["objects"][0]["parameters"]["fields"], want,
+            "in takes too"
+        );
+        for infinite in [
+            None,
+            Some(json!({ "shape": "infinite", "size": [9.0, 9.0, 9.0], "soft": 0.1 })),
+        ] {
+            let v7 = upgrade(effector(infinite)).unwrap();
+            let kind = &v7["document"]["objects"][0]["kind"];
+            assert!(kind.get("fields").is_none() && kind.get("falloff").is_none());
+        }
+        // A list a version 6 file should not have is dropped.
+        let mut odd = effector(None);
+        odd["document"]["objects"][0]["kind"]["fields"] = json!([{ "modifier": { "type": "invert" } }]);
+        assert!(
+            upgrade(odd).unwrap()["document"]["objects"][0]["kind"]
+                .get("fields")
+                .is_none()
+        );
+        let mut field = effector(None);
+        field["document"]["objects"][0]["kind"] = json!({ "type": "field", "field": { "type": "sphere" } });
+        assert!(upgrade(field).is_err(), "field objects are version 7's");
     }
 
     #[test]

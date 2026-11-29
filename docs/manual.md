@@ -2306,17 +2306,96 @@ colour them — everywhere, or only near the effector.
    - **Color**: blends the clones towards the **Effector Color** (Random:
      towards a random colour each).
    - **Seed** (Random only): another set of random values.
-3. **Falloff** limits where it works: **Infinite** (everywhere), **Sphere** or
-   **Box** (inside the shape of the **Size**, fading across the **Soft Edge**)
-   or **Linear** (nothing behind, everything in front, along the effector's
-   Z axis). Move the effector to move the falloff — the clones near it react.
+3. Where it works is its **Fields** tab (below): with no fields it works
+   everywhere, fully. Move the effector to move its own fields — the clones
+   near them react.
 
 The **Plain** effector applies its values as they are; the **Random** effector
 applies a different random part of them (between minus and plus the value) to
 each clone — always the same for the same seed. Effectors apply in the list's
-order. The viewport shows each effector as a small cross with its falloff's
-outline; **Filter ▸ Effector** hides them. Switch an effector off (its check
-mark) to stop it.
+order. The viewport shows each effector as a small cross with the outlines of
+its own fields; **Filter ▸ Effector** hides them. Switch an effector off (its
+check mark) to stop it.
+
+Documents from Grid4D 1.3 open as before: an effector's old falloff becomes
+one field of the same shape in its Fields tab, and an animated falloff size
+keeps its keys (on that field's **Size**).
+
+### 15.5 Fields
+
+A **field** says *where and how much*: it gives every point in space a value
+from 0 (nothing) to 1 (fully). An effector works on each clone as strongly
+as its fields say there.
+
+**Field objects.** **Create ▸ Field** makes one: the shapes **Linear**
+(nothing behind it, fully in front, along its Z axis), **Sphere**, **Box**,
+**Cylinder**, **Cone**, **Torus** and **Radial** (a sweep of an angle around
+its Y axis), and the sources **Random** (a value per clone, the same for the
+same seed), **Noise** (a smooth noise through space) and **Formula** (a
+value you type). A field object is placed, parented, animated and deleted
+like any object, drawn as a pale yellow outline (**Filter ▸ Field** hides
+them), and one field object can serve many effectors. With effectors
+selected, a new field is added to their Fields at once.
+
+A field object's **Object** tab:
+
+- a shape's **Size** (animatable), **Fade** (how much of the way in from
+  the edge the value falls; 0 %: a hard edge) and **Interpolation** (how it
+  falls: Linear, Smooth, Ease In, Ease Out); a Torus's **Pipe Radius**; a
+  Radial's **Start** and **End Angle**;
+- Random's **Seed**; Noise's **Noise** (Value or Gradient), **Space**
+  (*Field*: the noise moves with the object; *World*: it stays, the clones
+  move through it), **Scale** (one cell), **Relative X / Y / Z**, **Octaves**
+  (detail), **Speed** (cells per second: the noise moves by itself) and
+  **Seed**;
+- a Formula's **Formula** and **Frequency** (see below);
+- **Remap**: **Strength** (animatable), **Invert**, **Inner** and **Outer
+  Offset** (values reach 1 or 0 sooner), **Min** and **Max** (the range the
+  value is stretched onto, kept within it by **Clamp Min / Max**) and
+  **Contour** (*Steps* rounds the value down to a number of **Steps**).
+
+**An effector's Fields tab** lists its fields from the top (applied last)
+to the bottom (applied first):
+
+1. **Add Field** adds a field of the effector's own (a shape or a source
+   placed at the effector, moving with it) or, under *Field objects*, one
+   of the scene's field objects. **Add Modifier** adds a layer that changes
+   the value of the layers below it: **Solid** (a fixed value), **Clamp**,
+   **Remap**, **Quantize** (steps) or **Invert**.
+2. Each row has its switch, its name, its **blending** and its **opacity**.
+   Blending says how the layer's value combines with what lies below:
+   *Normal* (covers it, at full opacity), *Add*, *Subtract*, *Multiply* (a
+   mask: 0 removes what lay below), *Max*, *Min*, *Screen* (adds without
+   passing 1) and *Overlay*. The first layer is added as Normal, later ones
+   as Add.
+3. **+** and **−** move a layer up or down, **×** removes it. Click a row's
+   name to show its settings below the list (a field object's are on the
+   object itself).
+4. **Show Values** colours the effector's clones in the view by the
+   fields' value — blue at 0, yellow at 1 — while you shape the fields.
+   Click it again to see the clones' own colours.
+
+The value of all the layers is kept between 0 and 1. Every change is one
+undo step.
+
+**Formulas.** A Formula field's value is an expression of:
+
+- `x`, `y`, `z` — the clone's place in the field's space (cm); `index` and
+  `count` — the clone's number and how many there are; `t` — the time in
+  seconds; `frame`; `value` — the value of the layers below; `f` — the
+  Frequency; `pi`;
+- numbers, `+ - * / %`, `^` (power), comparisons `< <= > >= == !=` and `&&`,
+  `||`, `!` (giving 1 or 0), and `condition ? a : b`;
+- `sin cos tan asin acos atan atan2 sqrt abs floor ceil round fract sign
+  exp log min max clamp mix step smoothstep length noise` (angles in
+  radians; `noise(x, y, z)` is a smooth noise).
+
+For example `0.5 + 0.5 * sin(x / 50 + t * 2)` makes waves that travel, and
+`index < count / 2 ? 1 : 0` picks the first half of the clones. A mistake is
+shown under the formula with its column ("Column 5: unknown name `tme`"),
+and the field gives 0 until it is fixed; a division by zero gives 0 for that
+clone. Fields that change by themselves (a Noise with a Speed, a formula of
+`t` or `frame`) are evaluated every frame, also in renders.
 
 ## 16. Simulation
 

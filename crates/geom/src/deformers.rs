@@ -11,6 +11,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::{
     BitSet, PolyMesh, Topology,
+    noise::hash,
     spline::{Polyline, Segment},
     us,
 };
@@ -380,7 +381,7 @@ pub struct Displace {
 impl Displace {
     /// The smallest noise scale (cm).
     pub const MIN_NOISE_SCALE: f32 = 0.01;
-    pub const MAX_OCTAVES: u32 = 8;
+    pub const MAX_OCTAVES: u32 = crate::noise::MAX_OCTAVES;
 }
 
 impl Default for Displace {
@@ -430,46 +431,9 @@ impl GreyPicture {
     }
 }
 
-/// Smooth value noise in 0 – 1 (fractal, `octaves` layers).
-#[must_use]
-pub fn noise(p: Vec3, octaves: u32, seed: u32) -> f32 {
-    let mut sum = 0.0;
-    let mut weight = 0.5;
-    let mut total = 0.0;
-    let mut q = p;
-    for o in 0..octaves.clamp(1, Displace::MAX_OCTAVES) {
-        sum += value_noise(q, seed.wrapping_add(o * 7919)) * weight;
-        total += weight;
-        weight *= 0.5;
-        q *= 2.03;
-    }
-    if total > 0.0 { sum / total } else { 0.5 }
-}
-
-fn hash(x: i32, y: i32, z: i32, seed: u32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(0x8da6_b343)
-        ^ (y as u32).wrapping_mul(0xd816_3841)
-        ^ (z as u32).wrapping_mul(0xcb1a_b31f)
-        ^ seed.wrapping_mul(0x9e37_79b9);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0x5bd1_e995);
-    h ^= h >> 15;
-    (h & 0x00ff_ffff) as f32 / 16_777_215.0
-}
-
-fn value_noise(p: Vec3, seed: u32) -> f32 {
-    let f = p.floor();
-    let t = p - f;
-    let s = t * t * (Vec3::splat(3.0) - t * 2.0);
-    let (x, y, z) = (f.x as i32, f.y as i32, f.z as i32);
-    let c = |dx: i32, dy: i32, dz: i32| hash(x + dx, y + dy, z + dz, seed);
-    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let x00 = lerp(c(0, 0, 0), c(1, 0, 0), s.x);
-    let x10 = lerp(c(0, 1, 0), c(1, 1, 0), s.x);
-    let x01 = lerp(c(0, 0, 1), c(1, 0, 1), s.x);
-    let x11 = lerp(c(0, 1, 1), c(1, 1, 1), s.x);
-    lerp(lerp(x00, x10, s.y), lerp(x01, x11, s.y), s.z)
-}
+/// Smooth value noise in 0 – 1 (fractal, `octaves` layers): moved to
+/// [`crate::noise::value`] (18.2), kept here under its 1.3 name.
+pub use crate::noise::value as noise;
 
 /// Each point's normal: its polygons' area-weighted normals summed.
 fn point_normals(mesh: &PolyMesh) -> Vec<Vec3> {

@@ -544,6 +544,84 @@ fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
             c.line((0.74, 0.86), (0.74, 0.16));
             c.polyline(&[(0.6, 0.3), (0.74, 0.14), (0.88, 0.3)], false);
         }
+        // Fields: a shape with its strongest place marked, or a source.
+        ObjectKindTag::SphereField => {
+            c.disc_with((0.5, 0.5), 0.24, soft);
+            c.circle((0.5, 0.5), 0.41);
+            c.circle((0.5, 0.5), 0.24);
+            c.disc((0.5, 0.5), 0.07);
+        }
+        ObjectKindTag::BoxField => {
+            c.rect_fill((0.3, 0.3), (0.7, 0.7), soft);
+            c.polyline(&[(0.12, 0.12), (0.88, 0.12), (0.88, 0.88), (0.12, 0.88)], true);
+            c.polyline(&[(0.3, 0.3), (0.7, 0.3), (0.7, 0.7), (0.3, 0.7)], true);
+            c.disc((0.5, 0.5), 0.07);
+        }
+        ObjectKindTag::CylinderField => {
+            paint_object(c, ObjectKindTag::Cylinder, soft);
+            c.disc((0.5, 0.52), 0.07);
+        }
+        ObjectKindTag::ConeField => {
+            paint_object(c, ObjectKindTag::Cone, soft);
+            c.disc((0.5, 0.62), 0.07);
+        }
+        ObjectKindTag::TorusField => {
+            paint_object(c, ObjectKindTag::Torus, soft);
+            for dot in [(0.13, 0.52), (0.87, 0.52)] {
+                c.disc(dot, 0.06);
+            }
+        }
+        ObjectKindTag::LinearField => {
+            // A ramp from nothing to full.
+            c.fill_with(&[(0.12, 0.78), (0.88, 0.22), (0.88, 0.78)], soft);
+            c.polyline(&[(0.12, 0.22), (0.88, 0.22), (0.88, 0.78), (0.12, 0.78)], true);
+            c.line((0.12, 0.78), (0.88, 0.22));
+        }
+        ObjectKindTag::RadialField => {
+            // Three quarters of a turn.
+            let mut pie: Vec<P> = vec![(0.5, 0.5)];
+            pie.extend((0..=18).map(|i| {
+                let a = 1.5 * PI * i as f32 / 18.0;
+                (0.5 + 0.4 * a.cos(), 0.5 - 0.4 * a.sin())
+            }));
+            c.fill_with(&pie, soft);
+            c.polyline(&pie, true);
+        }
+        ObjectKindTag::RandomField => {
+            for (dot, r) in [
+                ((0.22, 0.26), 0.07),
+                ((0.62, 0.18), 0.05),
+                ((0.8, 0.5), 0.08),
+                ((0.4, 0.52), 0.06),
+                ((0.2, 0.78), 0.05),
+                ((0.6, 0.8), 0.07),
+            ] {
+                c.disc(dot, r);
+            }
+        }
+        ObjectKindTag::NoiseField => {
+            for y in [0.28f32, 0.5, 0.72] {
+                let wave: Vec<P> = (0..=12)
+                    .map(|i| {
+                        let t = i as f32 / 12.0;
+                        (0.1 + 0.8 * t, y + 0.07 * (t * 9.0 + y * 7.0).sin())
+                    })
+                    .collect();
+                c.polyline(&wave, false);
+            }
+        }
+        ObjectKindTag::FormulaField => {
+            // Axes and a wave on them.
+            c.line((0.12, 0.5), (0.9, 0.5));
+            c.line((0.2, 0.12), (0.2, 0.88));
+            let wave: Vec<P> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    (0.2 + 0.68 * t, 0.5 - 0.28 * (t * 2.0 * PI).sin())
+                })
+                .collect();
+            c.polyline(&wave, false);
+        }
         ObjectKindTag::RandomEffector => {
             // A die: five dots.
             let face = [(0.14, 0.14), (0.86, 0.14), (0.86, 0.86), (0.14, 0.86)];

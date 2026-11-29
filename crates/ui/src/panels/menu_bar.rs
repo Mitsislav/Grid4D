@@ -116,6 +116,21 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
                     }
                 }
             });
+            ui.menu_button(tr("Field"), |ui| {
+                for tag in ObjectKindTag::FIELDS {
+                    if tag == ObjectKindTag::RandomField {
+                        ui.separator();
+                    }
+                    if ui
+                        .button(tr(tag.label()))
+                        .on_hover_text(tr("With effectors selected, it is added to their Fields"))
+                        .clicked()
+                    {
+                        editor.commands.push(EditorCommand::CreateObject(tag));
+                        ui.close();
+                    }
+                }
+            });
             ui.menu_button(tr("Plugins"), |ui| {
                 let registry = grid4d_plugin::registry();
                 let mut any = false;

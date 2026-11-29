@@ -1,12 +1,15 @@
 //! Effectors (see `docs/reference/mograph-effectors.md`): how a Plain or Random
-//! effector changes a clone's placement and colour, and where its falloff
-//! lets it work.
-
-use std::f32::consts::TAU;
+//! effector changes a clone's placement and colour. Where it works is a
+//! field list (`crate::field`, step 18.2) its owner keeps beside it; the
+//! single built-in [`Falloff`] of Grid4D 1.3 is kept only to be read from
+//! older files and turned into one ([`Falloff::to_fields`]).
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::spline::{Polyline, Segment};
+use crate::{
+    field::{Field, FieldKind, FieldList, Interpolation, Shape, ShapeField, push_run},
+    spline::Polyline,
+};
 
 /// The shape of the region an effector works in, in its own space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -36,7 +39,8 @@ impl FalloffShape {
     }
 }
 
-/// Where an effector works, and how its edge fades.
+/// Where a Grid4D 1.3 effector worked, and how its edge faded: read from
+/// version 6 files and turned into a field list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Falloff {
     pub shape: FalloffShape,
@@ -76,54 +80,24 @@ impl Falloff {
         smoothstep((1.0 - out) / soft)
     }
 
-    /// The shape's outline as lines (Infinite: none), in the effector's space.
+    /// The same falloff as a field list: nothing for Infinite (an empty
+    /// list works everywhere), else one inline shape whose value is exactly
+    /// [`Falloff::weight`].
     #[must_use]
-    pub fn lines(&self) -> Polyline {
-        let half = self.size.abs() * 0.5;
-        let mut lines = Polyline::default();
-        match self.shape {
-            FalloffShape::Infinite => {}
-            FalloffShape::Sphere => {
-                const STEPS: usize = 48;
-                for axes in [(Vec3::X, Vec3::Y), (Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z)] {
-                    let ring = (0..STEPS).map(|i| {
-                        let a = i as f32 / STEPS as f32 * TAU;
-                        (axes.0 * a.cos() + axes.1 * a.sin()) * half
-                    });
-                    push_run(&mut lines, ring, true);
-                }
-            }
-            FalloffShape::Box => push_box(&mut lines, -half, half),
-            FalloffShape::Linear => {
-                // Where it starts and where it is full, and an arrow between.
-                for z in [-half.z, half.z] {
-                    let corner = |x: f32, y: f32| Vec3::new(x * half.x, y * half.y, z);
-                    push_run(
-                        &mut lines,
-                        [
-                            corner(-1.0, -1.0),
-                            corner(1.0, -1.0),
-                            corner(1.0, 1.0),
-                            corner(-1.0, 1.0),
-                        ],
-                        true,
-                    );
-                }
-                let tip = Vec3::Z * half.z;
-                push_run(&mut lines, [Vec3::Z * -half.z, tip], false);
-                let barb = half.z.abs().min(half.x.abs()) * 0.2;
-                push_run(
-                    &mut lines,
-                    [
-                        tip + Vec3::new(-barb, 0.0, -barb),
-                        tip,
-                        tip + Vec3::new(barb, 0.0, -barb),
-                    ],
-                    false,
-                );
-            }
-        }
-        lines
+    pub fn to_fields<R>(&self) -> FieldList<R> {
+        let shape = match self.shape {
+            FalloffShape::Infinite => return FieldList::default(),
+            FalloffShape::Sphere => Shape::Sphere,
+            FalloffShape::Box => Shape::Box,
+            FalloffShape::Linear => Shape::Linear,
+        };
+        FieldList::inline(Field::new(FieldKind::Shape(ShapeField {
+            shape,
+            size: self.size,
+            fade: self.soft,
+            interpolation: Interpolation::Smooth,
+            ..ShapeField::default()
+        })))
     }
 }
 
@@ -149,7 +123,6 @@ pub struct Effector {
     pub color: [f32; 3],
     /// Random: the seed of each clone's values.
     pub seed: u32,
-    pub falloff: Falloff,
 }
 
 impl Effector {
@@ -168,7 +141,6 @@ impl Effector {
             use_color: false,
             color: [1.0, 0.3, 0.2],
             seed: 12_345,
-            falloff: Falloff::default(),
         }
     }
 
@@ -210,11 +182,12 @@ impl Effector {
         )
     }
 
-    /// What the viewport draws: a small cross at the effector's origin (so an
-    /// Infinite one can be seen and picked) and its falloff's outline.
+    /// What the viewport draws: a small cross at the effector's origin (so
+    /// one that works everywhere can be seen and picked; its owner adds its
+    /// inline fields' outlines).
     #[must_use]
     pub fn lines(&self) -> Polyline {
-        let mut lines = self.falloff.lines();
+        let mut lines = Polyline::default();
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             push_run(&mut lines, [axis * -25.0, axis * 25.0], false);
         }
@@ -260,7 +233,7 @@ impl Randoms {
         let mut next = || {
             state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
             // 24 random bits → 0 … 1.
-            (mix(state) >> 40) as f32 / (1u64 << 24) as f32
+            (splitmix(state) >> 40) as f32 / (1u64 << 24) as f32
         };
         let mut signed = || next() * 2.0 - 1.0;
         let position = Vec3::new(signed(), signed(), signed());
@@ -278,14 +251,6 @@ impl Randoms {
     }
 }
 
-/// Appends one run of points to `lines`.
-fn push_run(lines: &mut Polyline, points: impl IntoIterator<Item = Vec3>, closed: bool) {
-    let start = lines.points.len();
-    lines.points.extend(points);
-    let count = u32::try_from(lines.points.len() - start).unwrap_or(u32::MAX);
-    lines.segments.push(Segment { count, closed });
-}
-
 /// 0 below 0, 1 above 1, smooth between.
 fn smoothstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -293,37 +258,10 @@ fn smoothstep(t: f32) -> f32 {
 }
 
 /// SplitMix64's finaliser.
-const fn mix(mut z: u64) -> u64 {
+pub(crate) const fn splitmix(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
-}
-
-/// The twelve edges of the box from `min` to `max`.
-fn push_box(lines: &mut Polyline, min: Vec3, max: Vec3) {
-    let corner = |i: u8| {
-        Vec3::new(
-            if i & 1 == 0 { min.x } else { max.x },
-            if i & 2 == 0 { min.y } else { max.y },
-            if i & 4 == 0 { min.z } else { max.z },
-        )
-    };
-    for (a, b) in [
-        (0, 1),
-        (2, 3),
-        (4, 5),
-        (6, 7),
-        (0, 2),
-        (1, 3),
-        (4, 6),
-        (5, 7),
-        (0, 4),
-        (1, 5),
-        (2, 6),
-        (3, 7),
-    ] {
-        push_run(lines, [corner(a), corner(b)], false);
-    }
 }
 
 #[cfg(test)]
@@ -357,8 +295,6 @@ mod tests {
         assert_eq!(linear.weight(Vec3::Z * 100.0), 1.0);
         assert!((linear.weight(Vec3::ZERO) - 0.5).abs() < 1e-6);
         assert_eq!(Falloff::default().weight(Vec3::splat(1e6)), 1.0, "Infinite");
-        assert!(Falloff::default().lines().points.is_empty());
-        assert!(!sphere.lines().points.is_empty() && !linear.lines().points.is_empty());
     }
 
     #[test]

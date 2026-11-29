@@ -118,7 +118,7 @@ jobs:
         run: git diff --exit-code assets/THIRD_PARTY_LICENSES.txt
 
   fuzz:
-    name: fuzz the .g4d loader and the Boolean (2 minutes each)
+    name: fuzz the .g4d loader, the Booleans and formulas
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -142,6 +142,11 @@ jobs:
         run: |
           mkdir -p fuzz/corpus/spline_boolean
           cargo fuzz run --target x86_64-unknown-linux-gnu spline_boolean fuzz/corpus/spline_boolean -- \
+            -max_total_time=60 -rss_limit_mb=2048 -timeout=10
+      - name: Fuzz formulas
+        run: |
+          mkdir -p fuzz/corpus/formula
+          cargo fuzz run --target x86_64-unknown-linux-gnu formula fuzz/corpus/formula -- \
             -max_total_time=60 -rss_limit_mb=2048 -timeout=10
       - name: Keep what failed
         if: failure()

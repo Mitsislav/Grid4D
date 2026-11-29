@@ -76,3 +76,11 @@ pub use take::{ObjectOverrides, Override, OverrideGroup, Take, TakeId, Takes, ov
 pub use texture::{ColorSpace, Texture, TextureId, TextureSource, Textures};
 pub use time::{Playback, TimeSettings, TimeState};
 pub use transform::Transform;
+
+/// A field list whose layers name field objects by their nodes (see
+/// `grid4d_geom::field` and `docs/reference/field-basics.md`).
+pub type FieldList = grid4d_geom::field::FieldList<NodeId>;
+/// One layer of a [`FieldList`].
+pub type FieldLayer = grid4d_geom::field::FieldLayer<NodeId>;
+/// What a [`FieldLayer`] is.
+pub type LayerSource = grid4d_geom::field::LayerSource<NodeId>;

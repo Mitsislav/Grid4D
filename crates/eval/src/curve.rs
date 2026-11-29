@@ -64,8 +64,10 @@ pub(crate) enum CurveSource {
     Text(Text),
     /// A deformer's box, deformed.
     Deformer(crate::deform::Deformer),
-    /// An effector's marker and falloff.
-    Effector(grid4d_geom::effector::Effector),
+    /// An effector's marker and its inline shapes.
+    Effector(InlineShapes),
+    /// A field object's outline.
+    Field(FieldOutline),
     /// An editable spline's content and sampling.
     Editable(SplineId, Interpolation),
 }
@@ -94,5 +96,41 @@ impl CachedCurve {
             *self = Self::new(source, sample(), seen);
         }
         self.seen = seen;
+    }
+}
+
+/// The inline shapes of an effector's field list that it draws round
+/// itself (the first four; a copy, so comparing allocates nothing).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct InlineShapes([Option<grid4d_geom::field::ShapeField>; 4]);
+
+impl InlineShapes {
+    pub(crate) fn of(list: &grid4d_scene::FieldList) -> Self {
+        let mut shapes = [None; 4];
+        let inline = list.layers.iter().filter_map(|l| match &l.source {
+            grid4d_geom::field::LayerSource::Inline(grid4d_geom::field::Field {
+                kind: grid4d_geom::field::FieldKind::Shape(shape),
+                ..
+            }) => Some(*shape),
+            _ => None,
+        });
+        for (slot, shape) in shapes.iter_mut().zip(inline) {
+            *slot = Some(shape);
+        }
+        Self(shapes)
+    }
+}
+
+/// What a field object's outline depends on: its shape (a source draws a
+/// fixed box).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FieldOutline(Option<grid4d_geom::field::ShapeField>);
+
+impl FieldOutline {
+    pub(crate) const fn of(field: &grid4d_geom::field::Field) -> Self {
+        match &field.kind {
+            grid4d_geom::field::FieldKind::Shape(shape) => Self(Some(*shape)),
+            _ => Self(None),
+        }
     }
 }

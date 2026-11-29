@@ -2097,7 +2097,9 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 (2026-11-26). Phase 18 (fields and motion graphics 2, v1.4) started on
 2026-11-29: 18.1 is done (eleven specs in `docs/reference/`, the names
 reviewed, `.g4d` v7 written with version 6 frozen and upgraded as JSON, the
-motion-graphics budget measured and targets set in `docs/performance.md`).
-Next: 18.2 — the fields core (`grid4d_geom::field`, the noise moved, the
-Formula language), field objects, the effectors' falloffs replaced by field
-lists, the Fields tab.
+motion-graphics budget measured and targets set in `docs/performance.md`);
+18.2 is done (2026-11-30: noise, the Formula language, fields and field
+lists, field objects, the effectors' Fields tab, `.g4d` v7's `field` kind;
+the four-layer budget target missed, see `performance.md`). Next: 18.3 —
+deformers weighted by field lists, Vertex Map tags, the Picture field, Point
+Offsets.

@@ -63,9 +63,78 @@ fn version_4_kinds() -> Vec<ObjectKindTag> {
                     | ObjectKindTag::ProjectToSurface
                     | ObjectKindTag::Smooth
                     | ObjectKindTag::Explode
-            )
+            ) && !ObjectKindTag::FIELDS.contains(t)
         })
         .collect()
+}
+
+/// A field of every kind with random settings (step 18.2).
+fn field() -> impl Strategy<Value = grid4d_geom::field::Field> {
+    use grid4d_geom::field::{
+        Contour, Field, FieldKind, FormulaField, Interpolation, NoiseField, NoiseSpace, NoiseType, RandomField, Remap,
+        Shape, ShapeField,
+    };
+    (
+        0usize..10,
+        (1.0f32..500.0, 1.0f32..500.0, 1.0f32..500.0),
+        (0.0f32..=1.0, 0usize..4, 0.0f32..100.0, -3.0f32..3.0, -3.0f32..6.0),
+        (any::<u32>(), any::<bool>(), 0.01f32..300.0, 1u32..=8, -5.0f32..5.0),
+        (
+            any::<bool>(),
+            -2.0f32..2.0,
+            any::<bool>(),
+            0.0f32..=1.0,
+            0.0f32..=1.0,
+            0u32..4,
+        ),
+    )
+        .prop_map(|(kind, size, shape, source, remap)| {
+            let (fade, interpolation, pipe, start, end) = shape;
+            let (seed, value, scale, octaves, speed) = source;
+            let kind = match kind {
+                0..=6 => FieldKind::Shape(ShapeField {
+                    shape: Shape::ALL[kind],
+                    size: Vec3::new(size.0, size.1, size.2),
+                    fade,
+                    interpolation: Interpolation::ALL[interpolation],
+                    pipe,
+                    start,
+                    end,
+                }),
+                7 => FieldKind::Random(RandomField { seed }),
+                8 => FieldKind::Noise(NoiseField {
+                    noise: if value { NoiseType::Value } else { NoiseType::Gradient },
+                    space: if value { NoiseSpace::World } else { NoiseSpace::Field },
+                    scale,
+                    relative: Vec3::new(size.0, size.1, size.2) / 100.0,
+                    octaves,
+                    speed,
+                    seed,
+                }),
+                _ => FieldKind::Formula(FormulaField {
+                    frequency: speed,
+                    ..FormulaField::new(if value { "x * f + t" } else { "sin(index" })
+                }),
+            };
+            let (invert, strength, clamp, inner, outer, contour) = remap;
+            let remap = Remap {
+                invert,
+                strength,
+                clamp_min: clamp,
+                inner_offset: inner,
+                outer_offset: outer,
+                contour: match contour {
+                    0 => Contour::None,
+                    1 => Contour::Steps(2 + octaves),
+                    _ => Contour::Curve(std::sync::Arc::from([
+                        glam::Vec2::new(0.0, outer),
+                        glam::Vec2::new(1.0, inner),
+                    ])),
+                },
+                ..Remap::default()
+            };
+            Field { kind, remap }
+        })
 }
 
 /// A kind of object (one version 4 has) at its defaults, its keyable
@@ -532,6 +601,60 @@ proptest! {
                 }
             }
         }
+    }
+
+    /// Step 18.2: field objects and an effector's field list of every kind
+    /// of layer round-trip; a version 6 file refuses field objects and drops
+    /// an effector's list, as Grid4D 1.3 would have.
+    #[test]
+    fn fields_round_trip_and_a_version_6_file_refuses_them(
+        fields in prop::collection::vec(field(), 1..5),
+        layers in prop::collection::vec((0usize..8, 0usize..8, 0.0f32..=1.0, any::<bool>()), 0..8),
+    ) {
+        use grid4d_geom::field::{Blend, FieldLayer, LayerSource, Modifier, Remap};
+        let mut doc = Document::new("fields");
+        let ids: Vec<NodeId> = fields
+            .iter()
+            .map(|f| doc.scene.insert(Node::new("Field", ObjectKind::Field(f.clone()))))
+            .collect();
+        let list = grid4d_scene::FieldList {
+            layers: layers
+                .iter()
+                .map(|&(what, blend, opacity, enabled)| FieldLayer {
+                    source: match what {
+                        0 => LayerSource::Object(ids[blend % ids.len()]),
+                        1 => LayerSource::Inline(fields[blend % fields.len()].clone()),
+                        2 => LayerSource::Modifier(Modifier::Solid(opacity)),
+                        3 => LayerSource::Modifier(Modifier::Clamp { min: opacity, max: 1.0 }),
+                        4 => LayerSource::Modifier(Modifier::Quantize(2 + u32::try_from(blend).unwrap())),
+                        5 => LayerSource::Modifier(Modifier::Remap(Remap { invert: enabled, ..Remap::default() })),
+                        _ => LayerSource::Modifier(Modifier::Invert),
+                    },
+                    blend: Blend::ALL[blend],
+                    opacity,
+                    enabled,
+                })
+                .collect(),
+        };
+        let effector = doc.scene.insert(Node::new(
+            "Effector",
+            ObjectKind::RandomEffector { effector: grid4d_geom::effector::Effector::random(), fields: list.clone() },
+        ));
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
+        let roots = loaded.scene.roots();
+        for (i, f) in fields.iter().enumerate() {
+            let ObjectKind::Field(back) = &loaded.scene.get(roots[i]).unwrap().data.kind else {
+                panic!("a field");
+            };
+            prop_assert_eq!(back.kind.label(), f.kind.label());
+        }
+        let back = loaded.scene.get(*roots.last().unwrap()).unwrap().data.kind.fields().unwrap().clone();
+        prop_assert_eq!(back.layers.len(), list.layers.len());
+        let _ = effector;
+        // Labelled version 6: field objects are refused.
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
     }
 
     /// What version 6 adds round-trips; a version 5 file naming it is

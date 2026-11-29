@@ -160,10 +160,21 @@ pub enum ObjectKind {
         effectors: Vec<NodeId>,
     },
     /// Moves, turns, scales and colours a Cloner's clones by fixed amounts
-    /// (`docs/reference/mograph-effectors.md`).
-    PlainEffector(grid4d_geom::effector::Effector),
+    /// (`docs/reference/mograph-effectors.md`), as much as its field list
+    /// says where each clone is (`docs/reference/field-basics.md`).
+    PlainEffector {
+        effector: grid4d_geom::effector::Effector,
+        fields: crate::FieldList,
+    },
     /// As the Plain effector, by a random part of its amounts per clone.
-    RandomEffector(grid4d_geom::effector::Effector),
+    RandomEffector {
+        effector: grid4d_geom::effector::Effector,
+        fields: crate::FieldList,
+    },
+    /// A field object: a value from 0 to 1 at every point, for the field
+    /// lists that name it (`docs/reference/field-basics.md`,
+    /// `field-sources.md`).
+    Field(grid4d_geom::field::Field),
     /// Bend deformer: bends its parent and everything below the parent.
     Bend(grid4d_geom::deform::Bend),
     /// Twist deformer: turns its parent's subtree about Y along the box.
@@ -254,6 +265,16 @@ pub enum ObjectKindTag {
     Cloner,
     PlainEffector,
     RandomEffector,
+    LinearField,
+    SphereField,
+    BoxField,
+    CylinderField,
+    ConeField,
+    TorusField,
+    RadialField,
+    RandomField,
+    NoiseField,
+    FormulaField,
     Bend,
     Twist,
     Taper,
@@ -280,7 +301,7 @@ pub enum ObjectKindTag {
 }
 
 impl ObjectKindTag {
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 58] = [
         Self::Null,
         Self::Cube,
         Self::Sphere,
@@ -309,6 +330,16 @@ impl ObjectKindTag {
         Self::Cloner,
         Self::PlainEffector,
         Self::RandomEffector,
+        Self::LinearField,
+        Self::SphereField,
+        Self::BoxField,
+        Self::CylinderField,
+        Self::ConeField,
+        Self::TorusField,
+        Self::RadialField,
+        Self::RandomField,
+        Self::NoiseField,
+        Self::FormulaField,
         Self::Bend,
         Self::Twist,
         Self::Taper,
@@ -363,6 +394,20 @@ impl ObjectKindTag {
     /// Effectors: objects that change a Cloner's clones (the "Create ▸ Effector"
     /// family).
     pub const EFFECTORS: [Self; 2] = [Self::PlainEffector, Self::RandomEffector];
+
+    /// Field objects (the "Create ▸ Field" family): shapes, then sources.
+    pub const FIELDS: [Self; 10] = [
+        Self::LinearField,
+        Self::SphereField,
+        Self::BoxField,
+        Self::CylinderField,
+        Self::ConeField,
+        Self::TorusField,
+        Self::RadialField,
+        Self::RandomField,
+        Self::NoiseField,
+        Self::FormulaField,
+    ];
 
     /// Deformers: objects that reshape their parent and its subtree.
     pub const DEFORMERS: [Self; 11] = [
@@ -422,6 +467,16 @@ impl ObjectKindTag {
             Self::Cloner => "Cloner",
             Self::PlainEffector => "Plain",
             Self::RandomEffector => "Random",
+            Self::LinearField => "Linear Field",
+            Self::SphereField => "Sphere Field",
+            Self::BoxField => "Box Field",
+            Self::CylinderField => "Cylinder Field",
+            Self::ConeField => "Cone Field",
+            Self::TorusField => "Torus Field",
+            Self::RadialField => "Radial Field",
+            Self::RandomField => "Random Field",
+            Self::NoiseField => "Noise Field",
+            Self::FormulaField => "Formula Field",
             Self::Bend => "Bend",
             Self::Twist => "Twist",
             Self::Taper => "Taper",
@@ -541,8 +596,27 @@ impl ObjectKindTag {
             // docs/reference/mograph-cloner.md: three clones in a row, 250 cm apart.
             Self::Cloner => ObjectKind::cloner(grid4d_geom::cloner::Cloner::default()),
             // docs/reference/mograph-effectors.md: the clones lifted 100 cm / moved up to 50 cm.
-            Self::PlainEffector => ObjectKind::PlainEffector(grid4d_geom::effector::Effector::plain()),
-            Self::RandomEffector => ObjectKind::RandomEffector(grid4d_geom::effector::Effector::random()),
+            // Working everywhere: an empty field list.
+            Self::PlainEffector => ObjectKind::PlainEffector {
+                effector: grid4d_geom::effector::Effector::plain(),
+                fields: crate::FieldList::default(),
+            },
+            Self::RandomEffector => ObjectKind::RandomEffector {
+                effector: grid4d_geom::effector::Effector::random(),
+                fields: crate::FieldList::default(),
+            },
+            // docs/reference/field-basics.md: 200 cm shapes fading from the
+            // centre; field-sources.md for the sources.
+            Self::LinearField
+            | Self::SphereField
+            | Self::BoxField
+            | Self::CylinderField
+            | Self::ConeField
+            | Self::TorusField
+            | Self::RadialField
+            | Self::RandomField
+            | Self::NoiseField
+            | Self::FormulaField => ObjectKind::Field(field_of(self)),
             // docs/reference/deformer-bend.md: a 250 cm box, no strength yet.
             Self::Bend => ObjectKind::Bend(grid4d_geom::deform::Bend::default()),
             // docs/reference/deformer-twist-taper-bulge.md: a 250 cm box, no effect yet.
@@ -651,6 +725,43 @@ fn curve_bounds(polyline: &grid4d_geom::spline::Polyline) -> Option<Aabb> {
     })
 }
 
+/// A field object's defaults by its tag (any other tag: a sphere).
+fn field_of(tag: ObjectKindTag) -> grid4d_geom::field::Field {
+    use grid4d_geom::field::{Field, FieldKind, FormulaField, NoiseField, RandomField, Shape};
+    let shape = match tag {
+        ObjectKindTag::LinearField => Shape::Linear,
+        ObjectKindTag::BoxField => Shape::Box,
+        ObjectKindTag::CylinderField => Shape::Cylinder,
+        ObjectKindTag::ConeField => Shape::Cone,
+        ObjectKindTag::TorusField => Shape::Torus,
+        ObjectKindTag::RadialField => Shape::Radial,
+        ObjectKindTag::RandomField => return Field::new(FieldKind::Random(RandomField::default())),
+        ObjectKindTag::NoiseField => return Field::new(FieldKind::Noise(NoiseField::default())),
+        ObjectKindTag::FormulaField => return Field::new(FieldKind::Formula(FormulaField::default())),
+        _ => Shape::Sphere,
+    };
+    Field::shape(shape)
+}
+
+/// A field's tag by what it is.
+const fn field_tag(field: &grid4d_geom::field::Field) -> ObjectKindTag {
+    use grid4d_geom::field::{FieldKind, Shape};
+    match &field.kind {
+        FieldKind::Shape(shape) => match shape.shape {
+            Shape::Linear => ObjectKindTag::LinearField,
+            Shape::Sphere => ObjectKindTag::SphereField,
+            Shape::Box => ObjectKindTag::BoxField,
+            Shape::Cylinder => ObjectKindTag::CylinderField,
+            Shape::Cone => ObjectKindTag::ConeField,
+            Shape::Torus => ObjectKindTag::TorusField,
+            Shape::Radial => ObjectKindTag::RadialField,
+        },
+        FieldKind::Random(_) => ObjectKindTag::RandomField,
+        FieldKind::Noise(_) => ObjectKindTag::NoiseField,
+        FieldKind::Formula(_) => ObjectKindTag::FormulaField,
+    }
+}
+
 /// A spline primitive of `shape` with the default plane and sampling.
 fn spline(shape: SplineShape) -> ObjectKind {
     ObjectKind::SplinePrimitive(SplinePrimitive::new(shape))
@@ -709,8 +820,9 @@ impl ObjectKind {
             Self::SplineBoolean(_) => ObjectKindTag::SplineBoolean,
             Self::Reduce(_) => ObjectKindTag::Reduce,
             Self::Cloner { .. } => ObjectKindTag::Cloner,
-            Self::PlainEffector(_) => ObjectKindTag::PlainEffector,
-            Self::RandomEffector(_) => ObjectKindTag::RandomEffector,
+            Self::PlainEffector { .. } => ObjectKindTag::PlainEffector,
+            Self::RandomEffector { .. } => ObjectKindTag::RandomEffector,
+            Self::Field(field) => field_tag(field),
             Self::Bend(_) => ObjectKindTag::Bend,
             Self::Twist(_) => ObjectKindTag::Twist,
             Self::Taper(_) => ObjectKindTag::Taper,
@@ -786,8 +898,9 @@ impl ObjectKind {
             | Self::ProjectToSurface { .. }
             | Self::Smooth(_)
             | Self::Explode(_)
-            | Self::PlainEffector(_)
-            | Self::RandomEffector(_)
+            | Self::PlainEffector { .. }
+            | Self::RandomEffector { .. }
+            | Self::Field(_)
             | Self::Plugin(_) => 0,
         }
     }
@@ -831,14 +944,37 @@ impl ObjectKind {
     /// Changes a Cloner's clones (see [`ObjectKindTag::EFFECTORS`]).
     #[must_use]
     pub const fn is_effector(&self) -> bool {
-        matches!(self, Self::PlainEffector(_) | Self::RandomEffector(_))
+        matches!(self, Self::PlainEffector { .. } | Self::RandomEffector { .. })
     }
 
     /// An effector's settings; `None` for other objects.
     #[must_use]
     pub const fn effector(&self) -> Option<&grid4d_geom::effector::Effector> {
         match self {
-            Self::PlainEffector(effector) | Self::RandomEffector(effector) => Some(effector),
+            Self::PlainEffector { effector, .. } | Self::RandomEffector { effector, .. } => Some(effector),
+            _ => None,
+        }
+    }
+
+    /// A field object (see [`ObjectKindTag::FIELDS`]).
+    #[must_use]
+    pub const fn is_field(&self) -> bool {
+        matches!(self, Self::Field(_))
+    }
+
+    /// The field list of an object that has one (an effector).
+    #[must_use]
+    pub const fn fields(&self) -> Option<&crate::FieldList> {
+        match self {
+            Self::PlainEffector { fields, .. } | Self::RandomEffector { fields, .. } => Some(fields),
+            _ => None,
+        }
+    }
+
+    /// [`ObjectKind::fields`], to change.
+    pub const fn fields_mut(&mut self) -> Option<&mut crate::FieldList> {
+        match self {
+            Self::PlainEffector { fields, .. } | Self::RandomEffector { fields, .. } => Some(fields),
             _ => None,
         }
     }
@@ -992,10 +1128,16 @@ impl ObjectKind {
             | Self::ProjectToSurface { .. }
             | Self::Smooth(_)
             | Self::Explode(_) => Vec3::splat(grid4d_geom::deformers::GUIDE_SIZE * 0.5),
-            Self::PlainEffector(effector) | Self::RandomEffector(effector) => match effector.falloff.shape {
-                grid4d_geom::effector::FalloffShape::Infinite => Vec3::splat(25.0),
-                _ => effector.falloff.size * 0.5,
-            },
+            // Its marker, and the inline shapes drawn round it.
+            Self::PlainEffector { ref fields, .. } | Self::RandomEffector { ref fields, .. } => fields
+                .layers
+                .iter()
+                .filter_map(|l| match &l.source {
+                    grid4d_geom::field::LayerSource::Inline(field) => field_half_size(field),
+                    _ => None,
+                })
+                .fold(Vec3::splat(25.0), Vec3::max),
+            Self::Field(ref field) => field_half_size(field).unwrap_or(Vec3::splat(50.0)),
             Self::Spline {
                 ref spline,
                 interpolation,
@@ -1003,6 +1145,23 @@ impl ObjectKind {
             } => return curve_bounds(&spline.spline().sample(interpolation)),
         };
         Some(Aabb::from_half_extents(half.abs()))
+    }
+}
+
+/// How far a field's outline reaches from its origin (its shape's half
+/// size; the box a source draws).
+fn field_half_size(field: &grid4d_geom::field::Field) -> Option<Vec3> {
+    use grid4d_geom::field::{FieldKind, Shape};
+    match &field.kind {
+        FieldKind::Shape(shape) => Some(match shape.shape {
+            Shape::Torus => {
+                let r = shape.size.abs() * 0.5 + Vec3::splat(shape.pipe.abs());
+                Vec3::new(r.x, shape.pipe.abs(), r.z)
+            }
+            Shape::Radial => Vec3::new(shape.size.x.abs() * 0.5, 0.5, shape.size.x.abs() * 0.5),
+            _ => shape.size.abs() * 0.5,
+        }),
+        FieldKind::Random(_) | FieldKind::Noise(_) | FieldKind::Formula(_) => Some(Vec3::splat(50.0)),
     }
 }
 

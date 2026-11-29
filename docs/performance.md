@@ -409,6 +409,39 @@ each step lands; the viewport's whole frame for 10 000 objects is 6.2 –
 | A Vertex Map made by a field on 100 000 points | ≤ 2 ms a frame while its field moves; nothing when nothing moves |
 | Every one | idle frames: no sampling, no allocation (the steady-frame test gains 10 000 clones under three effectors and a four-layer list) |
 
+### Step 18.2: fields
+
+The same example after the fields core (2026-11-30, the reference machine,
+release build, medians; three runs within 2 %). Each effector's field list
+is now resolved once per frame and sampled once per Cloner for all its
+clones; the effectors' 1.3 falloffs are one inline shape each:
+
+| What | A frame |
+|------|---------|
+| 10 000 clones, no effector | 0.85 ms |
+| … under one, two, three effectors (each a 1.3 falloff's field list) | 0.94 / 1.03 / 1.13 ms (as in 1.3) |
+| … under three effectors, each with a four-layer list (sphere, a moving Box field object, linear ramp, a moving 3-octave gradient noise) | 4.80 – 4.91 ms |
+
+One layer on 10 000 points (`field::sample`):
+
+| Layer | Time |
+|-------|------|
+| Sphere / Linear (sampled in the effector's space) | 0.08 / 0.05 ms |
+| Box, a field object (one matrix per point) | 0.15 ms |
+| Gradient noise, 3 octaves / 1 octave | 0.62 – 0.63 / 0.27 ms |
+| Value noise, 3 octaves (the Displace deformer's) | 0.56 ms |
+| Formula `0.5 + 0.5 * sin(x / 50 + t * 2)` | 0.52 ms |
+
+**The target of 3 ms for three four-layer lists is not met** (4.80 – 4.91 ms):
+the 18.1 floor used a single-octave hash noise, and a fractal noise of three
+octaves is about two thirds of each list's own sampling (the table above).
+Two things already helped: the gradient noise reads a
+permutation table instead of hashing each corner (0.81 → 0.62 ms), and an
+identity remap is skipped (shapes 0.14 → 0.08 ms). The frame still fits 60
+fps (the viewport's whole frame for 10 000 objects is 6.2 – 6.7 ms), the
+steady-frame test plays these lists without allocating, and sampling in
+parallel stays the next lever if 18.3's deformer lists need it.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

@@ -946,6 +946,7 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
     // Deformed shapes as the viewport shows them at the current frame.
     let mut evaluated = grid4d_eval::EvaluatedScene::new();
     evaluated.set_frame(f64::from(doc.time.frame()));
+    evaluated.set_fps(doc.time.fps());
     evaluated.set_overrides(simulated);
     evaluated.update(&doc.scene);
     while let Some(id) = stack.pop() {

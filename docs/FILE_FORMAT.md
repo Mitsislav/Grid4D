@@ -133,7 +133,8 @@ The `kind` of an object, by its `type`:
 | `reduce` | Version 6: `keep` (the share of triangles kept, 0 – 1; 0.5 when absent), `keep_borders`, `keep_seams`, `together` (each true when absent). Its children are its input |
 | `boolean` | Version 6: `mode` (`union`, `subtract`, `intersect`, `without`; `subtract` when absent), `merge_faces`, `select_cut_edges` (true when absent), `weld` (cm, 0 – 100; 0.01 when absent). Its first two children are its inputs, each with its own children |
 | `cloner` | `layout` (below), `object` (index, Object mode's surface; none), `effectors` (indices; `[]`), `clones`: `iterate` (default), `random`; `seed`; `reset_coordinates` (true) |
-| `plain_effector`, `random_effector` | `strength` (fraction); `position`, `scale` (fraction), `rotation`, `color` (each optional: off when absent); `uniform_scale` (false); `seed`; `falloff` (default Infinite): `shape` (`infinite`, `sphere`, `box`, `linear`), `size`, `soft` |
+| `plain_effector`, `random_effector` | `strength` (fraction); `position`, `scale` (fraction), `rotation`, `color` (each optional: off when absent); `uniform_scale` (false); `seed`. Version 7: `fields` (a field list, below; empty when absent: it works everywhere). Up to version 6: `falloff` (default Infinite): `shape` (`infinite`, `sphere`, `box`, `linear`), `size`, `soft` — read from a version 6 file as `fields` (see *Version 7 and version 6*), never written |
+| `field` | Version 7: `field` — a field (see *Version 7 and version 6*) |
 | `bend` | `size`, `strength`, `angle` (0), `keep_length` (false), `origin`: `bottom` (default), `center_c`, `center_s`, `top`; `mode` |
 | `twist` | `size`, `angle`, `mode` |
 | `taper`, `bulge` | `size`, `strength` (fraction), `curvature` (0), `fillet` (false), `mode` |
@@ -343,14 +344,42 @@ its meaning — and only adds to it. What it adds (Grid4D 1.4, Phase 18):
 | Addition | Since |
 |----------|-------|
 | nothing yet but the version number | step 18.1 |
+| the kind `field` (a field object); the effectors' `fields` (a field list) in place of `falloff` | step 18.2 |
 
 A version 6 file is read as a version 7 file with the version number
 changed, minus any field this table lists; a `type` or other value version 7
 adds to a closed set stays an error in a version 6 file, as it was for
-Grid4D 1.3. A version 7 file that uses none of the additions is a valid
-version 6 file once its `version` says `6`. (From step 18.2 one old field
-gets a new form: an effector's `falloff` is read from a version 6 file and
-written as a field list; this section will say how.)
+Grid4D 1.3. One old field has a new form: a version 6 effector's `falloff`
+becomes its `fields` — nothing for `infinite` (or no `falloff`), else one
+layer `{ "field": { "type": <shape>, "size": <size>, "fade": <soft>,
+"interpolation": "smooth" } }`, whose value is exactly the old weight. A
+version 7 file that uses none of the additions and no effector with a field
+list is a valid version 6 file once its `version` says `6`.
+
+**Fields** (version 7). A *field* is an object:
+
+| Field | Meaning |
+|-------|---------|
+| `type` | `linear`, `sphere`, `box`, `cylinder`, `cone`, `torus`, `radial` (shapes), `random`, `noise`, `formula` (sources) |
+| `size` | a shape's extent [X, Y, Z] (cm, ≥ 0; a Radial's X is only its drawn radius); 200 each when absent |
+| `fade` | a shape's fading share from the edge in (0 – 1; 0: a hard edge); 1 when absent |
+| `interpolation` | a shape's fall: `linear`, `smooth` (default), `ease_in`, `ease_out` |
+| `pipe` | a Torus's pipe radius (cm); 25 when absent |
+| `start`, `end` | a Radial's sweep (radians about Y from +X towards −Z); 0 and 2π when absent |
+| `seed` | Random's and Noise's seed |
+| `noise`, `space`, `scale`, `relative`, `octaves`, `speed` | Noise: `value` or `gradient` (default); `field` (default) or `world`; one cell (cm, ≥ 0.01; 100); stretch per axis ([1, 1, 1]); 1 – 8 (3); cells per second (0) |
+| `formula`, `frequency` | Formula: its text (see `docs/reference/field-sources.md`; a text that does not compile is kept and gives 0); the variable `f` (1) |
+| `remap` | absent: no remapping; else `enabled`, `strength`, `invert`, `inner_offset`, `outer_offset` (0 – 1), `min`, `max`, `clamp_min`, `clamp_max`, and `steps` (2 – 100) or `curve` (up to 64 [input, output] points, inputs 0 – 1, sorted on reading) |
+
+A *field list* is an array of layers, the first applied first. A layer has
+exactly one of `object` (a field object, by index into `objects`; a layer
+whose index names no object is dropped), `field` (a field of the list's own,
+placed at its owner's origin) or `modifier` (`type`: `solid` with `value`,
+`clamp` with `min` and `max`, `remap` with `remap`, `quantize` with `steps`,
+`invert`); and `blend` (`normal` when absent, `add`, `subtract`, `multiply`,
+`max`, `min`, `screen`, `overlay`), `opacity` (0 – 1; 1 when absent) and
+`enabled` (true when absent). A layer with none or two of the three is
+dropped.
 
 ## Version 6 and version 5
 

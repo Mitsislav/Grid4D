@@ -13,9 +13,9 @@ solved them. Newest steps at the bottom of each phase.
 | | |
 |-|-|
 | Current phase | 18 — Fields and motion graphics 2 (v1.4): started 2026-11-29 |
-| Last step done | 18.1 — the specs, the names reviewed, `.g4d` v7, the motion-graphics budget (2026-11-29) |
-| Next step | 18.2 — the fields core: `grid4d_geom::field`, the noise, the Formula language, field objects, effectors' falloffs as field lists, the Fields tab |
-| Tests | 1061 (and 25 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's and the deformers' pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Last step done | 18.2 — the fields core: noise, formulas, field objects and lists, effectors' Fields tab (2026-11-30) |
+| Next step | 18.3 — fields everywhere: deformers weighted by field lists, Vertex Map tags, the Picture field, Point Offsets |
+| Tests | 1083 (and 25 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's and the deformers' pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
 
@@ -3575,6 +3575,7 @@ risks R5 – R8 go with it.
 |------|----------------|-------|
 | — | Phase 18 planned in detail (`docs/IMPLEMENTATION_PLAN.md`): fields (shapes, sources, layers and blending) for effectors, deformers and vertex maps; Vertex Map and Clone Selection tags; the Cloner's Along Spline, On Surface and Honeycomb; nine effectors; Matrix, Text Clones, Fracture, Trails; Point Offsets; the history cache; `.g4d` v7; decisions D46 – D51, risks R10 – R11 | 1057 |
 | 18.1 | Eleven specs (the format version 7, field basics, field sources, the Vertex Map, Point Offsets, the Cloner 2, the effectors 2, Matrix and Text Clones, Fracture, the history cache with Delay and Decay, Trails), written from the reference's pages that load (fields, field layers and blending, remapping, the Random and Formula fields, the Push Apart, Delay, Inheritance, Formula, Step and Time effectors, the Vertex Map tag, the Tracer, Fracture, Text and Matrix objects); the names reviewed (R8: Picture, Look At, Spacing, Along Spline, Copy From, Text Clones, Clone Selection, Trails); `.g4d` version 7 written (version 6's module moved to `v7.rs`; `v6.rs` now only lists what version 7 adds; versions 3 – 6 upgraded one at a time); `FILE_FORMAT.md` for version 7, golden `demo_v7.g4d` / `full_v7.g4d`, the version 6 fixtures frozen and checked to read exactly as before, the property tests relabel documents as version 6 too; the motion-graphics budget measured (`grid4d-eval` example `motion_budget`, `docs/performance.md`) and targets set for field lists on clones, deformers and vertex maps | 1061 |
+| 18.2 | The fields core. `grid4d_geom::noise` (the Displace deformer's value noise moved unchanged, a gradient noise on a permutation table), `grid4d_geom::formula` (our expression language: lexed, parsed and checked against its user's variables once, compiled to a stack program; errors with their column and a translatable message; non-finite steps give 0; fuzz target `formula`) and `grid4d_geom::field` (seven shapes with one Size, Fade and Interpolation; Random, Noise and Formula sources; `Remap`; modifiers Solid, Clamp, Remap, Quantize, Invert; eight blend modes with opacity; field lists generic over their reference type; batched `sample` with caller-owned buffers). Field objects (`ObjectKind::Field`, ten kinds in `ObjectKindTag::FIELDS`) drawn as outlines, picked, filtered (Filter ▸ Field); effectors now hold a field list in place of their falloff (`Falloff::to_fields` exact); evaluation resolves each list at the frame and samples it once per Cloner for all clones; fields that read the time keep the scene animated; the frame rate reaches evaluation (`set_fps`, renders through `Look`). Create ▸ Field (added to selected effectors' lists), the Fields tab (layers, blending, opacity, order, Add Field / Add Modifier, the selected layer's settings), Show Values (clones coloured by the value). `.g4d` v7: kind `field`, effectors' `fields`; a v6 falloff converted by `v6.rs`. Golden v7 fixtures, a property test, 77 Greek texts; the steady-frame test plays 10 000 clones under three four-layer lists without allocating; the budget re-measured | 1083 |
 
 **18.1 — Specs, the format version 7, the motion-graphics budget**
 
@@ -3611,6 +3612,55 @@ risks R5 – R8 go with it.
   for: four layers on 10 000 points 0.17 ms, a sphere field weighting a
   Bend on 100 000 points 0.3 ms beside the Bend's own 5.8 ms. The targets
   follow from them.
+
+
+**18.2 — The fields core**
+
+*Problems and solutions:*
+- **A 1.3 falloff, exactly.** The spec's Inner Offset and a Radius per shape
+  would have made the old falloffs' weights come out a rounding away from
+  1.3's (`1 − (1 − soft)` is not always `soft`). Shapes keep one Size vector
+  (the old falloff's ellipsoid and box) and a **Fade** from the edge, the old
+  Soft Edge's meaning, so the converted list computes the same operations in
+  the same order: a test compares every shape and soft edge with the old
+  weight bit for bit, and a default remap and a single Normal layer at full
+  opacity change nothing exactly (opacity 1 takes the layer's value, not
+  `b + (v − b)`). The spec says so.
+- **References in pure geometry.** A field list names field objects, but
+  `grid4d-geom` knows no `NodeId`: the list, its layers and their source are
+  generic over the reference type, the scene's aliases use `NodeId`, and the
+  file format keeps them as object indices (`link_objects`, as for light
+  links; a layer naming a deleted object is left out).
+- **Batches across effectors.** Effectors apply in order, each to the
+  clones the one before moved, so a whole list cannot be sampled for all
+  effectors at once. Clones are now placed first, then each effector samples
+  its list for all of them and applies itself: the same operations in the
+  same order as before, one batch per effector, buffers kept in `Cloning`.
+- **No allocation per frame.** A resolved layer owns a copy of its field;
+  a formula's program and a remap curve are shared (`Arc`), so copying a
+  field allocates nothing, and the steady-frame test now plays 10 000 clones
+  under three four-layer lists (one a moving field object, one a moving
+  noise, one a formula of the time) without a single allocation. The
+  effector's drawn outline compares a fixed array of its inline shapes, not
+  its list.
+- **Time without a document.** Evaluation knew frames, not seconds; a
+  moving noise or a formula of `t` needs the frame rate. `set_fps` is called
+  where a document is at hand, and renders carry the rate in their `Look`.
+  A field that reads the time marks the scene animated, so it is evaluated
+  every frame even without keys.
+- **Translating messages made in geometry.** Formula errors are made in
+  `grid4d-geom`, which the translation test does not scan for texts; their
+  messages are keys with placeholders (`ERROR_KEYS`), the Attribute Manager
+  lists them for translation, and a test keeps the two lists equal.
+- **The budget's four-layer target missed.** Three effectors with four
+  layers each take 4.80 – 4.91 ms against the 3 ms set in 18.1, whose floor
+  used a one-octave hash noise: a three-octave gradient noise is two thirds
+  of a list's sampling. The noise now reads a permutation table (0.81 →
+  0.63 ms per 10 000 points) and identity remaps are skipped (shapes 0.14 →
+  0.08 ms); the frame still fits 60 fps, and `performance.md` says what is
+  left.
+- **A script and a heredoc.** Large edits went through Python scripts written
+  to files: two `bash` heredocs full of backticks failed to parse halfway.
 
 ---
 

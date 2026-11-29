@@ -997,6 +997,9 @@ pub struct EditorState {
     /// A slow generator kept its last result while something is dragged
     /// (rebuilt on release; the status bar says so).
     pub generators_waiting: bool,
+    /// The effector whose field values the viewport shows on its clones
+    /// (its Fields tab's Show Values).
+    pub field_preview: Option<NodeId>,
     /// Graphics adapter description shown in the status bar.
     pub renderer_info: String,
     pub show_about: bool,
@@ -1090,6 +1093,7 @@ impl Default for EditorState {
             status_hint: None,
             generator_notes: Vec::new(),
             generators_waiting: false,
+            field_preview: None,
             renderer_info: String::new(),
             show_about: false,
             show_licences: false,

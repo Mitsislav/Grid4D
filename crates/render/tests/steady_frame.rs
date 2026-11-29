@@ -211,3 +211,99 @@ fn a_steady_frame_allocates_nothing() {
     });
     assert_eq!(selecting.count_total, 0, "selecting allocated: {selecting:?}");
 }
+
+/// Step 18.2 (risk R10): 10 000 clones under three effectors, each with a
+/// four-layer field list (an inline sphere, a moving Box field object, a
+/// linear ramp and a noise that moves by itself), played: no frame
+/// allocates once warm.
+#[test]
+fn clones_under_field_lists_allocate_nothing() {
+    use grid4d_geom::{
+        cloner::{Cloner, GridArray, Layout},
+        effector::Effector,
+        field::{Blend, Field, FieldKind, FieldLayer, FormulaField, LayerSource, NoiseField, Shape, ShapeField},
+    };
+    let mut doc = Document::new("clones");
+    let mut boxed = Node::new("Box Field", ObjectKind::Field(Field::shape(Shape::Box)));
+    boxed.data.tracks.push(track(Param::Position(Axis::Y), 0.0, 600.0));
+    let boxed = doc.scene.insert(boxed);
+    let mut effectors = Vec::new();
+    for k in 0..3 {
+        let sphere = ShapeField {
+            size: Vec3::splat(800.0),
+            ..ShapeField::of(Shape::Sphere)
+        };
+        let linear = ShapeField {
+            size: Vec3::splat(2000.0),
+            ..ShapeField::of(Shape::Linear)
+        };
+        let moving = NoiseField {
+            speed: 1.0,
+            ..NoiseField::default()
+        };
+        let fourth = if k == 2 {
+            FieldKind::Formula(FormulaField::new("0.5 + 0.5 * sin(x / 100 + t)"))
+        } else {
+            FieldKind::Noise(moving)
+        };
+        let fields = grid4d_scene::FieldList {
+            layers: vec![
+                FieldLayer::new(LayerSource::Inline(Field::new(FieldKind::Shape(sphere))), Blend::Normal),
+                FieldLayer::new(LayerSource::Object(boxed), Blend::Max),
+                FieldLayer::new(
+                    LayerSource::Inline(Field::new(FieldKind::Shape(linear))),
+                    Blend::Multiply,
+                ),
+                FieldLayer::new(LayerSource::Inline(Field::new(fourth)), Blend::Add),
+            ],
+        };
+        let mut effector = Node::new(
+            "Effector",
+            ObjectKind::PlainEffector {
+                effector: Effector::plain(),
+                fields,
+            },
+        );
+        effector
+            .data
+            .tracks
+            .push(track(Param::Position(Axis::X), -500.0, 500.0));
+        effectors.push(doc.scene.insert(effector));
+    }
+    let mut kind = ObjectKind::cloner(Cloner {
+        layout: Layout::Grid(GridArray {
+            count: [25, 16, 25],
+            size: Vec3::new(2000.0, 1200.0, 2000.0),
+            ..GridArray::default()
+        }),
+        ..Cloner::default()
+    });
+    if let ObjectKind::Cloner { effectors: list, .. } = &mut kind {
+        *list = effectors;
+    }
+    let cloner = doc.scene.insert(Node::new("Cloner", kind));
+    doc.scene
+        .insert_child(
+            cloner,
+            Node::new("Cube", grid4d_scene::ObjectKindTag::Cube.default_kind()),
+        )
+        .unwrap();
+
+    let mut view = View::new();
+    let none = |_: NodeId| false;
+    for at in 0..=90 {
+        view.draw(&doc, f64::from(at), &none, None, &[]);
+    }
+    assert_eq!(view.evaluated.instances().len(), 10_000);
+    let heights = |view: &View| -> f32 { view.evaluated.instances().iter().map(|c| c.world.w_axis.y).sum() };
+    view.draw(&doc, 10.0, &none, None, &[]);
+    let early = heights(&view);
+    view.draw(&doc, 80.0, &none, None, &[]);
+    assert!((heights(&view) - early).abs() > 1000.0, "the fields move the clones");
+    let playing = allocation_counter::measure(|| {
+        for at in 0..=90 {
+            view.draw(&doc, f64::from(at), &none, None, &[]);
+        }
+    });
+    assert_eq!(playing.count_total, 0, "playing allocated: {playing:?}");
+}

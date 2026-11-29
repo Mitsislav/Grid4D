@@ -27,24 +27,26 @@ list with one layer that behaves exactly as before.
 A **field object** is an ordinary object (placed, parented, animated,
 layered, hidden, deleted and undone like any other) drawn as an outline in
 the viewport. One field object can be used by any number of lists. Every
-shape works in its own space (the object's matrix at the frame) with an
-**inner** part, where the value is 1, falling to 0 at the **outer** edge.
+shape works in its own space (the object's matrix at the frame): 1 at its
+centre (or axis, ring), falling to 0 at its edge.
 
-| Shape | Size parameters | Default *(ours)* | The value |
-|-------|-----------------|------------------|-----------|
-| Linear | Length (along its +Z) | 200 cm | 0 behind the start plane, 1 past the end plane, a ramp between (a direction field: its +Z) |
-| Sphere | Radius | 100 cm | 1 at the centre, 0 at the radius |
-| Box | Size X / Y / Z | 200 cm each | 1 at the centre, 0 at the faces (by the largest of the three distances) |
-| Cylinder | Radius, Height | 100 cm, 200 cm | 1 on the axis, 0 at the curved side or the caps |
-| Cone | Radius, Height | 100 cm, 200 cm | 1 on the axis at the base, narrowing to the tip |
-| Torus | Ring radius, Pipe radius | 100 cm, 25 cm | 1 on the ring, 0 at the pipe's surface |
-| Radial | Start and end angle about its Y, Radius | 0° – 360°, ∞ | a sweep of the angle around the axis: 0 at the start, 1 at the end |
+| Shape | Size | Default *(ours)* | The value |
+|-------|------|------------------|-----------|
+| Linear | Size Z: its length (X and Y only drawn) | 200 cm | 0 behind its −Z plane, 1 past its +Z plane, a ramp between (no Fade) |
+| Sphere | Size X / Y / Z: an ellipsoid | 200 cm | 1 at the centre, 0 at the surface |
+| Box | Size X / Y / Z | 200 cm | 1 at the centre, 0 at the faces (by the largest of the three distances) |
+| Cylinder | Size X and Z across, Y high | 200 cm | 1 on the axis, 0 at the curved side or the caps |
+| Cone | as the Cylinder, its base at −Y | 200 cm | 1 on the axis, narrowing to 0 at the tip |
+| Torus | Size X and Z: the ring's diameter; Pipe Radius | 200 cm, 25 cm | 1 on the ring, 0 at the pipe's surface |
+| Radial | Start and End Angle about its Y (from +X towards −Z) | 0° – 360° | 0 at the start, 1 at the end, 0 outside the sweep (no Fade) |
 
-Every shape also has **Inner Offset** (0 – 100 %, default 0 %: how much of
-the way from the centre the value stays 1 before falling) and a
-**Interpolation** of the fall — Linear, Smooth (smoothstep, the default
-*(ours)*), Ease In, Ease Out. Values beyond the outer edge are 0; inside the
-inner part, 1.
+Every shape but Linear and Radial has a **Fade** (0 – 100 %, default
+100 %: how much of the way in from the edge the value falls; 0 %: a hard
+edge); every shape an **Interpolation** of the fall — Linear, Smooth
+(smoothstep, the default *(ours)*), Ease In, Ease Out. A 1.3 falloff's Soft
+Edge is its Fade, so the shapes give exactly the old weights. *(Reviewed in
+18.2: one Size vector for every shape, and Fade from the edge rather than an
+inner offset, keep the old falloffs exact and the handles alike.)*
 
 ## Remapping (every field, one `Remap`)
 
@@ -86,8 +88,8 @@ is what the layer leaves):
 | Screen | `1 − (1 − b)(1 − v)` (adds without passing 1) |
 | Overlay | `2bv` when `b` < 0.5, else `1 − 2(1 − b)(1 − v)` (the middle unchanged, the ends stronger) |
 
-The list's result is clamped to 0 – 1 *(ours: a **Clamp** switch on the
-list, on by default)*. An empty list is 1 everywhere (the user acts fully,
+The list's result is clamped to 0 – 1 *(ours, 18.2: always; a remap's
+Max above 100 % still matters inside the list, before the clamp)*. An empty list is 1 everywhere (the user acts fully,
 as an effector without a falloff did); a list of only disabled layers too.
 Colours blend channel by channel with the same rules; directions with
 Normal, Add and Multiply (the others act as Normal).
@@ -110,17 +112,19 @@ Normal, Add and Multiply (the others act as Normal).
 - **Interaction:** Create ▸ Field ▸ … makes a field object; with an
   effector, deformer or Vertex Map tag selected it is also added to that
   owner's list (one undo step). The owner's **Fields** tab in the Attribute
-  Manager shows the list: rows bottom-to-top as drawn top-to-bottom (the
-  top row is the last applied), each with its switch, name, blending and
-  opacity; objects dropped from the Object Manager become layers; a menu
-  adds inline shapes and modifiers; rows drag to reorder; Delete removes
-  the selected row. Every change is one undo step.
+  Manager shows the list: the top row is the last applied, each with its
+  switch, name, blending and opacity; **Add Field** adds an inline shape or
+  source, or (its *Field objects* part) a field object of the scene; **Add
+  Modifier** adds a modifier; **+** / **−** move a row, **×** removes it;
+  the selected row's settings show below. Every change is one undo step.
+  *(18.2: dragging objects onto the list waits for a drop target in the
+  Attribute Manager; the menu does the same.)*
 - **Display:** a field object draws its outer edge and, dimmer, its inner
   part (a sphere's three circles, a box, a cylinder, a cone, a torus, a
   Linear's two planes and arrow, a Radial's arc); picked like a deformer's
-  box; *Filter ▸ Field* hides them. A **value preview** (on the owner's
-  Fields tab) colours clones or the owner's points by the list's value with
-  the soft-selection ramp.
+  box; *Filter ▸ Field* hides them. A **value preview** (the Fields tab's
+  Show Values, editor state) colours the owner's clones by the list's value,
+  blue at 0 to yellow at 1 (deformers' points with 18.3).
 - **Sampling:** a list is sampled for many points at once (the clones'
   positions, a mesh's points in world space); layers whose bounds do not
   reach a point add nothing there and are skipped for it.
@@ -141,20 +145,23 @@ Normal, Add and Multiply (the others act as Normal).
 - Eval: field objects' matrices at the frame are resolved into the lists
   before sampling (like deformer links); outlines are curves
   (`CurveSource::Field`).
-- UI: `panels/fields.rs` (the Fields tab, shared by every owner); list edits
-  are `SetData` edits pushed as commands.
+- UI: the Attribute Manager's Fields tab (`panels/attributes.rs`
+  `fields_tab`, `field_rows` shared with a field object's Object tab); list
+  edits are live edits of the object, one `CommitLive` per interaction;
+  `EditorCommand::PreviewFields` sets `EditorState::field_preview`, which
+  the viewport hands to `EvaluatedScene::set_field_preview`.
 
 ## Acceptance criteria
 
-- [ ] Each shape's value at its centre, inner edge, outer edge and outside
+- [x] Each shape's value at its centre, inner edge, outer edge and outside
       matches the table; each blend mode matches its formula; opacity mixes
       linearly (unit tests).
-- [ ] An effector loaded from a 1.3 file moves its clones exactly as 1.3 did
+- [x] An effector loaded from a 1.3 file moves its clones exactly as 1.3 did
       (the v6 fixtures' effectors, compared clone by clone).
-- [ ] An empty list acts fully; a Multiply layer of 0 removes everything
+- [x] An empty list acts fully; a Multiply layer of 0 removes everything
       below it; a Normal layer at 100 % covers everything below it.
-- [ ] Sampling 10 000 points through a four-layer list allocates nothing in
+- [x] Sampling 10 000 points through a four-layer list allocates nothing in
       steady state and meets the budget (`docs/performance.md` ▸ *Motion
       graphics*).
-- [ ] Adding, removing, reordering and changing layers each undo and redo
+- [x] Adding, removing, reordering and changing layers each undo and redo
       exactly (random-command test).
