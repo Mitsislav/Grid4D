@@ -12,9 +12,9 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 17 — Modelling 2 (v1.3) |
+| Current phase | 18 — Fields and motion graphics 2 (v1.4): planned in detail (2026-11-29) |
 | Last step done | 17.10b — release 1.3.0 prepared; Phase 17 complete (2026-11-26) |
-| Next step | Phase 18 (fields and motion graphics 2, v1.4): the plan in detail, then its specs |
+| Next step | 18.1 — the specs, the names reviewed (R8), `.g4d` v7, the motion-graphics budget measured |
 | Tests | 1057 (and 25 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's and the deformers' pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
