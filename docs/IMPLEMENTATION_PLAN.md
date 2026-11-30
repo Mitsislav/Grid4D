@@ -2114,5 +2114,5 @@ children, connected parts or Voronoi cells cut by the exact Boolean, inner
 faces apart); 18.8 is done (2026-12-01: the history of earlier frames in
 evaluation and editor state, the Delay effector, Delay and Decay layers,
 Trails); 18.9 is done (2026-12-01: the acceptance test, the manual's
-picture, the budget, release 1.4.0 prepared with `.g4d` v7 frozen). Next:
-tag v1.4.0 (on the owner's word), then Phase 19 — sculpting and painting.
+picture, the budget, release 1.4.0 with `.g4d` v7 frozen; tagged `v1.4.0`, 2026-12-01).
+Next: Phase 19 — sculpting and painting, planned in detail first.

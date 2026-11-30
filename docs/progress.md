@@ -12,9 +12,9 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 18 — Fields and motion graphics 2 (v1.4): complete 2026-12-01, release 1.4.0 prepared |
+| Current phase | 18 — Fields and motion graphics 2 (v1.4): complete 2026-12-01, released as 1.4.0 (tag `v1.4.0` on 6f9d03d) |
 | Last step done | 18.9 — Phase 18's acceptance, the manual's picture, the budget, release 1.4.0 prepared (2026-12-01) |
-| Next step | Tag v1.4.0 (on the owner's word); then Phase 19 — sculpting and painting |
+| Next step | Phase 19 — sculpting and painting (v1.5): plan it in detail first |
 | Tests | 1120 (and 27 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
@@ -3862,6 +3862,9 @@ risks R5 – R8 go with it.
   3 ms target, the history's progress in the status bar, live Trails in
   generators, remembering layers in deformers' lists, the inner faces'
   pictures, R9's fallback while a Fracture cuts.
+- **Released.** Tag `v1.4.0` on 6f9d03d (2026-12-01): the Release workflow
+  built the Windows, macOS and Linux packages, uploaded them to itch.io and
+  made the draft GitHub release, all on the first run.
 
 ---
 

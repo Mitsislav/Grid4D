@@ -943,9 +943,8 @@ earlier version.
 **Files and Grid4D versions.** Each Grid4D opens every file an earlier one
 saved, unchanged, and saves in its own version of the format, which holds
 what it adds: Grid4D 1.1 saves version 4, Grid4D 1.2 version 5, Grid4D 1.3
-version 6, the coming Grid4D 1.4 (in development) version 7. An older Grid4D
-cannot open a file saved by a newer
-one: it says the file comes from a newer Grid4D. To hand a document to
+version 6, Grid4D 1.4 version 7. An older Grid4D cannot open a file saved
+by a newer one: it says the file comes from a newer Grid4D. To hand a document to
 someone on an older version, keep a copy saved by that version.
 
 ## 10. Timeline and playback
