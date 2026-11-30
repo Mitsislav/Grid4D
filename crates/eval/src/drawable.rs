@@ -279,7 +279,7 @@ pub fn drawable(kind: &ObjectKind, color: [f32; 3]) -> Option<Drawable> {
         // outline, as lines sampled during evaluation.
         | ObjectKind::PlainEffector { .. }
         | ObjectKind::RandomEffector { .. }
-        | ObjectKind::Field(_) => None,
+        | ObjectKind::Field { .. } => None,
         // A deformer draws its box as lines, sampled during evaluation.
         ObjectKind::Bend(_)
         | ObjectKind::Twist(_)
@@ -344,7 +344,7 @@ pub fn editable_mesh(kind: &ObjectKind) -> Option<PolyMesh> {
         | ObjectKind::Cloner { .. }
         | ObjectKind::PlainEffector { .. }
         | ObjectKind::RandomEffector { .. }
-        | ObjectKind::Field(_)
+        | ObjectKind::Field { .. }
         | ObjectKind::Bend(_)
         | ObjectKind::Twist(_)
         | ObjectKind::Taper(_)
@@ -423,6 +423,7 @@ mod tests {
                     | ObjectKindTag::RandomField
                     | ObjectKindTag::NoiseField
                     | ObjectKindTag::FormulaField
+                    | ObjectKindTag::PictureField
                     | ObjectKindTag::Bend
                     | ObjectKindTag::Twist
                     | ObjectKindTag::Taper

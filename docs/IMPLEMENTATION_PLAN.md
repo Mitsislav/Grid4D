@@ -2100,6 +2100,6 @@ reviewed, `.g4d` v7 written with version 6 frozen and upgraded as JSON, the
 motion-graphics budget measured and targets set in `docs/performance.md`);
 18.2 is done (2026-11-30: noise, the Formula language, fields and field
 lists, field objects, the effectors' Fields tab, `.g4d` v7's `field` kind;
-the four-layer budget target missed, see `performance.md`). Next: 18.3 —
-deformers weighted by field lists, Vertex Map tags, the Picture field, Point
-Offsets.
+the four-layer budget target missed, see `performance.md`); 18.3a – b are
+done (2026-11-30: deformers weighted by field lists, the Picture field,
+Vertex Map tags as field-list layers). Next: 18.3c — Point Offsets.

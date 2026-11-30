@@ -224,7 +224,7 @@ fn clones_under_field_lists_allocate_nothing() {
         field::{Blend, Field, FieldKind, FieldLayer, FormulaField, LayerSource, NoiseField, Shape, ShapeField},
     };
     let mut doc = Document::new("clones");
-    let mut boxed = Node::new("Box Field", ObjectKind::Field(Field::shape(Shape::Box)));
+    let mut boxed = Node::new("Box Field", ObjectKind::field(Field::shape(Shape::Box)));
     boxed.data.tracks.push(track(Param::Position(Axis::Y), 0.0, 600.0));
     let boxed = doc.scene.insert(boxed);
     let mut effectors = Vec::new();

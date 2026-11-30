@@ -114,6 +114,27 @@ pub(crate) fn rebuilt_data(data: &NodeData, rebuilt: Rebuilt, fresh: Fresh) -> O
         Fresh::EdgesSelected | Fresh::Unselected => {}
     }
     let mut data = data.clone();
+    // Stored Vertex Maps follow their points (a new point: 0).
+    for tag in &mut data.tags {
+        if let grid4d_scene::Tag::VertexMap(grid4d_scene::VertexMap {
+            source: grid4d_scene::MapSource::Stored(Some(weights)),
+            ..
+        }) = tag
+        {
+            let carried: Vec<f32> = rebuilt
+                .point_origin
+                .iter()
+                .map(|&o| {
+                    if o == ops::NEW {
+                        0.0
+                    } else {
+                        weights.get(o as usize).copied().unwrap_or(0.0)
+                    }
+                })
+                .collect();
+            *weights = carried.into();
+        }
+    }
     data.kind = ObjectKind::Polygon {
         mesh: MeshHandle::new(rebuilt.mesh),
         components: Components::new(state),
@@ -441,6 +462,92 @@ impl HardOp {
     }
 }
 
+/// What Mesh ▸ Vertex Map does to a polygon object's Vertex Map (the
+/// selected one, else its first; `docs/reference/vertex-map.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MapOp {
+    /// Points weighing at least the threshold (0 – 1) become the point
+    /// selection.
+    SelectByWeight(f32),
+    /// The selected points 1, the others 0.
+    FromSelection,
+    /// Every weight w becomes 1 − w.
+    Invert,
+    /// Every weight 0.
+    Clear,
+}
+
+impl MapOp {
+    pub const MENU: [Self; 4] = [
+        Self::SelectByWeight(0.5),
+        Self::FromSelection,
+        Self::Invert,
+        Self::Clear,
+    ];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SelectByWeight(_) => "Select by Weight",
+            Self::FromSelection => "Weights from Selection",
+            Self::Invert => "Invert Weights",
+            Self::Clear => "Clear Weights",
+        }
+    }
+}
+
+/// `data` (a polygon object) with Vertex Map number `index` of its tags
+/// (a stored one) changed by `op` — or, Select by Weight, its point
+/// selection; `None` if nothing changes.
+pub(crate) fn apply_map(data: &NodeData, index: usize, op: MapOp) -> Option<NodeData> {
+    use grid4d_scene::{MapSource, Tag, VertexMap};
+    let ObjectKind::Polygon { mesh, components } = &data.kind else {
+        return None;
+    };
+    let Some(Tag::VertexMap(VertexMap {
+        source: MapSource::Stored(weights),
+        ..
+    })) = data.tags.get(index)
+    else {
+        return None;
+    };
+    let count = mesh.mesh().point_count();
+    let weight = |p: usize| weights.as_deref().and_then(|w| w.get(p).copied()).unwrap_or(0.0);
+    let mut out = data.clone();
+    match op {
+        MapOp::SelectByWeight(threshold) => {
+            let mut state = components.state().clone();
+            state.selected.points = (0..count)
+                .filter(|&p| weight(p) >= threshold && !state.hidden.points.contains(p))
+                .collect();
+            out.kind = ObjectKind::Polygon {
+                mesh: mesh.clone(),
+                components: Components::new(state),
+            };
+        }
+        MapOp::FromSelection | MapOp::Invert | MapOp::Clear => {
+            let selected = &components.selected().points;
+            let fresh: Vec<f32> = (0..count)
+                .map(|p| match op {
+                    MapOp::FromSelection => {
+                        if selected.contains(p) {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    MapOp::Invert => 1.0 - weight(p),
+                    _ => 0.0,
+                })
+                .collect();
+            if let Some(Tag::VertexMap(map)) = out.tags.get_mut(index) {
+                map.source = MapSource::Stored(Some(fresh.into()));
+            }
+        }
+    }
+    (out != *data).then_some(out)
+}
+
 /// `data` (a polygon object) with its hard edges changed by `op`; `None`
 /// if nothing changes.
 pub(crate) fn apply_hard(data: &NodeData, op: HardOp) -> Option<NodeData> {
@@ -548,6 +655,52 @@ mod tests {
             panic!("not a polygon object")
         };
         mesh
+    }
+
+    #[test]
+    fn vertex_maps_follow_their_points_and_their_commands() {
+        use grid4d_scene::{MapSource, Tag, VertexMap};
+        let mut data = polygon_cube();
+        let count = mesh_of(&data).mesh().point_count();
+        let weights: Vec<f32> = (0..count).map(|p| p as f32 / count as f32).collect();
+        data.tags.push(Tag::VertexMap(VertexMap {
+            name: "Map".into(),
+            source: MapSource::Stored(Some(weights.clone().into())),
+        }));
+        // Delete point 0: the others keep their weights, renumbered.
+        let mesh = mesh_of(&data).clone();
+        let gone: BitSet = [0usize].into_iter().collect();
+        let rebuilt = ops::delete(mesh.mesh(), mesh.topology(), Component::Point, &gone).unwrap();
+        let origins = rebuilt.point_origin.clone();
+        let after = rebuilt_data(&data, rebuilt, Fresh::Unselected).unwrap();
+        let Some(Tag::VertexMap(VertexMap {
+            source: MapSource::Stored(Some(carried)),
+            ..
+        })) = after.tags.last()
+        else {
+            panic!("the map")
+        };
+        for (p, &o) in origins.iter().enumerate() {
+            assert_eq!(carried[p], weights[o as usize], "point {p} from {o}");
+        }
+        // Select by Weight, Invert, Clear.
+        let selected = apply_map(&data, 0, MapOp::SelectByWeight(0.5)).unwrap();
+        let ObjectKind::Polygon { components, .. } = &selected.kind else {
+            panic!()
+        };
+        let picked: Vec<usize> = components.selected().points.iter().collect();
+        assert_eq!(picked, (0..count).filter(|&p| weights[p] >= 0.5).collect::<Vec<_>>());
+        let inverted = apply_map(&data, 0, MapOp::Invert).unwrap();
+        assert!(
+            (inverted.tags[0] != data.tags[0])
+                && matches!(&inverted.tags[0], Tag::VertexMap(m) if (m.weight(0) - 1.0).abs() < 1e-6)
+        );
+        let cleared = apply_map(&data, 0, MapOp::Clear).unwrap();
+        assert!(matches!(&cleared.tags[0], Tag::VertexMap(m) if (0..count).all(|p| m.weight(p) == 0.0)));
+        assert!(
+            apply_map(&cleared, 0, MapOp::Clear).is_none(),
+            "nothing changes: nothing"
+        );
     }
 
     #[test]

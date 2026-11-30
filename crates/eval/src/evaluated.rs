@@ -218,6 +218,8 @@ pub struct EvaluatedScene {
     /// its chain.
     active: Vec<Active>,
     links: Vec<Link>,
+    /// Weighted deformers' resolved field lists, kept while unchanged.
+    weightings: deform::Weightings,
     /// Scratch space for gathering a generator's inputs.
     inputs: Vec<Input>,
     cage_stack: Vec<NodeId>,
@@ -324,7 +326,9 @@ impl EvaluatedScene {
     /// decoded textures in grey). Different pictures mean a new evaluation.
     pub fn set_pictures(&mut self, pictures: &crate::Pictures) {
         if self.pictures != *pictures {
+            let fps = self.pictures.fps();
             self.pictures.clone_from(pictures);
+            self.pictures.set_fps(fps);
             self.revision = None;
         }
     }
@@ -388,6 +392,7 @@ impl EvaluatedScene {
     pub fn set_fps(&mut self, fps: u32) {
         if self.fps != fps {
             self.fps = fps;
+            self.pictures.set_fps(fps);
             self.revision = None;
         }
     }
@@ -447,6 +452,8 @@ impl EvaluatedScene {
         cloner_stack.clear();
         let (deformed, active, links) = (&mut self.deformed, &mut self.active, &mut self.links);
         active.clear();
+        let weightings = &mut self.weightings;
+        let mut deform_timed = false;
         let materials = scene.materials();
         // The depth of the cage being consumed (its roots wait in
         // `pending_cages`).
@@ -494,7 +501,7 @@ impl EvaluatedScene {
                 }
             }
             // Its deformer children reach it and everything below it.
-            deform::push_children(scene, id, depth, frame, pictures, active);
+            deform_timed |= deform::push_children(scene, (id, depth), frame, pictures, weightings, active);
             // Its Material tags' material and layers, else the nearest ancestor's.
             while material_stack.last().is_some_and(|&(d, _, _)| d >= depth) {
                 material_stack.pop();
@@ -563,7 +570,7 @@ impl EvaluatedScene {
                 ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
                     Some(CurveSource::Effector(crate::curve::InlineShapes::of(fields)))
                 }
-                ObjectKind::Field(field) => Some(CurveSource::Field(crate::curve::FieldOutline::of(field))),
+                ObjectKind::Field { field, .. } => Some(CurveSource::Field(crate::curve::FieldOutline::of(field))),
                 _ => None,
             };
             if let Some(source) = source {
@@ -706,7 +713,13 @@ impl EvaluatedScene {
                     None => None,
                 };
                 if let Some(base) = base {
-                    deform::chain(active, scene.world_matrix_at(id, frame), links);
+                    let object = deform::Object {
+                        scene,
+                        tags: &data.tags,
+                        frame,
+                        pictures,
+                    };
+                    deform::chain(active, (scene.world_matrix_at(id, frame), object), links);
                     if let Some(entry) = deform::deformed(deformed, id, base, links, revision) {
                         let mesh = &entry.mesh;
                         meshes.insert(mesh.id(), mesh.clone());
@@ -765,10 +778,12 @@ impl EvaluatedScene {
             });
             true
         });
-        self.animated = self
-            .nodes
-            .iter()
-            .any(|n| scene.get(n.id).is_some_and(|node| !node.data.tracks.is_empty()));
+        // Deformers' fields that read the time change every frame too.
+        self.animated = deform_timed
+            || self
+                .nodes
+                .iter()
+                .any(|n| scene.get(n.id).is_some_and(|node| !node.data.tracks.is_empty()));
         if self.animated {
             animate(scene, &mut self.nodes, self.frame, &mut self.world_stack);
         }
@@ -787,6 +802,7 @@ impl EvaluatedScene {
         build_instances(
             scene,
             (self.frame, self.seconds(), self.field_preview),
+            &self.pictures,
             &mut self.nodes,
             &self.meshes,
             &self.sources,
@@ -1007,62 +1023,30 @@ fn value_colour(value: f32) -> [f32; 3] {
 }
 
 /// `list` (of an effector at `owner_world`) as layers ready to sample in the
-/// effector's space, appended to `layers`; field objects are read at
-/// `frame` where evaluation placed them. Returns whether any reads the time.
+/// effector's space, appended to `layers`; field objects are read at `frame`
+/// where evaluation placed them. Returns whether any reads the time.
 fn resolve_fields(
     scene: &Scene,
-    frame: f64,
+    (frame, pictures): (f64, &crate::Pictures),
     nodes: &[EvaluatedNode],
     list: &grid4d_scene::FieldList,
     owner_world: Mat4,
     layers: &mut Vec<Resolved>,
 ) -> bool {
-    use grid4d_geom::field::{LayerSource, ResolvedSource};
-    let mut timed = false;
-    for layer in list.layers.iter().filter(|l| l.enabled) {
-        let source = match &layer.source {
-            LayerSource::Inline(field) => {
-                timed |= field.reads_time();
-                ResolvedSource::Field(field.clone(), None)
-            }
-            LayerSource::Modifier(modifier) => ResolvedSource::Modifier(modifier.clone()),
-            LayerSource::Object(id) => {
-                let Some(node) = scene.get(*id).filter(|n| n.data.enabled) else {
-                    continue;
-                };
-                let kind = node.data.kind_at(frame);
-                let ObjectKind::Field(field) = &*kind else {
-                    continue;
-                };
-                let at = nodes
-                    .iter()
-                    .find(|n| n.id == *id)
-                    .map_or_else(|| scene.world_matrix_at(*id, frame), |n| n.world);
-                let to_local = if field.in_world() {
-                    owner_world
-                } else {
-                    at.inverse() * owner_world
-                };
-                timed |= field.reads_time();
-                ResolvedSource::Field(field.clone(), Some(to_local))
-            }
-        };
-        layers.push(Resolved {
-            source,
-            blend: layer.blend,
-            opacity: layer.opacity.clamp(0.0, 1.0),
-        });
-    }
-    timed
+    let world_of = |id: NodeId| {
+        nodes
+            .iter()
+            .find(|n| n.id == id)
+            .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world)
+    };
+    deform::resolve_layers(scene, list, (owner_world, frame, pictures), world_of, layers, None)
 }
 
-/// Makes the clones of every enabled Cloner, the deepest first (a Cloner
-/// inside another is cloned with its clones), and gives each Cloner the bounds
-/// of its clones. Only the outermost Cloners' instances are kept.
 #[allow(clippy::too_many_arguments, reason = "the evaluation's buffers, borrowed apart")]
 fn build_instances(
     scene: &Scene,
     (frame, seconds, preview): (f64, f32, Option<NodeId>),
+    pictures: &crate::Pictures,
     nodes: &mut [EvaluatedNode],
     meshes: &HashMap<MeshId, MeshHandle>,
     sources: &[Source],
@@ -1141,7 +1125,7 @@ fn build_instances(
                 .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world);
             let random = matches!(*effector_kind, ObjectKind::RandomEffector { .. });
             let start = layers.len();
-            *timed |= resolve_fields(scene, frame, nodes, fields, at, layers);
+            *timed |= resolve_fields(scene, (frame, pictures), nodes, fields, at, layers);
             effects.push((id, *effector, at.inverse(), random, start..layers.len()));
         }
         let inverse = world.inverse();
@@ -1833,7 +1817,7 @@ fn curve_of(kind: &ObjectKind) -> Polyline {
             }
             lines
         }
-        ObjectKind::Field(field) => field.lines(),
+        ObjectKind::Field { field, .. } => field.lines(),
         ObjectKind::Spline {
             spline, interpolation, ..
         } => spline.spline().sample(*interpolation),
@@ -1888,7 +1872,7 @@ fn pick_shape(kind: &ObjectKind) -> PickShape {
         | ObjectKind::Plugin(_) => PickShape::None,
         ObjectKind::Cloner { .. } => PickShape::Clones,
         // Picked by its lines (set during evaluation).
-        ObjectKind::PlainEffector { .. } | ObjectKind::RandomEffector { .. } | ObjectKind::Field(_) => PickShape::None,
+        ObjectKind::PlainEffector { .. } | ObjectKind::RandomEffector { .. } | ObjectKind::Field { .. } => PickShape::None,
     }
 }
 
@@ -3369,6 +3353,7 @@ mod tests {
                 | K::RandomField
                 | K::NoiseField
                 | K::FormulaField
+                | K::PictureField
                 | K::Bend
                 | K::Twist
                 | K::Taper
@@ -3982,7 +3967,7 @@ mod tests {
         if let FieldKind::Shape(shape) = &mut sphere.kind {
             shape.fade = 0.0;
         }
-        let mut field = Node::new("Sphere Field", ObjectKind::Field(sphere));
+        let mut field = Node::new("Sphere Field", ObjectKind::field(sphere));
         field.data.transform.position = Vec3::Y * 250.0;
         let field = doc.scene.insert(field);
         let fields = FieldList {
@@ -4052,6 +4037,122 @@ mod tests {
         eval.set_frame(20.0);
         assert!(eval.update(&doc.scene), "the time moved: evaluated again");
         assert_eq!(at(&eval), [100.0, 350.0, 600.0], "2 seconds at 10 fps");
+    }
+
+    #[test]
+    fn a_vertex_map_layer_weights_a_deformer_per_point() {
+        use grid4d_geom::field::{Blend, FieldLayer, LayerSource};
+        use grid4d_scene::{MapSource, Tag, VertexMap};
+        let mut doc = Document::new("mapped");
+        let mesh = grid4d_geom::primitives::plane(400.0, 400.0, 4, 4);
+        let count = mesh.point_count();
+        // Weight 1 on the first half of the points, 0 on the rest.
+        let weights: Vec<f32> = (0..count).map(|p| if p < count / 2 { 1.0 } else { 0.0 }).collect();
+        let mut node = Node::new("Plane", ObjectKind::polygon(MeshHandle::new(mesh.clone())));
+        node.data.tags.push(Tag::VertexMap(VertexMap {
+            name: "Head".into(),
+            source: MapSource::Stored(Some(weights.clone().into())),
+        }));
+        let plane = doc.scene.insert(node);
+        let mut bend = Node::new(
+            "Bend",
+            ObjectKind::Bend(grid4d_geom::deform::Bend {
+                size: Vec3::splat(400.0),
+                strength: 1.5,
+                mode: grid4d_geom::deform::DeformerMode::Unlimited,
+                ..grid4d_geom::deform::Bend::default()
+            }),
+        );
+        bend.data.fields = grid4d_scene::FieldList {
+            layers: vec![FieldLayer::new(LayerSource::Map("Head".into()), Blend::Normal)],
+        };
+        let bend = doc.scene.insert_child(plane, bend).unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let shown = eval.deformed(plane).expect("deformed").mesh().points().to_vec();
+        let mut unweighted = doc.clone();
+        unweighted.scene.get_mut(bend).unwrap().data.fields = grid4d_scene::FieldList::default();
+        let mut full = EvaluatedScene::new();
+        full.update(&unweighted.scene);
+        let bent = full.deformed(plane).expect("deformed").mesh().points().to_vec();
+        for p in 0..count {
+            let want = if weights[p] > 0.5 { bent[p] } else { mesh.points()[p] };
+            assert!(shown[p].distance(want) < 1e-3, "point {p}");
+        }
+        // A name the object has no map of: everywhere.
+        if let Some(LayerSource::Map(name)) = doc
+            .scene
+            .get_mut(bend)
+            .unwrap()
+            .data
+            .fields
+            .layers
+            .first_mut()
+            .map(|l| &mut l.source)
+        {
+            *name = "Missing".into();
+        }
+        eval.update(&doc.scene);
+        let everywhere = eval.deformed(plane).expect("deformed").mesh().points().to_vec();
+        assert!(everywhere.iter().zip(&bent).all(|(a, b)| a.distance(*b) < 1e-3));
+    }
+
+    #[test]
+    fn a_deformer_acts_only_where_its_fields_let_it() {
+        use grid4d_geom::field::{Blend, Field, FieldKind, FieldLayer, LayerSource, Shape};
+        let mut doc = Document::new("weighted");
+        let mesh = grid4d_geom::primitives::plane(400.0, 400.0, 8, 8);
+        let plane = doc
+            .scene
+            .insert(Node::new("Plane", ObjectKind::polygon(MeshHandle::new(mesh.clone()))));
+        let bend = ObjectKind::Bend(grid4d_geom::deform::Bend {
+            size: Vec3::new(400.0, 400.0, 400.0),
+            strength: 1.5,
+            mode: grid4d_geom::deform::DeformerMode::Unlimited,
+            ..grid4d_geom::deform::Bend::default()
+        });
+        let bend = doc.scene.insert_child(plane, Node::new("Bend", bend)).unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let moved = |eval: &EvaluatedScene| -> Vec<bool> {
+            let shown = eval.deformed(plane).expect("deformed").mesh().points().to_vec();
+            shown
+                .iter()
+                .zip(mesh.points())
+                .map(|(a, b)| a.distance(*b) > 1e-3)
+                .collect()
+        };
+        let all = moved(&eval);
+        assert!(
+            all.iter().filter(|m| **m).count() > all.len() / 2,
+            "unweighted: most points move"
+        );
+
+        // A hard-edged sphere field of 200 cm at the plane's +X corner.
+        let mut sphere = Field::shape(Shape::Sphere);
+        if let FieldKind::Shape(shape) = &mut sphere.kind {
+            shape.fade = 0.0;
+        }
+        let mut field = Node::new("Sphere Field", ObjectKind::field(sphere));
+        field.data.transform.position = Vec3::new(200.0, 0.0, 200.0);
+        let field = doc.scene.insert(field);
+        doc.scene.get_mut(bend).unwrap().data.fields = grid4d_scene::FieldList {
+            layers: vec![FieldLayer::new(LayerSource::Object(field), Blend::Normal)],
+        };
+        eval.update(&doc.scene);
+        let weighted = moved(&eval);
+        let corner = Vec3::new(200.0, 0.0, 200.0);
+        for ((p, m), was) in mesh.points().iter().zip(&weighted).zip(&all) {
+            if p.distance(corner) > 101.0 {
+                assert!(!m, "{p} outside the field stays");
+            } else if p.distance(corner) < 99.0 && *was {
+                assert!(m, "{p} inside moves");
+            }
+        }
+        // The field moved: the weighting follows.
+        doc.scene.get_mut(field).unwrap().data.transform.position = Vec3::new(-200.0, 0.0, -200.0);
+        eval.update(&doc.scene);
+        assert_ne!(moved(&eval), weighted);
     }
 
     #[test]

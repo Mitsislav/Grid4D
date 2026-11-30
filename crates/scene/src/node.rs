@@ -173,8 +173,12 @@ pub enum ObjectKind {
     },
     /// A field object: a value from 0 to 1 at every point, for the field
     /// lists that name it (`docs/reference/field-basics.md`,
-    /// `field-sources.md`).
-    Field(grid4d_geom::field::Field),
+    /// `field-sources.md`); a Picture field reads `texture`.
+    Field {
+        field: grid4d_geom::field::Field,
+        /// A Picture field's texture (none, or another kind: unused).
+        texture: Option<crate::TextureId>,
+    },
     /// Bend deformer: bends its parent and everything below the parent.
     Bend(grid4d_geom::deform::Bend),
     /// Twist deformer: turns its parent's subtree about Y along the box.
@@ -275,6 +279,7 @@ pub enum ObjectKindTag {
     RandomField,
     NoiseField,
     FormulaField,
+    PictureField,
     Bend,
     Twist,
     Taper,
@@ -301,7 +306,7 @@ pub enum ObjectKindTag {
 }
 
 impl ObjectKindTag {
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::Null,
         Self::Cube,
         Self::Sphere,
@@ -340,6 +345,7 @@ impl ObjectKindTag {
         Self::RandomField,
         Self::NoiseField,
         Self::FormulaField,
+        Self::PictureField,
         Self::Bend,
         Self::Twist,
         Self::Taper,
@@ -396,7 +402,7 @@ impl ObjectKindTag {
     pub const EFFECTORS: [Self; 2] = [Self::PlainEffector, Self::RandomEffector];
 
     /// Field objects (the "Create ▸ Field" family): shapes, then sources.
-    pub const FIELDS: [Self; 10] = [
+    pub const FIELDS: [Self; 11] = [
         Self::LinearField,
         Self::SphereField,
         Self::BoxField,
@@ -407,6 +413,7 @@ impl ObjectKindTag {
         Self::RandomField,
         Self::NoiseField,
         Self::FormulaField,
+        Self::PictureField,
     ];
 
     /// Deformers: objects that reshape their parent and its subtree.
@@ -477,6 +484,7 @@ impl ObjectKindTag {
             Self::RandomField => "Random Field",
             Self::NoiseField => "Noise Field",
             Self::FormulaField => "Formula Field",
+            Self::PictureField => "Picture Field",
             Self::Bend => "Bend",
             Self::Twist => "Twist",
             Self::Taper => "Taper",
@@ -616,7 +624,8 @@ impl ObjectKindTag {
             | Self::RadialField
             | Self::RandomField
             | Self::NoiseField
-            | Self::FormulaField => ObjectKind::Field(field_of(self)),
+            | Self::FormulaField
+            | Self::PictureField => ObjectKind::field(field_of(self)),
             // docs/reference/deformer-bend.md: a 250 cm box, no strength yet.
             Self::Bend => ObjectKind::Bend(grid4d_geom::deform::Bend::default()),
             // docs/reference/deformer-twist-taper-bulge.md: a 250 cm box, no effect yet.
@@ -738,6 +747,9 @@ fn field_of(tag: ObjectKindTag) -> grid4d_geom::field::Field {
         ObjectKindTag::RandomField => return Field::new(FieldKind::Random(RandomField::default())),
         ObjectKindTag::NoiseField => return Field::new(FieldKind::Noise(NoiseField::default())),
         ObjectKindTag::FormulaField => return Field::new(FieldKind::Formula(FormulaField::default())),
+        ObjectKindTag::PictureField => {
+            return Field::new(FieldKind::Picture(grid4d_geom::field::PictureField::default()));
+        }
         _ => Shape::Sphere,
     };
     Field::shape(shape)
@@ -759,6 +771,7 @@ const fn field_tag(field: &grid4d_geom::field::Field) -> ObjectKindTag {
         FieldKind::Random(_) => ObjectKindTag::RandomField,
         FieldKind::Noise(_) => ObjectKindTag::NoiseField,
         FieldKind::Formula(_) => ObjectKindTag::FormulaField,
+        FieldKind::Picture(_) => ObjectKindTag::PictureField,
     }
 }
 
@@ -822,7 +835,7 @@ impl ObjectKind {
             Self::Cloner { .. } => ObjectKindTag::Cloner,
             Self::PlainEffector { .. } => ObjectKindTag::PlainEffector,
             Self::RandomEffector { .. } => ObjectKindTag::RandomEffector,
-            Self::Field(field) => field_tag(field),
+            Self::Field { field, .. } => field_tag(field),
             Self::Bend(_) => ObjectKindTag::Bend,
             Self::Twist(_) => ObjectKindTag::Twist,
             Self::Taper(_) => ObjectKindTag::Taper,
@@ -900,7 +913,7 @@ impl ObjectKind {
             | Self::Explode(_)
             | Self::PlainEffector { .. }
             | Self::RandomEffector { .. }
-            | Self::Field(_)
+            | Self::Field { .. }
             | Self::Plugin(_) => 0,
         }
     }
@@ -959,7 +972,13 @@ impl ObjectKind {
     /// A field object (see [`ObjectKindTag::FIELDS`]).
     #[must_use]
     pub const fn is_field(&self) -> bool {
-        matches!(self, Self::Field(_))
+        matches!(self, Self::Field { .. })
+    }
+
+    /// A field object of `field`, linking no texture.
+    #[must_use]
+    pub const fn field(field: grid4d_geom::field::Field) -> Self {
+        Self::Field { field, texture: None }
     }
 
     /// The field list of an object that has one (an effector).
@@ -1137,7 +1156,7 @@ impl ObjectKind {
                     _ => None,
                 })
                 .fold(Vec3::splat(25.0), Vec3::max),
-            Self::Field(ref field) => field_half_size(field).unwrap_or(Vec3::splat(50.0)),
+            Self::Field { ref field, .. } => field_half_size(field).unwrap_or(Vec3::splat(50.0)),
             Self::Spline {
                 ref spline,
                 interpolation,
@@ -1161,7 +1180,13 @@ fn field_half_size(field: &grid4d_geom::field::Field) -> Option<Vec3> {
             Shape::Radial => Vec3::new(shape.size.x.abs() * 0.5, 0.5, shape.size.x.abs() * 0.5),
             _ => shape.size.abs() * 0.5,
         }),
-        FieldKind::Random(_) | FieldKind::Noise(_) | FieldKind::Formula(_) => Some(Vec3::splat(50.0)),
+        FieldKind::Picture(picture) if picture.projection == grid4d_geom::field::PictureProjection::Flat => {
+            let h = picture.size.abs() * 0.5;
+            Some(Vec3::new(h.x, h.y * 1.15, 0.5))
+        }
+        FieldKind::Random(_) | FieldKind::Noise(_) | FieldKind::Formula(_) | FieldKind::Picture(_) => {
+            Some(Vec3::splat(50.0))
+        }
     }
 }
 
@@ -1193,6 +1218,10 @@ pub struct NodeData {
     pub unkeyed: Option<crate::Unkeyed>,
     /// Its own layer; `None`: its parent's (see [`crate::Scene::effective_layer`]).
     pub layer: Option<crate::LayerId>,
+    /// A deformer's field list: how strongly it acts on each point (empty:
+    /// fully; `docs/reference/field-basics.md`, step 18.3). Unused by other
+    /// objects.
+    pub fields: crate::FieldList,
 }
 
 impl NodeData {
@@ -1213,6 +1242,7 @@ impl NodeData {
             tracks: Vec::new(),
             unkeyed: None,
             layer: None,
+            fields: crate::FieldList::default(),
         }
     }
 

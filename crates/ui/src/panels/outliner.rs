@@ -317,7 +317,11 @@ impl OutlinerPanel {
             // A Material tag shows its material's colour.
             let material = match tag {
                 Tag::Material(tag) => tag.material.and_then(|m| scene.materials().get(m).map(|mat| (m, mat))),
-                Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Dynamics(_) => None,
+                Tag::Phong { .. }
+                | Tag::Protection { .. }
+                | Tag::Target { .. }
+                | Tag::Dynamics(_)
+                | Tag::VertexMap(_) => None,
             };
             match material {
                 Some((_, mat)) => icons::paint_material_ball(&painter, icon_rect.shrink(2.0), mat.color),

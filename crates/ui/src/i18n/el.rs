@@ -55,6 +55,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("A crash report was written: {0}", "Γράφτηκε αναφορά κατάρρευσης: {0}"),
     ("A drag in the viewport sets it", "Το ορίζει ένα σύρσιμο στην προβολή"),
     (
+        "A layer of the deformed object's Vertex Map, by its name",
+        "Ένα στρώμα από το Vertex Map του αντικειμένου που παραμορφώνεται, με το όνομά του",
+    ),
+    (
         "A new material in the Material Manager",
         "Ένα νέο υλικό στη Διαχείριση Υλικών",
     ),
@@ -87,6 +91,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Ένας αργός παραγωγός ενημερώνεται όταν αφήσετε",
     ),
     ("A toothed wheel", "Ένας οδοντωτός τροχός"),
+    (
+        "A weight per point: deformers with a Vertex Map layer of this name act only as much as it says (Mesh › Vertex Map for its commands)",
+        "Ένα βάρος ανά σημείο: οι deformers με στρώμα Vertex Map αυτού του ονόματος δρουν μόνο όσο λέει (οι εντολές του στο Πλέγμα › Vertex Map)",
+    ),
     ("Absolute", "Απόλυτη"),
     ("Adaptive", "Προσαρμοστική"),
     ("Add", "Πρόσθεση"),
@@ -230,6 +238,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Προσθήκη Συστροφής (Shift: κάτω από το επιλεγμένο αντικείμενο, προσαρμοσμένη σε αυτό)",
     ),
     ("Add User Data…", "Προσθήκη δεδομένων χρήστη…"),
+    ("Add Vertex Map", "Προσθήκη Vertex Map"),
     (
         "Add Wrap: lays a flat object round a cylinder or a sphere (Shift: under the selected object)",
         "Προσθήκη Περιτύλιξης: τυλίγει ένα επίπεδο αντικείμενο γύρω από κύλινδρο ή σφαίρα (Shift: κάτω από το επιλεγμένο αντικείμενο)",
@@ -255,7 +264,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add it to a Cloner's Effectors",
         "Προσθέστε τον στους Επιδραστές ενός Κλωνοποιητή",
     ),
-    ("Add it to an effector's Fields", "Προσθέστε το στα Πεδία ενός effector"),
+    (
+        "Add it to an effector's or a deformer's Fields",
+        "Προσθέστε το στα Πεδία ενός effector ή deformer",
+    ),
     ("Add n-Side", "Προσθήκη ν-πλευρου"),
     ("Add to Layer", "Προσθήκη σε στρώμα"),
     ("Add {0}", "Προσθήκη: {0}"),
@@ -472,6 +484,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Clear Render Region", "Καθαρισμός περιοχής render"),
     ("Clear Seams", "Καθαρισμός ραφών"),
     ("Clear Simulation Cache", "Καθαρισμός αποθηκευμένης προσομοίωσης"),
+    ("Clear Weights", "Μηδενισμός βαρών"),
     ("Clearcoat", "Βερνίκι"),
     ("Clearcoat Texture", "Υφή βερνικιού"),
     (
@@ -1058,6 +1071,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Αντιστροφή / Επιλογή συνδεδεμένων / Επέκταση / Σμίκρυνση επιλογής",
     ),
     ("Invert Selection", "Αντιστροφή επιλογής"),
+    ("Invert Weights", "Αντιστροφή βαρών"),
     ("Isoparms — planned", "Ισοπαραμετρικές — προγραμματίζεται"),
     (
         "It lights everything but the objects listed (with their children)",
@@ -1074,8 +1088,12 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Iterate", "Επανάληψη"),
     ("Iterations", "Επαναλήψεις"),
     (
+        "Its brightness is the value; add one in the Texture Manager",
+        "Η φωτεινότητά της είναι η τιμή· προσθέστε μία στη Διαχείριση Υφών",
+    ),
+    (
         "Its brightness moves the points; add one in the Texture Manager",
-        "Η φωτεινότητά της μετακινεί τα σημεία· προσθέστε μία στη Διαχείριση υφών",
+        "Η φωτεινότητά της μετακινεί τα σημεία· προσθέστε μία στη Διαχείριση Υφών",
     ),
     (
         "Its children and their mirror image",
@@ -1390,6 +1408,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("No cameras in the scene", "Δεν υπάρχουν κάμερες στη σκηνή"),
     ("No commands installed", "Δεν υπάρχουν εντολές plugin"),
     (
+        "No fields: it works everywhere, fully",
+        "Χωρίς πεδία: δρα παντού, πλήρως",
+    ),
+    (
         "No file: renders are not saved.",
         "Χωρίς αρχείο: οι αποδόσεις δεν αποθηκεύονται.",
     ),
@@ -1486,6 +1508,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Octaves", "Οκτάβες"),
     ("Off", "Όχι"),
     ("Offset", "Μετατόπιση"),
+    ("Offset U", "Μετατόπιση U"),
+    ("Offset V", "Μετατόπιση V"),
     ("Omni", "Πανκατευθυντικό"),
     ("On", "Ναι"),
     (
@@ -1578,6 +1602,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Phong Angle", "Γωνία Phong"),
     ("Picture", "Εικόνα"),
     ("Picture Channel", "Κανάλι εικόνας"),
+    ("Picture Field", "Πεδίο εικόνας"),
     ("Picture Only", "Μόνο η εικόνα"),
     ("Picture Viewer", "Προβολή Εικόνων"),
     ("Pictures", "Εικόνες"),
@@ -2035,6 +2060,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Επιλέξτε ένα αντικείμενο πολυγώνων για να δείτε τα UV του",
     ),
     (
+        "Select a polygon object with a Vertex Map tag",
+        "Επιλέξτε ένα αντικείμενο πολυγώνων με tag Vertex Map",
+    ),
+    (
         "Select a primitive to turn it into a polygon object",
         "Επιλέξτε ένα πρωτογενές για να γίνει πολυγωνικό αντικείμενο",
     ),
@@ -2055,6 +2084,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Select animated objects to see their curves",
         "Επιλέξτε αντικείμενα με κίνηση για να δείτε τις καμπύλες τους",
     ),
+    ("Select by Weight", "Επιλογή κατά βάρος"),
     (
         "Select keys on the timeline first",
         "Επιλέξτε πρώτα κλειδιά στο χρονολόγιο",
@@ -2251,6 +2281,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Stopped", "Διακόπηκε"),
     ("Stopped: not saved.", "Διακόπηκε: δεν αποθηκεύτηκε."),
+    ("Stored", "Αποθηκευμένο"),
     ("Strength", "Ισχύς"),
     ("Subdivide", "Υποδιαίρεση"),
     ("Subdivided", "Υποδιαιρεμένη"),
@@ -2325,6 +2356,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "The camera renders of this take look through",
         "Η κάμερα μέσα από την οποία βλέπουν οι αποδόσεις αυτής της λήψης",
+    ),
+    (
+        "The deformed object's Vertex Map of this name; without one: everywhere",
+        "Το Vertex Map αυτού του ονόματος του αντικειμένου που παραμορφώνεται· χωρίς αυτό: παντού",
     ),
     ("The deformer's box", "Το κουτί του παραμορφωτή"),
     (
@@ -2466,6 +2501,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Threshold", "Κατώφλι"),
     ("Tiling", "Επανάληψη"),
+    ("Tiling U", "Επανάληψη U"),
+    ("Tiling V", "Επανάληψη V"),
     ("Time Scale", "Κλίμακα χρόνου"),
     ("Timeline", "Χρονολόγιο"),
     (
@@ -2573,6 +2610,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Έκδοση {0} · σουίτα δημιουργίας τρισδιάστατου περιεχομένου ανοικτού κώδικα",
     ),
     ("Vertex", "Κορυφή"),
+    ("Vertex Map", "Vertex Map"),
+    ("Vertex Map “{0}”", "Vertex Map «{0}»"),
     ("Vertical Spacing", "Κατακόρυφη απόσταση"),
     ("View", "Προβολή"),
     ("View 1", "Προβολή 1"),
@@ -2602,6 +2641,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Wavefront OBJ (.obj + .mtl)", "Wavefront OBJ (.obj + .mtl)"),
     ("Wavelength", "Μήκος κύματος"),
     ("Weighted Normals", "Σταθμισμένες κάθετες"),
+    ("Weights", "Βάρη"),
+    ("Weights from Selection", "Βάρη από την επιλογή"),
     ("Weld", "Συγκόλληση"),
     ("Weld Points", "Συγκόλληση σημείων"),
     (
@@ -2752,6 +2793,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("{0} of {1}", "{0} του {1}"),
     ("{0} of {1} frames saved", "αποθηκεύτηκαν {0} από {1} frames"),
     ("{0} overrides", "{0} παρακάμψεις"),
+    ("{0} points, {1} above 0", "{0} σημεία, {1} πάνω από 0"),
     (
         "{0} · drag onto an object to assign it",
         "{0} · σύρετε σε αντικείμενο για ανάθεση",

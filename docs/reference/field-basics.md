@@ -144,7 +144,10 @@ Normal, Add and Multiply (the others act as Normal).
   `FieldList` (the old `Falloff` converted on load, `.g4d` v7).
 - Eval: field objects' matrices at the frame are resolved into the lists
   before sampling (like deformer links); outlines are curves
-  (`CurveSource::Field`).
+  (`CurveSource::Field`). 18.3a: a deformer's list (`NodeData::fields`) is
+  resolved in its space when it is pushed (`deform::Weightings`, kept while
+  unchanged) and each `Link` mixes its points: `p + (deformed − p) ×
+  value`, sampled at the points before that deformer.
 - UI: the Attribute Manager's Fields tab (`panels/attributes.rs`
   `fields_tab`, `field_rows` shared with a field object's Object tab); list
   edits are live edits of the object, one `CommitLive` per interaction;

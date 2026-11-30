@@ -521,18 +521,30 @@ mod tests {
 /// read per point, so a smaller level suffices).
 const GREY_WIDTH: u32 = 1024;
 
-/// The textures a Displace deformer of `scene` reads, each once.
+/// The textures a Displace deformer or a Picture field of `scene` reads,
+/// each once.
 fn displaced_textures(scene: &Scene, out: &mut Vec<TextureId>) {
     out.clear();
     for (_, node) in scene.iter() {
-        if let ObjectKind::Displace {
-            displace,
-            texture: Some(texture),
-        } = &node.data.kind
-            && displace.source == DisplaceSource::Texture
-            && !out.contains(texture)
+        let used = match &node.data.kind {
+            ObjectKind::Displace {
+                displace,
+                texture: Some(texture),
+            } if displace.source == DisplaceSource::Texture => Some(*texture),
+            ObjectKind::Field {
+                field:
+                    grid4d_geom::field::Field {
+                        kind: grid4d_geom::field::FieldKind::Picture(_),
+                        ..
+                    },
+                texture: Some(texture),
+            } => Some(*texture),
+            _ => None,
+        };
+        if let Some(texture) = used
+            && !out.contains(&texture)
         {
-            out.push(*texture);
+            out.push(texture);
         }
     }
 }

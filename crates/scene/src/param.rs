@@ -435,7 +435,7 @@ impl ObjectKind {
                 Layout::Radial(_) => &[P::Radius, P::StartAngle, P::EndAngle],
                 Layout::Grid(_) => &[P::Size(Axis::X), P::Size(Axis::Y), P::Size(Axis::Z)],
             },
-            Self::PlainEffector { .. } | Self::RandomEffector { .. } | Self::Field(_) => &[
+            Self::PlainEffector { .. } | Self::RandomEffector { .. } | Self::Field { .. } => &[
                 P::Amount,
                 P::Size(Axis::X),
                 P::Size(Axis::Y),
@@ -576,7 +576,7 @@ impl ObjectKind {
         }
         // A field's strength (its remapping's), and a shape's size (a Radial
         // has none).
-        if let Self::Field(field) = self {
+        if let Self::Field { field, .. } = self {
             return match (param, &mut field.kind) {
                 (P::Amount, _) => Some(&mut field.remap.strength),
                 (P::Size(axis), grid4d_geom::field::FieldKind::Shape(shape))

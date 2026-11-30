@@ -137,12 +137,15 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
 ];
 
 /// The kinds of object version 7 adds ([`full_document`] has them).
-const VERSION_7_KINDS: [ObjectKindTag; 10] = ObjectKindTag::FIELDS;
+const VERSION_7_KINDS: [ObjectKindTag; 11] = ObjectKindTag::FIELDS;
 
 /// Everything a version 7 file can hold (see `docs/FILE_FORMAT.md`): version
 /// 6's, and what Phase 18 adds as it arrives — a field object of every
 /// kind with its settings changed, one with a remap curve and its Strength
-/// keyed, and an effector whose field list has every kind of layer (18.2).
+/// keyed, and an effector whose field list has every kind of layer (18.2);
+/// a Picture field linking a texture, a Bend weighted by a field list with a
+/// Vertex Map layer, bending an object with a stored and a field-made
+/// Vertex Map (18.3).
 fn full_document() -> (Document, SimulationCache) {
     use glam::Vec2;
     use grid4d_geom::field::{
@@ -153,7 +156,8 @@ fn full_document() -> (Document, SimulationCache) {
     let mut first = None;
     for tag in ObjectKindTag::FIELDS {
         let mut kind = tag.default_kind();
-        let ObjectKind::Field(field) = &mut kind else {
+        let texture = doc.scene.textures().ids().first().copied();
+        let ObjectKind::Field { field, texture: link } = &mut kind else {
             unreachable!("a field kind")
         };
         match &mut field.kind {
@@ -180,6 +184,14 @@ fn full_document() -> (Document, SimulationCache) {
             FieldKind::Formula(formula) => {
                 *formula = grid4d_geom::field::FormulaField::new("x / 100 + index * 0.1");
                 formula.frequency = 2.0;
+            }
+            // Step 18.3: a picture by its texture.
+            FieldKind::Picture(picture) => {
+                picture.projection = grid4d_geom::field::PictureProjection::Cylindrical;
+                picture.size = Vec2::new(300.0, 150.0);
+                picture.tiling = Vec2::new(2.0, 1.0);
+                picture.offset = Vec2::new(0.25, 0.0);
+                *link = texture;
             }
         }
         if tag == ObjectKindTag::SphereField {
@@ -245,6 +257,37 @@ fn full_document() -> (Document, SimulationCache) {
             layer(LayerSource::Inline(Field::shape(Shape::Torus)), Blend::Add, 1.0, true),
         ],
     };
+    // Step 18.3: a deformer weighted by a field object and an inline shape.
+    let mut bend = Node::new("Weighted Bend", ObjectKindTag::Bend.default_kind());
+    bend.data.fields = grid4d_scene::FieldList {
+        layers: vec![
+            layer(LayerSource::Object(first.unwrap()), Blend::Normal, 1.0, true),
+            layer(
+                LayerSource::Inline(Field::shape(Shape::Linear)),
+                Blend::Multiply,
+                0.6,
+                true,
+            ),
+            layer(LayerSource::Map("Stored".into()), Blend::Min, 1.0, true),
+        ],
+    };
+    // Bending an object with two Vertex Maps: one stored, one made by fields.
+    let mut mapped = Node::new(
+        "Mapped",
+        ObjectKind::polygon(MeshHandle::new(grid4d_geom::primitives::plane(100.0, 100.0, 1, 1))),
+    );
+    mapped.data.tags.push(Tag::VertexMap(grid4d_scene::VertexMap {
+        name: "Stored".into(),
+        source: grid4d_scene::MapSource::Stored(Some(std::sync::Arc::from([0.0f32, 0.25, 0.5, 1.0]))),
+    }));
+    mapped.data.tags.push(Tag::VertexMap(grid4d_scene::VertexMap {
+        name: "Made".into(),
+        source: grid4d_scene::MapSource::Fields(grid4d_scene::FieldList {
+            layers: vec![layer(LayerSource::Object(first.unwrap()), Blend::Normal, 1.0, true)],
+        }),
+    }));
+    let mapped = doc.scene.insert(mapped);
+    doc.scene.insert_child(mapped, bend).unwrap();
     doc.scene.insert(Node::new(
         "Fielded",
         ObjectKind::PlainEffector {

@@ -43,6 +43,11 @@ const ADDED: &[Added] = &[
         place: Place::Kind("random_effector"),
         fields: &["fields"],
     },
+    // Step 18.3: a deformer's field list (on the object).
+    Added {
+        place: Place::Object,
+        fields: &["fields"],
+    },
 ];
 
 /// Every value version 7 adds to a closed set, by step of Phase 18.
@@ -51,6 +56,11 @@ const NEW_VALUES: &[NewValue] = &[
     NewValue {
         field: "type",
         value: "field",
+    },
+    // Step 18.3: the Vertex Map tag.
+    NewValue {
+        field: "type",
+        value: "vertex_map",
     },
 ];
 
@@ -166,10 +176,12 @@ mod tests {
         // A list a version 6 file should not have is dropped.
         let mut odd = effector(None);
         odd["document"]["objects"][0]["kind"]["fields"] = json!([{ "modifier": { "type": "invert" } }]);
+        odd["document"]["objects"][0]["fields"] = json!([{ "modifier": { "type": "invert" } }]);
+        let odd = upgrade(odd).unwrap();
+        assert!(odd["document"]["objects"][0]["kind"].get("fields").is_none());
         assert!(
-            upgrade(odd).unwrap()["document"]["objects"][0]["kind"]
-                .get("fields")
-                .is_none()
+            odd["document"]["objects"][0].get("fields").is_none(),
+            "a deformer's too"
         );
         let mut field = effector(None);
         field["document"]["objects"][0]["kind"] = json!({ "type": "field", "field": { "type": "sphere" } });

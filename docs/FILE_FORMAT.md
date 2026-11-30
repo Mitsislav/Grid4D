@@ -134,7 +134,7 @@ The `kind` of an object, by its `type`:
 | `boolean` | Version 6: `mode` (`union`, `subtract`, `intersect`, `without`; `subtract` when absent), `merge_faces`, `select_cut_edges` (true when absent), `weld` (cm, 0 – 100; 0.01 when absent). Its first two children are its inputs, each with its own children |
 | `cloner` | `layout` (below), `object` (index, Object mode's surface; none), `effectors` (indices; `[]`), `clones`: `iterate` (default), `random`; `seed`; `reset_coordinates` (true) |
 | `plain_effector`, `random_effector` | `strength` (fraction); `position`, `scale` (fraction), `rotation`, `color` (each optional: off when absent); `uniform_scale` (false); `seed`. Version 7: `fields` (a field list, below; empty when absent: it works everywhere). Up to version 6: `falloff` (default Infinite): `shape` (`infinite`, `sphere`, `box`, `linear`), `size`, `soft` — read from a version 6 file as `fields` (see *Version 7 and version 6*), never written |
-| `field` | Version 7: `field` — a field (see *Version 7 and version 6*) |
+| `field` | Version 7: `field` — a field (see *Version 7 and version 6*); `texture` (a Picture field's, by index into `textures`; none when absent) |
 | `bend` | `size`, `strength`, `angle` (0), `keep_length` (false), `origin`: `bottom` (default), `center_c`, `center_s`, `top`; `mode` |
 | `twist` | `size`, `angle`, `mode` |
 | `taper`, `bulge` | `size`, `strength` (fraction), `curvature` (0), `fillet` (false), `mode` |
@@ -191,6 +191,7 @@ Each tag has a `type`:
 | `protection` | `position`, `scale`, `rotation` (bools) |
 | `target` | `target`, `up` (object indices; none), `pitch` (bool) |
 | `material` | `material` (index into `materials`; none); version 4 adds, each left out at its default: `projection` (`uv` (default), `box`, `spherical`, `cylindrical`, `flat`, `camera`), `offset` ([u, v]; [0, 0]), `tiling` ([u, v]; [1, 1], a 0 reads as 1), `rotation` (radians; 0), `placement` (`position`, `rotation` (heading, pitch, bank in radians), `size` (full size, cm); none: fitted to the object's bounding box), `camera` (object index; none: the view's camera). An object may carry several Material tags, in order (each over the ones before) |
+| `vertex_map` | Version 7: `name`; `weights` (one per point, 0 – 1; absent: none yet, every weight 0) or, made by fields, `fields` (a field list). An object may carry several |
 | `dynamics` | `motion` (`dynamic`, `collider`), `bounce`, `friction`; `enabled` (true), `compound` (false), `shape`: `automatic` (default), `box`, `sphere`, `convex_hull`, `static_mesh`; `mass_mode`: `global_density` (default), `custom_density`, `custom_mass`; `density`, `mass`, `rotational_mass` (1); `linear_damping`, `angular_damping` (0); `initial_velocity` (cm/s), `initial_spin` (radians/s) ([0, 0, 0]) |
 
 ### Materials
@@ -345,6 +346,7 @@ its meaning — and only adds to it. What it adds (Grid4D 1.4, Phase 18):
 |----------|-------|
 | nothing yet but the version number | step 18.1 |
 | the kind `field` (a field object); the effectors' `fields` (a field list) in place of `falloff` | step 18.2 |
+| the tag `vertex_map`; a field layer's `map` (a Vertex Map of the sampled object, by name); an object's `fields` (a deformer's field list); the field `type` `picture` (`projection`: `flat`, `cylindrical`, `spherical`; `extent` [width, height] cm; `tiling`, `offset` [U, V]) and a `field` object's `texture` (by index into `textures`) | step 18.3 |
 
 A version 6 file is read as a version 7 file with the version number
 changed, minus any field this table lists; a `type` or other value version 7
@@ -374,11 +376,12 @@ list is a valid version 6 file once its `version` says `6`.
 A *field list* is an array of layers, the first applied first. A layer has
 exactly one of `object` (a field object, by index into `objects`; a layer
 whose index names no object is dropped), `field` (a field of the list's own,
-placed at its owner's origin) or `modifier` (`type`: `solid` with `value`,
+placed at its owner's origin), `map` (a Vertex Map's name: the deformed
+object's map of that name, 1 everywhere without one) or `modifier` (`type`: `solid` with `value`,
 `clamp` with `min` and `max`, `remap` with `remap`, `quantize` with `steps`,
 `invert`); and `blend` (`normal` when absent, `add`, `subtract`, `multiply`,
 `max`, `min`, `screen`, `overlay`), `opacity` (0 – 1; 1 when absent) and
-`enabled` (true when absent). A layer with none or two of the three is
+`enabled` (true when absent). A layer with none or two of the four is
 dropped.
 
 ## Version 6 and version 5

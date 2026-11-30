@@ -310,6 +310,9 @@ pub enum EditorCommand {
     UvCommand(crate::uv_tools::UvOp),
     /// Mesh ▸ Normals: the active polygon object's hard edges (one undo step).
     HardEdges(crate::modeling::HardOp),
+    /// Mesh ▸ Vertex Map on the active polygon object's selected Vertex Map
+    /// (else its first).
+    VertexMapCommand(crate::modeling::MapOp),
     /// A click, frame or loop in a component mode on polygon object `node`:
     /// `hits` are the picked points, unique edges or polygons — none for empty
     /// space, which clears the selection on a plain click. One undo step if
@@ -697,11 +700,11 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 .iter()
                 .filter_map(|&id| {
                     let data = &doc.scene.get(id)?.data;
-                    if kind != grid4d_scene::TagKind::Material && data.tags.iter().any(|t| t.kind() == kind) {
+                    if !kind.repeats() && data.tags.iter().any(|t| t.kind() == kind) {
                         return None;
                     }
                     let mut data = data.clone();
-                    data.tags.push(tag.clone());
+                    data.tags.push(new_tag(tag.clone(), &data));
                     Some(SceneEdit::SetData { id, data })
                 })
                 .collect();
@@ -1096,6 +1099,26 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                     editor,
                     "Weld",
                     vec![SceneEdit::SetData { id: node, data }],
+                    |_, _| {},
+                );
+            }
+        }
+        EditorCommand::VertexMapCommand(op) => {
+            let data = editor.selection.active().and_then(|id| {
+                let node = doc.scene.get(id)?;
+                let index = editor
+                    .tag_selection
+                    .filter(|t| t.node == id && t.kind == grid4d_scene::TagKind::VertexMap)
+                    .and_then(|t| t.index_in(&node.data.tags))
+                    .or_else(|| grid4d_scene::Tags::tag_index(&node.data.tags[..], grid4d_scene::TagKind::VertexMap))?;
+                crate::modeling::apply_map(&node.data, index, op).map(|d| (id, d))
+            });
+            if let Some((id, data)) = data {
+                commit(
+                    doc,
+                    editor,
+                    op.label(),
+                    vec![SceneEdit::SetData { id, data }],
                     |_, _| {},
                 );
             }
@@ -2078,8 +2101,8 @@ fn create_effector(doc: &mut Document, editor: &mut EditorState, viewport: &View
         .record(doc, "Create Object", undo, selection_before, selection_after);
 }
 
-/// A new field object; with effectors selected, it is added on top of each
-/// one's field list (one undo step).
+/// A new field object; with effectors or deformers selected, it is added on
+/// top of each one's field list (one undo step).
 fn create_field(doc: &mut Document, editor: &mut EditorState, viewport: &ViewportPanel, tag: ObjectKindTag) {
     let selection_before = editor.selection.clone();
     let owners: Vec<NodeId> = editor
@@ -2087,7 +2110,11 @@ fn create_field(doc: &mut Document, editor: &mut EditorState, viewport: &Viewpor
         .as_slice()
         .iter()
         .copied()
-        .filter(|&id| doc.scene.get(id).is_some_and(|n| n.data.kind.fields().is_some()))
+        .filter(|&id| {
+            doc.scene
+                .get(id)
+                .is_some_and(|n| n.data.kind.fields().is_some() || grid4d_eval::is_deformer(&n.data.kind))
+        })
         .collect();
     let insert = SceneEdit::Insert {
         parent: None,
@@ -2101,7 +2128,12 @@ fn create_field(doc: &mut Document, editor: &mut EditorState, viewport: &Viewpor
         let Some(mut data) = doc.scene.get(id).map(|n| n.data.clone()) else {
             continue;
         };
-        if let Some(list) = data.kind.fields_mut() {
+        let deformer = data.kind.fields().is_none();
+        if let Some(list) = if deformer {
+            Some(&mut data.fields)
+        } else {
+            data.kind.fields_mut()
+        } {
             let blend = list.next_blend();
             list.layers.push(grid4d_scene::FieldLayer::new(
                 grid4d_scene::LayerSource::Object(field),
@@ -2119,6 +2151,38 @@ fn create_field(doc: &mut Document, editor: &mut EditorState, viewport: &Viewpor
     editor
         .history
         .record(doc, "Create Object", undo, selection_before, selection_after);
+}
+
+/// `tag` as added to `data`: a new Vertex Map gets a name of its own (`Vertex
+/// Map`, `Vertex Map.1`, …) and, on a polygon object, 1 on its selected
+/// points.
+fn new_tag(tag: grid4d_scene::Tag, data: &NodeData) -> grid4d_scene::Tag {
+    use grid4d_scene::{MapSource, Tag, VertexMap};
+    let Tag::VertexMap(mut map) = tag else { return tag };
+    if map.name.is_empty() {
+        let taken = |name: &str| {
+            data.tags
+                .iter()
+                .any(|t| matches!(t, Tag::VertexMap(VertexMap { name: n, .. }) if n == name))
+        };
+        let mut name = VertexMap::DEFAULT_NAME.to_owned();
+        let mut n = 1;
+        while taken(&name) {
+            name = format!("{}.{n}", VertexMap::DEFAULT_NAME);
+            n += 1;
+        }
+        map.name = name;
+    }
+    if let (MapSource::Stored(None), ObjectKind::Polygon { mesh, components }) = (&map.source, &data.kind) {
+        let selected = &components.selected().points;
+        if !selected.is_empty() {
+            let weights: Vec<f32> = (0..mesh.mesh().point_count())
+                .map(|p| if selected.contains(p) { 1.0 } else { 0.0 })
+                .collect();
+            map.source = MapSource::Stored(Some(weights.into()));
+        }
+    }
+    Tag::VertexMap(map)
 }
 
 /// `inner` is `outer` or below it.
@@ -2986,7 +3050,8 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         | ObjectKindTag::RadialField
         | ObjectKindTag::RandomField
         | ObjectKindTag::NoiseField
-        | ObjectKindTag::FormulaField => data.display_color = [0.95, 0.85, 0.4],
+        | ObjectKindTag::FormulaField
+        | ObjectKindTag::PictureField => data.display_color = [0.95, 0.85, 0.4],
         ObjectKindTag::Null
         | ObjectKindTag::Cube
         | ObjectKindTag::Sphere
@@ -3098,7 +3163,8 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::RadialField
         | ObjectKindTag::RandomField
         | ObjectKindTag::NoiseField
-        | ObjectKindTag::FormulaField => palette().icon_effector,
+        | ObjectKindTag::FormulaField
+        | ObjectKindTag::PictureField => palette().icon_effector,
         ObjectKindTag::Cube
         | ObjectKindTag::Sphere
         | ObjectKindTag::Cylinder

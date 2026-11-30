@@ -107,7 +107,9 @@ impl FilterItem {
             | ObjectKindTag::RadialField
             | ObjectKindTag::RandomField
             | ObjectKindTag::NoiseField
-            | ObjectKindTag::FormulaField => Some(Self::Field),
+            | ObjectKindTag::FormulaField
+
+            | ObjectKindTag::PictureField => Some(Self::Field),
         }
     }
 

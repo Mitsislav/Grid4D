@@ -16,6 +16,7 @@ use std::{f32::consts::TAU, sync::Arc};
 use glam::{Mat4, Vec2, Vec3};
 
 use crate::{
+    deformers::GreyPicture,
     formula::Formula,
     noise,
     spline::{Polyline, Segment},
@@ -418,6 +419,101 @@ impl Default for FormulaField {
     }
 }
 
+/// How a Picture field finds a point's place in its picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PictureProjection {
+    /// Onto its XY plane: the picture covers the size, centred, +Y up.
+    #[default]
+    Flat,
+    /// Round its Y axis: u by the angle, v down the size's height.
+    Cylindrical,
+    /// From its centre: u by the angle round Y, v from the top to the bottom.
+    Spherical,
+}
+
+impl PictureProjection {
+    pub const ALL: [Self; 3] = [Self::Flat, Self::Cylindrical, Self::Spherical];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::Cylindrical => "Cylindrical",
+            Self::Spherical => "Spherical",
+        }
+    }
+}
+
+/// A decoded grey picture compared by identity (the same picture), so
+/// comparing fields stays cheap.
+#[derive(Clone, Debug)]
+pub struct SharedGrey(pub Arc<GreyPicture>);
+
+impl PartialEq for SharedGrey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// A Picture field: a texture's brightness by a projection in its space.
+/// Its picture is handed in by evaluation (the field object names the
+/// texture); without one the value is 0.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureField {
+    pub projection: PictureProjection,
+    /// The picture's extent (cm): Flat's width and height, Cylindrical's
+    /// height (X unused).
+    pub size: Vec2,
+    pub tiling: Vec2,
+    pub offset: Vec2,
+    pub picture: Option<SharedGrey>,
+}
+
+impl Default for PictureField {
+    fn default() -> Self {
+        Self {
+            projection: PictureProjection::Flat,
+            size: Vec2::splat(200.0),
+            tiling: Vec2::ONE,
+            offset: Vec2::ZERO,
+            picture: None,
+        }
+    }
+}
+
+impl PictureField {
+    /// The point's place in the picture (u right, v down), before tiling.
+    #[must_use]
+    pub fn uv(&self, p: Vec3) -> Vec2 {
+        let size = self.size.abs().max(Vec2::splat(1e-4));
+        let around = || ((-p.z).atan2(p.x) / TAU).rem_euclid(1.0);
+        match self.projection {
+            PictureProjection::Flat => Vec2::new(p.x / size.x + 0.5, 0.5 - p.y / size.y),
+            PictureProjection::Cylindrical => Vec2::new(around(), 0.5 - p.y / size.y),
+            PictureProjection::Spherical => {
+                let length = p.length();
+                let down = if length > 0.0 {
+                    (p.y / length).clamp(-1.0, 1.0).acos() / std::f32::consts::PI
+                } else {
+                    0.5
+                };
+                Vec2::new(around(), down)
+            }
+        }
+    }
+
+    /// The picture's brightness at `p` (its space); 0 without a picture.
+    #[must_use]
+    pub fn value(&self, p: Vec3) -> f32 {
+        let Some(picture) = &self.picture else { return 0.0 };
+        if !p.is_finite() {
+            return 0.0;
+        }
+        let uv = self.uv(p) * self.tiling + self.offset;
+        picture.0.sample(uv - uv.floor()).clamp(0.0, 1.0)
+    }
+}
+
 /// Where a field's value comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldKind {
@@ -425,6 +521,8 @@ pub enum FieldKind {
     Random(RandomField),
     Noise(NoiseField),
     Formula(FormulaField),
+    /// Only as a field object: its picture comes from the texture it names.
+    Picture(PictureField),
 }
 
 impl FieldKind {
@@ -436,6 +534,7 @@ impl FieldKind {
             Self::Random(_) => "Random",
             Self::Noise(_) => "Noise",
             Self::Formula(_) => "Formula",
+            Self::Picture(_) => "Picture",
         }
     }
 }
@@ -604,7 +703,7 @@ impl Field {
         match &self.kind {
             FieldKind::Noise(noise) => noise.speed != 0.0,
             FieldKind::Formula(formula) => formula.formula.program().is_ok_and(|p| p.uses(7) || p.uses(8)),
-            FieldKind::Shape(_) | FieldKind::Random(_) => false,
+            FieldKind::Shape(_) | FieldKind::Random(_) | FieldKind::Picture(_) => false,
         }
     }
 
@@ -614,7 +713,32 @@ impl Field {
     pub fn lines(&self) -> Polyline {
         match &self.kind {
             FieldKind::Shape(shape) => shape.lines(),
-            FieldKind::Random(_) | FieldKind::Noise(_) | FieldKind::Formula(_) => {
+            FieldKind::Picture(picture) if picture.projection == PictureProjection::Flat => {
+                // The picture's frame and a mark at its top.
+                let h = picture.size.abs() * 0.5;
+                let mut lines = Polyline::default();
+                push_run(
+                    &mut lines,
+                    [
+                        Vec3::new(-h.x, -h.y, 0.0),
+                        Vec3::new(h.x, -h.y, 0.0),
+                        Vec3::new(h.x, h.y, 0.0),
+                        Vec3::new(-h.x, h.y, 0.0),
+                    ],
+                    true,
+                );
+                push_run(
+                    &mut lines,
+                    [
+                        Vec3::new(-h.x * 0.2, h.y, 0.0),
+                        Vec3::new(0.0, h.y * 1.15, 0.0),
+                        Vec3::new(h.x * 0.2, h.y, 0.0),
+                    ],
+                    false,
+                );
+                lines
+            }
+            FieldKind::Random(_) | FieldKind::Noise(_) | FieldKind::Formula(_) | FieldKind::Picture(_) => {
                 let mut lines = Polyline::default();
                 push_box(&mut lines, Vec3::splat(-50.0), Vec3::splat(50.0));
                 lines
@@ -757,6 +881,9 @@ pub enum LayerSource<R> {
     /// effector's falloff became).
     Inline(Field),
     Modifier(Modifier),
+    /// A Vertex Map of the object being sampled, by its name (step 18.3):
+    /// its weight at each point (an object without it: 1 everywhere).
+    Map(String),
 }
 
 /// One layer of a field list.
@@ -789,6 +916,7 @@ impl<R> FieldLayer<R> {
             LayerSource::Object(_) => None,
             LayerSource::Inline(field) => Some(field.kind.label()),
             LayerSource::Modifier(modifier) => Some(modifier.label()),
+            LayerSource::Map(_) => Some("Vertex Map"),
         }
     }
 }
@@ -830,7 +958,7 @@ impl<R> FieldList<R> {
     pub fn objects(&self) -> impl Iterator<Item = &R> {
         self.layers.iter().filter_map(|l| match &l.source {
             LayerSource::Object(r) => Some(r),
-            LayerSource::Inline(_) | LayerSource::Modifier(_) => None,
+            LayerSource::Inline(_) | LayerSource::Modifier(_) | LayerSource::Map(_) => None,
         })
     }
 
@@ -858,6 +986,7 @@ impl<R> FieldList<R> {
                         LayerSource::Object(r) => LayerSource::Object(map(r)?),
                         LayerSource::Inline(field) => LayerSource::Inline(field.clone()),
                         LayerSource::Modifier(m) => LayerSource::Modifier(m.clone()),
+                        LayerSource::Map(name) => LayerSource::Map(name.clone()),
                     };
                     Some(FieldLayer {
                         source,
@@ -877,6 +1006,12 @@ impl<R> FieldList<R> {
 pub enum ResolvedSource {
     Field(Field, Option<Mat4>),
     Modifier(Modifier),
+    /// A weight per point by its number (a stored Vertex Map; 0 past its
+    /// end).
+    Weights(Arc<[f32]>),
+    /// Another list (a Vertex Map made by fields), with the matrix from the
+    /// sampled space into its own.
+    List(Arc<[Resolved]>, Option<Mat4>),
 }
 
 /// A layer ready to sample (enabled; disabled and dangling ones are left out).
@@ -922,6 +1057,26 @@ pub fn sample(layers: &[Resolved], points: &[Vec3], context: Context, values: &m
                 field_values(field, *to_local, points, values, context, layer, stack);
             }
             ResolvedSource::Modifier(modifier) => layer.extend(values.iter().map(|&b| modifier.apply(b))),
+            ResolvedSource::Weights(weights) => layer.extend((0..points.len()).map(|i| {
+                weights
+                    .get(i)
+                    .copied()
+                    .filter(|w| w.is_finite())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0)
+            })),
+            ResolvedSource::List(inner, to_local) => {
+                // A map made by fields: its own list at the same points (in
+                // its space); allocates, as it is sampled only when a
+                // deformed mesh is built again.
+                let moved: Vec<Vec3> = match to_local {
+                    Some(m) => points.iter().map(|&p| m.transform_point3(p)).collect(),
+                    None => points.to_vec(),
+                };
+                let mut own = Vec::with_capacity(points.len());
+                sample(inner, &moved, context, &mut own, &mut Scratch::default());
+                layer.extend_from_slice(&own);
+            }
         }
         for (b, &v) in values.iter_mut().zip(layer.iter()) {
             *b = resolved.blend.apply(*b, v, resolved.opacity);
@@ -961,6 +1116,7 @@ fn field_values(
         FieldKind::Noise(noise) => {
             out.extend(points.iter().map(|&p| remap.apply(noise.value(local(p), context.time))));
         }
+        FieldKind::Picture(picture) => out.extend(points.iter().map(|&p| remap.apply(picture.value(local(p))))),
         FieldKind::Formula(formula) => {
             let Ok(program) = formula.formula.program() else {
                 out.resize(points.len(), remap.apply(0.0));
@@ -1375,6 +1531,44 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_field_reads_its_picture_by_its_projection() {
+        // A 2 × 1 picture: dark left, bright right.
+        let grey = GreyPicture {
+            width: 2,
+            height: 1,
+            values: Arc::from([0.0f32, 1.0]),
+        };
+        let mut picture = PictureField::default();
+        assert_eq!(picture.value(Vec3::ZERO), 0.0, "no picture: nothing");
+        picture.picture = Some(SharedGrey(Arc::new(grey)));
+        assert!(picture.value(Vec3::new(-50.0, 0.0, 0.0)) < 0.01, "the left half");
+        assert!(picture.value(Vec3::new(50.0, 0.0, 0.0)) > 0.99, "the right half");
+        assert_eq!(
+            picture.uv(Vec3::new(0.0, 100.0, 0.0)),
+            Vec2::new(0.5, 0.0),
+            "+Y is the top"
+        );
+        let spherical = PictureField {
+            projection: PictureProjection::Spherical,
+            ..picture.clone()
+        };
+        assert_eq!(spherical.uv(Vec3::Y).y, 0.0);
+        assert_eq!(spherical.uv(-Vec3::Y).y, 1.0);
+        assert!(
+            (PictureField {
+                projection: PictureProjection::Cylindrical,
+                ..picture.clone()
+            }
+            .uv(Vec3::X)
+            .x)
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(picture.clone(), picture, "equal by the same picture");
+        assert!(!Field::new(FieldKind::Picture(picture)).lines().points.is_empty());
+    }
+
+    #[test]
     fn sampling_reuses_its_buffers() {
         let layers = [
             inline(Field::new(FieldKind::Shape(sphere(300.0))), Blend::Normal),
@@ -1398,6 +1592,31 @@ mod tests {
             );
         }
         assert!(values.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    #[test]
+    fn weights_and_nested_lists_are_layers() {
+        let weights = Resolved {
+            source: ResolvedSource::Weights(Arc::from([0.25f32, 2.0, f32::NAN])),
+            blend: Blend::Normal,
+            opacity: 1.0,
+        };
+        assert_eq!(
+            run(&[weights], &[Vec3::ZERO; 4]),
+            [0.25, 1.0, 0.0, 0.0],
+            "clamped, 0 past the end"
+        );
+        let inner: Arc<[Resolved]> = Arc::from([inline(Field::shape(Shape::Sphere), Blend::Normal)]);
+        let nested = Resolved {
+            source: ResolvedSource::List(inner, Some(Mat4::from_translation(Vec3::X * 1000.0))),
+            blend: Blend::Normal,
+            opacity: 1.0,
+        };
+        assert_eq!(
+            run(&[nested], &[Vec3::ZERO, Vec3::X * -1000.0]),
+            [0.0, 1.0],
+            "in its own space"
+        );
     }
 
     #[test]

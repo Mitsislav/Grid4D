@@ -75,7 +75,7 @@ fn field() -> impl Strategy<Value = grid4d_geom::field::Field> {
         Shape, ShapeField,
     };
     (
-        0usize..10,
+        0usize..11,
         (1.0f32..500.0, 1.0f32..500.0, 1.0f32..500.0),
         (0.0f32..=1.0, 0usize..4, 0.0f32..100.0, -3.0f32..3.0, -3.0f32..6.0),
         (any::<u32>(), any::<bool>(), 0.01f32..300.0, 1u32..=8, -5.0f32..5.0),
@@ -110,6 +110,13 @@ fn field() -> impl Strategy<Value = grid4d_geom::field::Field> {
                     octaves,
                     speed,
                     seed,
+                }),
+                9 => FieldKind::Picture(grid4d_geom::field::PictureField {
+                    projection: grid4d_geom::field::PictureProjection::ALL[interpolation % 3],
+                    size: glam::Vec2::new(size.0, size.1),
+                    tiling: glam::Vec2::new(start, end),
+                    offset: glam::Vec2::new(speed, pipe),
+                    picture: None,
                 }),
                 _ => FieldKind::Formula(FormulaField {
                     frequency: speed,
@@ -615,7 +622,7 @@ proptest! {
         let mut doc = Document::new("fields");
         let ids: Vec<NodeId> = fields
             .iter()
-            .map(|f| doc.scene.insert(Node::new("Field", ObjectKind::Field(f.clone()))))
+            .map(|f| doc.scene.insert(Node::new("Field", ObjectKind::field(f.clone()))))
             .collect();
         let list = grid4d_scene::FieldList {
             layers: layers
@@ -640,18 +647,24 @@ proptest! {
             "Effector",
             ObjectKind::RandomEffector { effector: grid4d_geom::effector::Effector::random(), fields: list.clone() },
         ));
+        // Step 18.3: a deformer weighted by the same list.
+        let mut bend = Node::new("Bend", ObjectKindTag::Bend.default_kind());
+        bend.data.fields = list.clone();
+        doc.scene.insert(bend);
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
         let roots = loaded.scene.roots();
         for (i, f) in fields.iter().enumerate() {
-            let ObjectKind::Field(back) = &loaded.scene.get(roots[i]).unwrap().data.kind else {
+            let ObjectKind::Field { field: back, .. } = &loaded.scene.get(roots[i]).unwrap().data.kind else {
                 panic!("a field");
             };
             prop_assert_eq!(back.kind.label(), f.kind.label());
         }
-        let back = loaded.scene.get(*roots.last().unwrap()).unwrap().data.kind.fields().unwrap().clone();
+        let back = loaded.scene.get(roots[roots.len() - 2]).unwrap().data.kind.fields().unwrap().clone();
         prop_assert_eq!(back.layers.len(), list.layers.len());
+        let bent = &loaded.scene.get(*roots.last().unwrap()).unwrap().data.fields;
+        prop_assert_eq!(bent.layers.len(), list.layers.len());
         let _ = effector;
         // Labelled version 6: field objects are refused.
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());

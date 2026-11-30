@@ -143,7 +143,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(58) {
+    match rng.below(59) {
         0..=2 => EditorCommand::CreateObject(tag(rng)),
         3 => EditorCommand::CreateObject(ObjectKindTag::Cube),
         4 => EditorCommand::CreateChild(tag(rng)),
@@ -506,6 +506,14 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                 EditorCommand::PreviewFields(active.filter(|_| rng.chance(2)))
             } else {
                 EditorCommand::CreateObject(ObjectKindTag::FIELDS[rng.below(ObjectKindTag::FIELDS.len())])
+            }
+        }
+        // Mesh ▸ Vertex Map, or a Vertex Map tag added (the tag menu).
+        58 => {
+            if rng.chance(2) {
+                EditorCommand::AddTag(TagKind::VertexMap.default_tag())
+            } else {
+                EditorCommand::VertexMapCommand(crate::modeling::MapOp::MENU[rng.below(4)])
             }
         }
         // Mesh ▸ Normals.

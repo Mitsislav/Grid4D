@@ -73,6 +73,26 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
                     planned(ui, name, "");
                 }
             });
+            ui.menu_button(tr("Vertex Map"), |ui| {
+                let map = editor
+                    .selection
+                    .active()
+                    .and_then(|id| doc.scene.get(id))
+                    .is_some_and(|n| {
+                        matches!(n.data.kind, grid4d_scene::ObjectKind::Polygon { .. })
+                            && n.data.tags.iter().any(|t| matches!(t, grid4d_scene::Tag::VertexMap(_)))
+                    });
+                for op in crate::modeling::MapOp::MENU {
+                    if ui
+                        .add_enabled(map, Button::new(tr(op.label())))
+                        .on_disabled_hover_text(tr("Select a polygon object with a Vertex Map tag"))
+                        .clicked()
+                    {
+                        editor.commands.push(EditorCommand::VertexMapCommand(op));
+                        ui.close();
+                    }
+                }
+            });
             ui.menu_button(tr("Spline"), |ui| {
                 if ui
                     .add(Button::new(tr(Tool::Pen.label())).selected(editor.tool == Tool::Pen))

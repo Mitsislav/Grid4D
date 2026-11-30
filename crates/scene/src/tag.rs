@@ -42,6 +42,42 @@ pub enum Tag {
     Material(MaterialTag),
     /// Makes the object a rigid or collider body in the simulation.
     Dynamics(crate::Body),
+    /// A weight per point of a polygon object (step 18.3,
+    /// `docs/reference/vertex-map.md`); an object may carry several, told
+    /// apart by name.
+    VertexMap(VertexMap),
+}
+
+/// Where a Vertex Map's weights come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MapSource {
+    /// A weight per point (0 – 1), kept with the object; `None`: none yet
+    /// (every weight 0). Shorter than the mesh: the rest are 0.
+    Stored(Option<std::sync::Arc<[f32]>>),
+    /// Made by fields at each point (in the world), every frame.
+    Fields(crate::FieldList),
+}
+
+/// A Vertex Map tag's settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VertexMap {
+    /// How deformers' Vertex Map layers name it.
+    pub name: String,
+    pub source: MapSource,
+}
+
+impl VertexMap {
+    /// The name a new map gets.
+    pub const DEFAULT_NAME: &'static str = "Vertex Map";
+
+    /// Its stored weight at point `p` (0 when made by fields or past its end).
+    #[must_use]
+    pub fn weight(&self, p: usize) -> f32 {
+        match &self.source {
+            MapSource::Stored(Some(weights)) => weights.get(p).copied().unwrap_or(0.0),
+            MapSource::Stored(None) | MapSource::Fields(_) => 0.0,
+        }
+    }
 }
 
 /// The kinds of tag, for menus and icons.
@@ -52,16 +88,24 @@ pub enum TagKind {
     Target,
     Material,
     Dynamics,
+    VertexMap,
 }
 
 impl TagKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Phong,
         Self::Protection,
         Self::Target,
         Self::Material,
         Self::Dynamics,
+        Self::VertexMap,
     ];
+
+    /// An object may carry several of these.
+    #[must_use]
+    pub const fn repeats(self) -> bool {
+        matches!(self, Self::Material | Self::VertexMap)
+    }
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -71,6 +115,7 @@ impl TagKind {
             Self::Target => "Target",
             Self::Material => "Material",
             Self::Dynamics => "Rigid Body",
+            Self::VertexMap => "Vertex Map",
         }
     }
 
@@ -95,6 +140,10 @@ impl TagKind {
             },
             Self::Material => Tag::Material(MaterialTag::new(None)),
             Self::Dynamics => Tag::Dynamics(crate::Body::rigid()),
+            Self::VertexMap => Tag::VertexMap(VertexMap {
+                name: String::new(),
+                source: MapSource::Stored(None),
+            }),
         }
     }
 }
@@ -108,6 +157,7 @@ impl Tag {
             Self::Target { .. } => TagKind::Target,
             Self::Material(_) => TagKind::Material,
             Self::Dynamics(_) => TagKind::Dynamics,
+            Self::VertexMap(_) => TagKind::VertexMap,
         }
     }
 }
@@ -272,6 +322,8 @@ pub trait Tags {
     fn material_in(&self, exists: impl Fn(MaterialId) -> bool) -> Option<MaterialId>;
     /// Its Material tags, in order (each later one over the earlier ones).
     fn material_tags(&self) -> impl Iterator<Item = &MaterialTag>;
+    /// Its Vertex Map named `name` (the first, if two share it).
+    fn vertex_map(&self, name: &str) -> Option<&VertexMap>;
 }
 
 impl Tags for [Tag] {
@@ -283,7 +335,11 @@ impl Tags for [Tag] {
                 } else {
                     std::f32::consts::PI
                 }),
-                Tag::Protection { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) => None,
+                Tag::Protection { .. }
+                | Tag::Target { .. }
+                | Tag::Material(_)
+                | Tag::Dynamics(_)
+                | Tag::VertexMap(_) => None,
             })
             .unwrap_or(DEFAULT_PHONG_ANGLE)
     }
@@ -308,14 +364,16 @@ impl Tags for [Tag] {
                 scale: p.scale || scale,
                 rotation: p.rotation || rotation,
             },
-            Tag::Phong { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) => p,
+            Tag::Phong { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) | Tag::VertexMap(_) => p,
         })
     }
 
     fn aim(&self) -> Option<Aim> {
         self.iter().find_map(|tag| match *tag {
             Tag::Target { target, up, pitch } => target.map(|target| Aim { target, up, pitch }),
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Material(_) | Tag::Dynamics(_) => None,
+            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Material(_) | Tag::Dynamics(_) | Tag::VertexMap(_) => {
+                None
+            }
         })
     }
 
@@ -330,14 +388,25 @@ impl Tags for [Tag] {
     fn material_in(&self, exists: impl Fn(MaterialId) -> bool) -> Option<MaterialId> {
         self.iter().rev().find_map(|tag| match tag {
             Tag::Material(tag) => tag.material.filter(|&m| exists(m)),
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Dynamics(_) => None,
+            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Dynamics(_) | Tag::VertexMap(_) => {
+                None
+            }
+        })
+    }
+
+    fn vertex_map(&self, name: &str) -> Option<&VertexMap> {
+        self.iter().find_map(|tag| match tag {
+            Tag::VertexMap(map) if map.name == name => Some(map),
+            _ => None,
         })
     }
 
     fn material_tags(&self) -> impl Iterator<Item = &MaterialTag> {
         self.iter().filter_map(|tag| match tag {
             Tag::Material(tag) => Some(tag),
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Dynamics(_) => None,
+            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Dynamics(_) | Tag::VertexMap(_) => {
+                None
+            }
         })
     }
 }

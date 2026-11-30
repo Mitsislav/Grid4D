@@ -151,6 +151,7 @@ impl ObjectDto {
             tracks: Vec::new(),
             unkeyed: None,
             layer: None,
+            fields: grid4d_scene::FieldList::default(),
         }
     }
 

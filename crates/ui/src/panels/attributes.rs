@@ -18,7 +18,7 @@ use grid4d_geom::deformers::{
 use grid4d_geom::effector::Effector;
 use grid4d_geom::field::{
     Blend, Contour, Field, FieldKind, FormulaField, Interpolation as FieldInterpolation, LayerSource, Modifier,
-    NoiseField, NoiseSpace, NoiseType, RandomField, Remap, Shape as FieldShape, ShapeField,
+    NoiseField, NoiseSpace, NoiseType, PictureProjection, RandomField, Remap, Shape as FieldShape, ShapeField,
 };
 use grid4d_geom::loops::WalkOptions;
 use grid4d_geom::primitives::MAX_SEGMENTS;
@@ -443,7 +443,7 @@ impl AttributesPanel {
         ui.add_space(4.0);
 
         // Tab buttons (Fields only for an object with a field list).
-        let has_fields = data.kind.fields().is_some();
+        let has_fields = data.kind.fields().is_some() || grid4d_eval::is_deformer(&data.kind);
         if self.tab == Tab::Fields && !has_fields {
             self.tab = Tab::Object;
         }
@@ -1119,9 +1119,17 @@ fn object_tab(
             }
             ObjectKind::PlainEffector { effector, .. } => effector_rows(ui, k, effector, false),
             ObjectKind::RandomEffector { effector, .. } => effector_rows(ui, k, effector, true),
-            ObjectKind::Field(field) => {
+            ObjectKind::Field { field, texture } => {
+                if let (FieldKind::Picture(_), Some((scene, _))) = (&field.kind, links) {
+                    texture_row(
+                        ui,
+                        texture,
+                        scene,
+                        "Its brightness is the value; add one in the Texture Manager",
+                    );
+                }
                 field_rows(ui, k, field, true);
-                hint_row(ui, "Add it to an effector's Fields");
+                hint_row(ui, "Add it to an effector's or a deformer's Fields");
             }
             ObjectKind::SplinePrimitive(primitive) => spline_rows(ui, k, primitive),
             ObjectKind::Text(text) => text_rows(ui, k, text),
@@ -1690,13 +1698,29 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
             }
             Tag::Material(tag) => material_tag_rows(ui, k, tag, scene, owner),
             Tag::Dynamics(body) => body_rows(ui, body),
+            Tag::VertexMap(map) => vertex_map_rows(ui, map),
         });
+    // A map made by fields: its list.
+    if let Tag::VertexMap(grid4d_scene::VertexMap {
+        source: grid4d_scene::MapSource::Fields(list),
+        ..
+    }) = tag
+    {
+        section_heading(ui, "Fields");
+        let selected_id = ui.make_persistent_id(("grid4d.attr.map.selected", owner));
+        let mut selected: usize = ui.data(|d| d.get_temp(selected_id)).unwrap_or(usize::MAX);
+        field_list_rows(ui, list, scene, (&mut KeyRows::default(), &mut selected), None);
+        ui.data_mut(|d| d.insert_temp(selected_id, selected));
+    }
     let hint = match tag {
         Tag::Phong { .. } => key("Edges sharper than the angle stay hard; with Angle Limit off everything is smooth"),
         Tag::Protection { .. } => key("Protected channels cannot be changed with the gizmo or the Coordinates fields"),
         Tag::Target { .. } => {
             key("The object turns its forward axis (−Z) towards the target; Pitch off keeps it level")
         }
+        Tag::VertexMap(_) => key(
+            "A weight per point: deformers with a Vertex Map layer of this name act only as much as it says (Mesh › Vertex Map for its commands)",
+        ),
         Tag::Material(_) => key(
             "The object and its children without a Material tag of their own show this material; later Material tags lie over earlier ones. Drag a material onto an object to assign it (Shift: as a new layer)",
         ),
@@ -2930,8 +2954,51 @@ fn field_rows(ui: &mut Ui, k: &mut KeyRows, field: &mut Field, keyed_remap: bool
             bounded_count_row(ui, "Seed", &mut noise.seed, 0, 9_999_999);
         }
         FieldKind::Formula(formula) => formula_rows(ui, formula),
+        FieldKind::Picture(picture) => {
+            choice_row(
+                ui,
+                "Projection",
+                &mut picture.projection,
+                &PictureProjection::ALL,
+                |p| tr(p.label()),
+            );
+            plain_length_row(ui, "Width", &mut picture.size.x, 0.0);
+            plain_length_row(ui, "Height", &mut picture.size.y, 0.0);
+            for (label, value) in [
+                (key("Tiling U"), &mut picture.tiling.x),
+                (key("Tiling V"), &mut picture.tiling.y),
+                (key("Offset U"), &mut picture.offset.x),
+                (key("Offset V"), &mut picture.offset.y),
+            ] {
+                attr_label(ui, label, LABEL_WIDTH);
+                let field = ui.add_sized([FIELD_WIDTH, 19.0], DragValue::new(value).speed(0.01));
+                name_field(ui, &field, label);
+                ui.end_row();
+            }
+        }
     }
     remap_rows(ui, k, &mut field.remap, keyed_remap);
+}
+
+/// A texture of the document, or none.
+fn texture_row(ui: &mut Ui, texture: &mut Option<grid4d_scene::TextureId>, scene: &Scene, hint: &str) {
+    attr_label(ui, "Texture", LABEL_WIDTH);
+    let textures = scene.textures();
+    let name = texture
+        .and_then(|id| textures.get(id))
+        .map_or(tr("None"), |t| t.name.as_str());
+    egui::ComboBox::from_id_salt("grid4d.attr.field.texture")
+        .selected_text(name)
+        .width(FIELD_WIDTH + 40.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(texture, None, tr("None"));
+            for (id, picture) in textures.iter() {
+                ui.selectable_value(texture, Some(id), &picture.name);
+            }
+        })
+        .response
+        .on_hover_text(tr(hint));
+    ui.end_row();
 }
 
 /// The formula errors' messages as the interface translates them (the same
@@ -3043,6 +3110,35 @@ fn modifier_rows(ui: &mut Ui, modifier: &mut Modifier) {
     }
 }
 
+/// A Vertex Map tag's rows: its name and where its weights come from.
+fn vertex_map_rows(ui: &mut Ui, map: &mut grid4d_scene::VertexMap) {
+    use grid4d_scene::MapSource;
+    attr_label(ui, "Name", LABEL_WIDTH);
+    let field = ui.add_sized([FIELD_WIDTH * 1.5, 19.0], TextEdit::singleline(&mut map.name));
+    name_field(ui, &field, "Name");
+    ui.end_row();
+    let mut by_fields = matches!(map.source, MapSource::Fields(_));
+    let was = by_fields;
+    choice_row(ui, "Mode", &mut by_fields, &[false, true], |f| {
+        if f { tr("Fields") } else { tr("Stored") }
+    });
+    if by_fields != was {
+        map.source = if by_fields {
+            MapSource::Fields(grid4d_scene::FieldList::default())
+        } else {
+            MapSource::Stored(None)
+        };
+    }
+    if let MapSource::Stored(weights) = &map.source {
+        let (count, set) = weights
+            .as_deref()
+            .map_or((0, 0), |w| (w.len(), w.iter().filter(|&&v| v > 0.0).count()));
+        attr_label(ui, "Weights", LABEL_WIDTH);
+        ui.label(trf("{0} points, {1} above 0", &[&count, &set]));
+        ui.end_row();
+    }
+}
+
 /// The name a layer shows in its list: its field object's, or its field's or
 /// modifier's (translated).
 fn layer_name(layer: &grid4d_scene::FieldLayer, scene: &Scene) -> String {
@@ -3050,8 +3146,225 @@ fn layer_name(layer: &grid4d_scene::FieldLayer, scene: &Scene) -> String {
         LayerSource::Object(id) => scene
             .get(*id)
             .map_or_else(|| tr("Missing object").to_owned(), |n| n.data.name.clone()),
+        LayerSource::Map(name) => trf("Vertex Map “{0}”", &[name]),
         LayerSource::Inline(_) | LayerSource::Modifier(_) => tr(layer.label().unwrap_or("Layer")).to_owned(),
     }
+}
+
+/// A field list's rows (a Fields tab's, a Vertex Map's): its layers from the
+/// top (the last applied) to the bottom, each switched, blended and faded;
+/// menus to add fields, Vertex Maps and modifiers; the selected layer's
+/// settings below. `keys`: the key buttons of its first inline shape's Size
+/// (an effector's); `show_values`: an effector's Show Values button.
+fn field_list_rows(
+    ui: &mut Ui,
+    list: &mut grid4d_scene::FieldList,
+    scene: &Scene,
+    (keys, selected_out): (&mut KeyRows, &mut usize),
+    mut show_values: Option<(NodeId, Option<NodeId>, &mut CommandQueue)>,
+) {
+    let mut selected = *selected_out;
+    if list.layers.is_empty() {
+        wide_hint_row(ui, "No fields: it works everywhere, fully");
+    }
+    let count = list.layers.len();
+    let mut action: Option<(usize, i32)> = None;
+    Grid::new("grid4d.attr.fields.list")
+        .num_columns(6)
+        .spacing([4.0, 3.0])
+        .show(ui, |ui| {
+            for index in (0..count).rev() {
+                let Some(layer) = list.layers.get_mut(index) else {
+                    continue;
+                };
+                let name = layer_name(layer, scene);
+                let on = ui.checkbox(&mut layer.enabled, "");
+                name_field(ui, &on, "Enabled");
+                let row = ui.selectable_label(selected == index, &name);
+                if row.clicked() {
+                    selected = index;
+                }
+                egui::ComboBox::from_id_salt(("grid4d.attr.fields.blend", index))
+                    .width(78.0)
+                    .selected_text(tr(layer.blend.label()))
+                    .show_ui(ui, |ui| {
+                        for blend in Blend::ALL {
+                            ui.selectable_value(&mut layer.blend, blend, tr(blend.label()));
+                        }
+                    });
+                let mut percent = layer.opacity * 100.0;
+                let opacity = ui.add_sized(
+                    [52.0, 19.0],
+                    DragValue::new(&mut percent).speed(0.5).range(0.0..=100.0).suffix(" %"),
+                );
+                name_field(ui, &opacity, "Opacity");
+                if opacity.changed() {
+                    layer.opacity = percent / 100.0;
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 1.0;
+                    if ui
+                        .add_enabled(index + 1 < count, Button::new("+"))
+                        .on_hover_text(tr("Move up (applied later)"))
+                        .clicked()
+                    {
+                        action = Some((index, 1));
+                    }
+                    if ui
+                        .add_enabled(index > 0, Button::new("−"))
+                        .on_hover_text(tr("Move down (applied earlier)"))
+                        .clicked()
+                    {
+                        action = Some((index, -1));
+                    }
+                    if ui.button("×").on_hover_text(tr("Remove the layer")).clicked() {
+                        action = Some((index, 0));
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    match action {
+        Some((index, 0)) if index < list.layers.len() => {
+            list.layers.remove(index);
+            selected = usize::MAX;
+        }
+        Some((index, 1)) if index + 1 < list.layers.len() => {
+            list.layers.swap(index, index + 1);
+            selected = index + 1;
+        }
+        Some((index, -1)) if index > 0 && index < list.layers.len() => {
+            list.layers.swap(index, index - 1);
+            selected = index - 1;
+        }
+        _ => {}
+    }
+    ui.horizontal(|ui| {
+        ui.menu_button(tr("Add Field"), |ui| {
+            for (label, field) in [
+                (key("Linear"), Field::shape(FieldShape::Linear)),
+                (key("Sphere"), Field::shape(FieldShape::Sphere)),
+                (key("Box"), Field::shape(FieldShape::Box)),
+                (key("Cylinder"), Field::shape(FieldShape::Cylinder)),
+                (key("Cone"), Field::shape(FieldShape::Cone)),
+                (key("Torus"), Field::shape(FieldShape::Torus)),
+                (key("Radial"), Field::shape(FieldShape::Radial)),
+                (key("Random"), Field::new(FieldKind::Random(RandomField::default()))),
+                (key("Noise"), Field::new(FieldKind::Noise(NoiseField::default()))),
+                (key("Formula"), Field::new(FieldKind::Formula(FormulaField::default()))),
+            ] {
+                if ui.button(tr(label)).clicked() {
+                    let blend = list.next_blend();
+                    list.layers
+                        .push(grid4d_scene::FieldLayer::new(LayerSource::Inline(field), blend));
+                    selected = list.layers.len() - 1;
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.label(RichText::new(tr("Field objects")).color(p().text_dim));
+            let mut any = false;
+            for (field_id, node) in scene.iter().filter(|(_, n)| n.data.kind.is_field()) {
+                any = true;
+                if ui.button(&node.data.name).clicked() {
+                    let blend = list.next_blend();
+                    list.layers
+                        .push(grid4d_scene::FieldLayer::new(LayerSource::Object(field_id), blend));
+                    selected = list.layers.len() - 1;
+                    ui.close();
+                }
+            }
+            if !any {
+                ui.label(RichText::new(tr("None in the scene (Create › Field)")).color(p().text_dim));
+            }
+        });
+        if ui
+            .button(tr("Add Vertex Map"))
+            .on_hover_text(tr("A layer of the deformed object's Vertex Map, by its name"))
+            .clicked()
+        {
+            let blend = list.next_blend();
+            list.layers.push(grid4d_scene::FieldLayer::new(
+                LayerSource::Map(grid4d_scene::VertexMap::DEFAULT_NAME.to_owned()),
+                blend,
+            ));
+            selected = list.layers.len() - 1;
+        }
+        ui.menu_button(tr("Add Modifier"), |ui| {
+            for modifier in Modifier::defaults() {
+                if ui.button(tr(modifier.label())).clicked() {
+                    list.layers.push(grid4d_scene::FieldLayer::new(
+                        LayerSource::Modifier(modifier),
+                        Blend::Normal,
+                    ));
+                    selected = list.layers.len() - 1;
+                    ui.close();
+                }
+            }
+        });
+        if let Some((id, preview, commands)) = show_values.as_mut() {
+            let showing = *preview == Some(*id);
+            if ui
+                .add(Button::new(tr("Show Values")).selected(showing))
+                .on_hover_text(tr(
+                    "Colours the clones by the fields' value in the view (blue 0, yellow 1)",
+                ))
+                .clicked()
+            {
+                commands.push(EditorCommand::PreviewFields((!showing).then_some(*id)));
+            }
+        }
+    });
+    // The selected layer's settings.
+    let first_shape = list.layers.iter().position(|l| {
+        matches!(
+            l.source,
+            LayerSource::Inline(Field {
+                kind: FieldKind::Shape(_),
+                ..
+            })
+        )
+    });
+    if let Some(layer) = list.layers.get_mut(selected) {
+        section_heading(ui, "Layer");
+        Grid::new("grid4d.attr.fields.layer")
+            .num_columns(3)
+            .spacing([6.0, 4.0])
+            .show(ui, |ui| match &mut layer.source {
+                LayerSource::Inline(field) => {
+                    let mut none = KeyRows::default();
+                    let k = if first_shape == Some(selected) { keys } else { &mut none };
+                    field_rows(ui, k, field, false);
+                }
+                LayerSource::Modifier(modifier) => modifier_rows(ui, modifier),
+                LayerSource::Map(name) => {
+                    attr_label(ui, "Vertex Map", LABEL_WIDTH);
+                    let field = ui.add_sized([FIELD_WIDTH * 1.5, 19.0], TextEdit::singleline(name));
+                    name_field(ui, &field, "Vertex Map");
+                    ui.end_row();
+                    hint_row(
+                        ui,
+                        "The deformed object's Vertex Map of this name; without one: everywhere",
+                    );
+                }
+                LayerSource::Object(object) => {
+                    attr_label(ui, "Field Object", LABEL_WIDTH);
+                    let current = scene
+                        .get(*object)
+                        .map_or(key("Missing object"), |n| n.data.name.as_str());
+                    egui::ComboBox::from_id_salt("grid4d.attr.fields.object")
+                        .selected_text(tr(current))
+                        .show_ui(ui, |ui| {
+                            for (field_id, node) in scene.iter().filter(|(_, n)| n.data.kind.is_field()) {
+                                ui.selectable_value(object, field_id, &node.data.name);
+                            }
+                        });
+                    ui.end_row();
+                    hint_row(ui, "Select the field object to change its shape");
+                }
+            });
+    }
+    *selected_out = selected;
 }
 
 /// An effector's Fields tab: its layers from the top (the last applied) to
@@ -3075,191 +3388,29 @@ fn fields_tab(
     let selected_id = ui.make_persistent_id(("grid4d.attr.fields.selected", id));
     let mut selected: usize = ui.data(|d| d.get_temp(selected_id)).unwrap_or(usize::MAX);
     section_heading(ui, "Fields");
-    if let Some(list) = edited.fields_mut() {
-        if list.layers.is_empty() {
-            hint_row_plain(ui, "No fields: the effector works everywhere, fully");
-        }
-        let count = list.layers.len();
-        let mut action: Option<(usize, i32)> = None;
-        Grid::new("grid4d.attr.fields.list")
-            .num_columns(6)
-            .spacing([4.0, 3.0])
-            .show(ui, |ui| {
-                for index in (0..count).rev() {
-                    let Some(layer) = list.layers.get_mut(index) else {
-                        continue;
-                    };
-                    let name = layer_name(layer, scene);
-                    let on = ui.checkbox(&mut layer.enabled, "");
-                    name_field(ui, &on, "Enabled");
-                    let row = ui.selectable_label(selected == index, &name);
-                    if row.clicked() {
-                        selected = index;
-                    }
-                    egui::ComboBox::from_id_salt(("grid4d.attr.fields.blend", index))
-                        .width(78.0)
-                        .selected_text(tr(layer.blend.label()))
-                        .show_ui(ui, |ui| {
-                            for blend in Blend::ALL {
-                                ui.selectable_value(&mut layer.blend, blend, tr(blend.label()));
-                            }
-                        });
-                    let mut percent = layer.opacity * 100.0;
-                    let opacity = ui.add_sized(
-                        [52.0, 19.0],
-                        DragValue::new(&mut percent).speed(0.5).range(0.0..=100.0).suffix(" %"),
-                    );
-                    name_field(ui, &opacity, "Opacity");
-                    if opacity.changed() {
-                        layer.opacity = percent / 100.0;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 1.0;
-                        if ui
-                            .add_enabled(index + 1 < count, Button::new("+"))
-                            .on_hover_text(tr("Move up (applied later)"))
-                            .clicked()
-                        {
-                            action = Some((index, 1));
-                        }
-                        if ui
-                            .add_enabled(index > 0, Button::new("−"))
-                            .on_hover_text(tr("Move down (applied earlier)"))
-                            .clicked()
-                        {
-                            action = Some((index, -1));
-                        }
-                        if ui.button("×").on_hover_text(tr("Remove the layer")).clicked() {
-                            action = Some((index, 0));
-                        }
-                    });
-                    ui.end_row();
-                }
-            });
-        match action {
-            Some((index, 0)) if index < list.layers.len() => {
-                list.layers.remove(index);
-                selected = usize::MAX;
-            }
-            Some((index, 1)) if index + 1 < list.layers.len() => {
-                list.layers.swap(index, index + 1);
-                selected = index + 1;
-            }
-            Some((index, -1)) if index > 0 && index < list.layers.len() => {
-                list.layers.swap(index, index - 1);
-                selected = index - 1;
-            }
-            _ => {}
-        }
-        ui.horizontal(|ui| {
-            ui.menu_button(tr("Add Field"), |ui| {
-                for (label, field) in [
-                    (key("Linear"), Field::shape(FieldShape::Linear)),
-                    (key("Sphere"), Field::shape(FieldShape::Sphere)),
-                    (key("Box"), Field::shape(FieldShape::Box)),
-                    (key("Cylinder"), Field::shape(FieldShape::Cylinder)),
-                    (key("Cone"), Field::shape(FieldShape::Cone)),
-                    (key("Torus"), Field::shape(FieldShape::Torus)),
-                    (key("Radial"), Field::shape(FieldShape::Radial)),
-                    (key("Random"), Field::new(FieldKind::Random(RandomField::default()))),
-                    (key("Noise"), Field::new(FieldKind::Noise(NoiseField::default()))),
-                    (key("Formula"), Field::new(FieldKind::Formula(FormulaField::default()))),
-                ] {
-                    if ui.button(tr(label)).clicked() {
-                        let blend = list.next_blend();
-                        list.layers
-                            .push(grid4d_scene::FieldLayer::new(LayerSource::Inline(field), blend));
-                        selected = list.layers.len() - 1;
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                ui.label(RichText::new(tr("Field objects")).color(p().text_dim));
-                let mut any = false;
-                for (field_id, node) in scene.iter().filter(|(_, n)| n.data.kind.is_field()) {
-                    any = true;
-                    if ui.button(&node.data.name).clicked() {
-                        let blend = list.next_blend();
-                        list.layers
-                            .push(grid4d_scene::FieldLayer::new(LayerSource::Object(field_id), blend));
-                        selected = list.layers.len() - 1;
-                        ui.close();
-                    }
-                }
-                if !any {
-                    ui.label(RichText::new(tr("None in the scene (Create › Field)")).color(p().text_dim));
-                }
-            });
-            ui.menu_button(tr("Add Modifier"), |ui| {
-                for modifier in Modifier::defaults() {
-                    if ui.button(tr(modifier.label())).clicked() {
-                        list.layers.push(grid4d_scene::FieldLayer::new(
-                            LayerSource::Modifier(modifier),
-                            Blend::Normal,
-                        ));
-                        selected = list.layers.len() - 1;
-                        ui.close();
-                    }
-                }
-            });
-            let showing = preview == Some(id);
-            if ui
-                .add(Button::new(tr("Show Values")).selected(showing))
-                .on_hover_text(tr(
-                    "Colours the clones by the fields' value in the view (blue 0, yellow 1)",
-                ))
-                .clicked()
-            {
-                commands.push(EditorCommand::PreviewFields((!showing).then_some(id)));
-            }
-        });
-        // The selected layer's settings.
-        let first_shape = list.layers.iter().position(|l| {
-            matches!(
-                l.source,
-                LayerSource::Inline(Field {
-                    kind: FieldKind::Shape(_),
-                    ..
-                })
-            )
-        });
-        if let Some(layer) = list.layers.get_mut(selected) {
-            section_heading(ui, "Layer");
-            Grid::new("grid4d.attr.fields.layer")
-                .num_columns(3)
-                .spacing([6.0, 4.0])
-                .show(ui, |ui| match &mut layer.source {
-                    LayerSource::Inline(field) => {
-                        let mut none = KeyRows::default();
-                        let k = if first_shape == Some(selected) {
-                            &mut keys
-                        } else {
-                            &mut none
-                        };
-                        field_rows(ui, k, field, false);
-                    }
-                    LayerSource::Modifier(modifier) => modifier_rows(ui, modifier),
-                    LayerSource::Object(object) => {
-                        attr_label(ui, "Field Object", LABEL_WIDTH);
-                        let current = scene
-                            .get(*object)
-                            .map_or(key("Missing object"), |n| n.data.name.as_str());
-                        egui::ComboBox::from_id_salt("grid4d.attr.fields.object")
-                            .selected_text(tr(current))
-                            .show_ui(ui, |ui| {
-                                for (field_id, node) in scene.iter().filter(|(_, n)| n.data.kind.is_field()) {
-                                    ui.selectable_value(object, field_id, &node.data.name);
-                                }
-                            });
-                        ui.end_row();
-                        hint_row(ui, "Select the field object to change its shape");
-                    }
-                });
-        }
+    // An effector's list is in its kind (its first shape's size keyed); a
+    // deformer's on its node.
+    let effector = edited.fields().is_some();
+    let mut own = data.fields.clone();
+    {
+        let list = match edited.fields_mut() {
+            Some(list) => list,
+            None => &mut own,
+        };
+        field_list_rows(
+            ui,
+            list,
+            scene,
+            (&mut keys, &mut selected),
+            effector.then_some((id, preview, &mut *commands)),
+        );
     }
     ui.data_mut(|d| d.insert_temp(selected_id, selected));
     if edited != shown {
         data.set_kind_at(&edited, frame, keying.autokey);
+    }
+    if !effector && own != data.fields {
+        data.fields = own;
     }
     let (param, click) = keys.clicked?;
     let param = Param::Object(param);
@@ -3276,7 +3427,7 @@ fn fields_tab(
 }
 
 /// A dimmed line of text across the panel (outside a grid).
-fn hint_row_plain(ui: &mut Ui, hint: &str) {
+fn wide_hint_row(ui: &mut Ui, hint: &str) {
     ui.add(egui::Label::new(RichText::new(tr(hint)).color(p().text_dim)).wrap());
 }
 

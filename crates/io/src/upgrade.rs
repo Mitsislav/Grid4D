@@ -24,6 +24,8 @@ use crate::IoError;
 pub(crate) enum Place {
     /// `document` itself.
     Document,
+    /// Each of `document.objects` (the object, not its kind).
+    Object,
     /// The render settings: `document.render`, and a take's own and Main's
     /// (`settings` of `takes.takes[n].render` and `takes.main_render`).
     Render,
@@ -108,6 +110,17 @@ fn strip(document: &mut Map<String, Value>, addition: Added) {
     };
     match addition.place {
         Place::Document => remove(document),
+        Place::Object => {
+            for object in document
+                .get_mut("objects")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                remove(object);
+            }
+        }
         Place::Render => {
             if let Some(render) = document.get_mut("render").and_then(Value::as_object_mut) {
                 remove(render);

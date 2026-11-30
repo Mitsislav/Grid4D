@@ -35,7 +35,8 @@ use grid4d_geom::{
     effector::Effector,
     field::{
         Blend, Contour, Field, FieldKind, FormulaField, Interpolation as FieldInterpolation, LayerSource, Modifier,
-        NoiseField, NoiseSpace, NoiseType, RandomField, Remap, Shape as FieldShape, ShapeField,
+        NoiseField, NoiseSpace, NoiseType, PictureField, PictureProjection, RandomField, Remap, Shape as FieldShape,
+        ShapeField,
     },
     spline::{
         ArcType, Interpolation as SplineInterpolation, Segment, Spline, SplinePlane, SplinePrimitive, SplineShape,
@@ -56,8 +57,8 @@ use grid4d_scene::{
     SimulationSettings, SplineHandle, Tag, Take, TakeId, Takes, Tangents, TimeSettings, Track, Transform,
 };
 use grid4d_scene::{
-    Channel, ColorSpace, FieldLayer, FieldList, MaterialTag, PictureChannel, Placement, Projection, Texture, TextureId,
-    TextureSlot, TextureSource,
+    Channel, ColorSpace, FieldLayer, FieldList, MapSource, MaterialTag, PictureChannel, Placement, Projection, Texture,
+    TextureId, TextureSlot, TextureSource, VertexMap,
 };
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
@@ -1281,6 +1282,9 @@ struct ObjectDto {
     /// `layers`; absent without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layer: Option<usize>,
+    /// A deformer's field list (version 7, step 18.3); absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<FieldLayerDto>,
 }
 
 /// An animated parameter and its keys.
@@ -2008,6 +2012,15 @@ enum TagDto {
     },
     /// A rigid or collider body (step 11.1).
     Dynamics(BodyDto),
+    /// A Vertex Map (version 7, step 18.3): its `weights` per point (0 – 1;
+    /// none yet: absent), or, made by fields, its field list.
+    VertexMap {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        weights: Option<Vec<f32>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fields: Option<Vec<FieldLayerDto>>,
+    },
 }
 
 /// How a Material tag projects (version 4).
@@ -2068,6 +2081,9 @@ struct PlacementDto {
     size: [f32; 3],
 }
 
+/// The most weights a Vertex Map keeps (more than any mesh has points).
+const MAX_WEIGHTS: usize = u32::MAX as usize;
+
 impl TagDto {
     fn new(tag: &Tag, refs: &Refs) -> Self {
         let index = |id: Option<NodeId>| id.and_then(|id| refs.objects.get(&id).copied());
@@ -2109,6 +2125,18 @@ impl TagDto {
                 camera: index(tag.camera),
             },
             Tag::Dynamics(ref body) => Self::Dynamics(BodyDto::new(body)),
+            Tag::VertexMap(ref map) => match &map.source {
+                MapSource::Stored(weights) => Self::VertexMap {
+                    name: map.name.clone(),
+                    weights: weights.as_deref().map(<[f32]>::to_vec),
+                    fields: None,
+                },
+                MapSource::Fields(list) => Self::VertexMap {
+                    name: map.name.clone(),
+                    weights: None,
+                    fields: Some(field_layer_dtos(list, &refs.objects)),
+                },
+            },
         }
     }
 
@@ -2166,6 +2194,26 @@ impl TagDto {
                 .validated(),
             ),
             Self::Dynamics(body) => Tag::Dynamics(body.into_body()),
+            Self::VertexMap { name, weights, fields } => Tag::VertexMap(VertexMap {
+                name,
+                source: match fields {
+                    Some(layers) => {
+                        let indices: Vec<usize> = layers.iter().filter_map(|l| l.object).collect();
+                        let mut list = FieldList {
+                            layers: layers.into_iter().filter_map(FieldLayerDto::into_layer).collect(),
+                        };
+                        link_field_objects(&mut list, &indices, ids);
+                        MapSource::Fields(list)
+                    }
+                    None => MapSource::Stored(weights.map(|w| {
+                        w.into_iter()
+                            .take(MAX_WEIGHTS)
+                            .map(|v| v.clamp(0.0, 1.0))
+                            .collect::<Vec<_>>()
+                            .into()
+                    })),
+                },
+            }),
         }
     }
 
@@ -2187,6 +2235,11 @@ impl TagDto {
                 numbers
             }
             Self::Dynamics(body) => body.parameters(),
+            Self::VertexMap { weights, fields, .. } => {
+                let mut numbers: Vec<f32> = weights.iter().flatten().copied().collect();
+                numbers.extend(fields.iter().flatten().flat_map(FieldLayerDto::parameters));
+                numbers
+            }
         }
     }
 }
@@ -2533,9 +2586,12 @@ enum KindDto {
     PlainEffector(EffectorDto),
     /// A Random effector (added in step 10.8).
     RandomEffector(EffectorDto),
-    /// A field object (version 7, step 18.2).
+    /// A field object (version 7, step 18.2); a Picture field's texture by
+    /// index in `textures` (step 18.3).
     Field {
         field: FieldDto,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<usize>,
     },
     /// A Wrap deformer (version 6, step 17.9); angles in radians.
     Wrap {
@@ -2902,6 +2958,9 @@ struct FieldLayerDto {
     field: Option<FieldDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     modifier: Option<ModifierDto>,
+    /// A Vertex Map of the sampled object, by name (step 18.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    map: Option<String>,
     #[serde(default, skip_serializing_if = "is_normal")]
     blend: BlendDto,
     #[serde(default = "one", skip_serializing_if = "is_one")]
@@ -2921,15 +2980,17 @@ fn is_normal(blend: &BlendDto) -> bool {
 impl FieldLayerDto {
     /// `layer`; an object layer's index is written by `link_objects`.
     fn new(layer: &FieldLayer) -> Self {
-        let (field, modifier) = match &layer.source {
-            LayerSource::Object(_) => (None, None),
-            LayerSource::Inline(field) => (Some(FieldDto::new(field)), None),
-            LayerSource::Modifier(modifier) => (None, Some(ModifierDto::new(modifier))),
+        let (field, modifier, map) = match &layer.source {
+            LayerSource::Object(_) => (None, None, None),
+            LayerSource::Inline(field) => (Some(FieldDto::new(field)), None, None),
+            LayerSource::Modifier(modifier) => (None, Some(ModifierDto::new(modifier)), None),
+            LayerSource::Map(name) => (None, None, Some(name.clone())),
         };
         Self {
             object: None,
             field,
             modifier,
+            map,
             blend: layer.blend.into(),
             opacity: layer.opacity,
             enabled: layer.enabled,
@@ -2939,10 +3000,11 @@ impl FieldLayerDto {
     /// The layer (an object layer with a placeholder id, linked once every
     /// object exists); `None` for one that is none of the three, or two.
     fn into_layer(self) -> Option<FieldLayer> {
-        let source = match (self.object, self.field, self.modifier) {
-            (Some(_), None, None) => LayerSource::Object(NodeId::default()),
-            (None, Some(field), None) => LayerSource::Inline(field.into_field()),
-            (None, None, Some(modifier)) => LayerSource::Modifier(modifier.into_modifier()),
+        let source = match (self.object, self.field, self.modifier, self.map) {
+            (Some(_), None, None, None) => LayerSource::Object(NodeId::default()),
+            (None, Some(field), None, None) => LayerSource::Inline(field.into_field()),
+            (None, None, Some(modifier), None) => LayerSource::Modifier(modifier.into_modifier()),
+            (None, None, None, Some(name)) => LayerSource::Map(name),
             _ => return None,
         };
         Some(FieldLayer {
@@ -2959,6 +3021,21 @@ impl FieldLayerDto {
         numbers.extend(self.modifier.iter().flat_map(ModifierDto::parameters));
         numbers
     }
+}
+
+/// `list`'s layers as the file writes them, object layers by their index in
+/// `objects` (a layer naming a deleted object is left out).
+fn field_layer_dtos(list: &FieldList, objects: &HashMap<NodeId, usize>) -> Vec<FieldLayerDto> {
+    list.layers
+        .iter()
+        .filter_map(|layer| {
+            let mut dto = FieldLayerDto::new(layer);
+            if let LayerSource::Object(id) = layer.source {
+                dto.object = Some(*objects.get(&id)?);
+            }
+            Some(dto)
+        })
+        .collect()
 }
 
 /// Links an effector's object layers to `ids` by the indices the file gave,
@@ -3037,6 +3114,16 @@ enum FieldTypeDto {
     Random,
     Noise,
     Formula,
+    /// Step 18.3.
+    Picture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PictureProjectionDto {
+    Flat,
+    Cylindrical,
+    Spherical,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3084,6 +3171,16 @@ struct FieldDto {
     formula: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     frequency: Option<f32>,
+    /// A Picture field's (step 18.3): its projection, its picture's extent
+    /// [width, height] (cm), tiling and offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    projection: Option<PictureProjectionDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extent: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tiling: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offset: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remap: Option<RemapDto>,
 }
@@ -3121,6 +3218,10 @@ impl FieldDto {
             speed: None,
             formula: None,
             frequency: None,
+            projection: None,
+            extent: None,
+            tiling: None,
+            offset: None,
             remap: None,
         }
     }
@@ -3180,6 +3281,18 @@ impl FieldDto {
                 let mut dto = Self::empty(FieldTypeDto::Formula);
                 dto.formula = Some(formula.formula.source().to_owned());
                 dto.frequency = Some(formula.frequency);
+                dto
+            }
+            FieldKind::Picture(picture) => {
+                let mut dto = Self::empty(FieldTypeDto::Picture);
+                dto.projection = Some(match picture.projection {
+                    PictureProjection::Flat => PictureProjectionDto::Flat,
+                    PictureProjection::Cylindrical => PictureProjectionDto::Cylindrical,
+                    PictureProjection::Spherical => PictureProjectionDto::Spherical,
+                });
+                dto.extent = Some(picture.size.to_array());
+                dto.tiling = Some(picture.tiling.to_array());
+                dto.offset = Some(picture.offset.to_array());
                 dto
             }
         };
@@ -3246,6 +3359,21 @@ impl FieldDto {
                 formula.frequency = self.frequency.unwrap_or(1.0);
                 FieldKind::Formula(formula)
             }
+            FieldTypeDto::Picture => {
+                let d = PictureField::default();
+                FieldKind::Picture(PictureField {
+                    projection: match self.projection {
+                        None => d.projection,
+                        Some(PictureProjectionDto::Flat) => PictureProjection::Flat,
+                        Some(PictureProjectionDto::Cylindrical) => PictureProjection::Cylindrical,
+                        Some(PictureProjectionDto::Spherical) => PictureProjection::Spherical,
+                    },
+                    size: self.extent.map_or(d.size, |e| Vec2::from_array(e).abs()),
+                    tiling: self.tiling.map_or(d.tiling, Vec2::from_array),
+                    offset: self.offset.map_or(d.offset, Vec2::from_array),
+                    picture: None,
+                })
+            }
         };
         Field {
             kind,
@@ -3269,6 +3397,7 @@ impl FieldDto {
             .into_iter()
             .flatten(),
         );
+        numbers.extend([self.extent, self.tiling, self.offset].into_iter().flatten().flatten());
         numbers.extend(self.remap.iter().flat_map(RemapDto::parameters));
         numbers
     }
@@ -4300,7 +4429,9 @@ impl LensDto {
 fn link_texture(kind: &mut ObjectKind, index: Option<usize>, textures: &[TextureId]) {
     match kind {
         ObjectKind::Environment(environment) => environment.texture = index.and_then(|i| textures.get(i).copied()),
-        ObjectKind::Displace { texture, .. } => *texture = index.and_then(|i| textures.get(i).copied()),
+        ObjectKind::Displace { texture, .. } | ObjectKind::Field { texture, .. } => {
+            *texture = index.and_then(|i| textures.get(i).copied());
+        }
         _ => {}
     }
 }
@@ -5444,11 +5575,13 @@ impl File {
         let mut tags: Vec<Vec<TagDto>> = Vec::with_capacity(objects.len());
         let mut links: Vec<(Option<usize>, Vec<usize>)> = Vec::with_capacity(objects.len());
         let mut light_links: Vec<Vec<usize>> = Vec::with_capacity(objects.len());
+        let mut field_links: Vec<Vec<usize>> = Vec::with_capacity(objects.len());
         let objects = objects
             .into_iter()
             .map(|object| {
                 object.check_finite()?;
                 light_links.push(object.kind.linked_objects());
+                field_links.push(object.fields.iter().filter_map(|l| l.object).collect::<Vec<_>>());
                 links.push(match &object.kind {
                     KindDto::Cloner { object, effectors, .. } => (*object, effectors.clone()),
                     _ => (None, Vec::new()),
@@ -5490,6 +5623,13 @@ impl File {
             }
         }
         // Object links and tags last: they may refer to any object.
+        for (&id, linked) in ids.iter().zip(&field_links) {
+            if let Some(node) = doc.scene.get_mut(id)
+                && !node.data.fields.layers.is_empty()
+            {
+                link_field_objects(&mut node.data.fields, linked, &ids);
+            }
+        }
         for (&id, linked) in ids.iter().zip(&light_links) {
             if !linked.is_empty()
                 && let Some(node) = doc.scene.get_mut(id)
@@ -5562,6 +5702,7 @@ impl ObjectDto {
             tags: data.tags.iter().map(|tag| TagDto::new(tag, refs)).collect(),
             tracks: data.tracks.iter().map(|t| TrackDto::new(t, &data.kind)).collect(),
             layer: data.layer.and_then(|l| refs.layers.get(&l).copied()),
+            fields: field_layer_dtos(&data.fields, &refs.objects),
         }
     }
 
@@ -5593,6 +5734,9 @@ impl ObjectDto {
             tracks,
             unkeyed: None,
             layer: None,
+            fields: FieldList {
+                layers: self.fields.into_iter().filter_map(FieldLayerDto::into_layer).collect(),
+            },
         })
         .map(|data| (data, self.tags))
     }
@@ -5679,7 +5823,9 @@ impl KindDto {
     /// An Environment's texture index, as the file has it.
     const fn texture_index(&self) -> Option<usize> {
         match self {
-            Self::Environment { texture, .. } | Self::Displace { texture, .. } => *texture,
+            Self::Environment { texture, .. } | Self::Displace { texture, .. } | Self::Field { texture, .. } => {
+                *texture
+            }
             _ => None,
         }
     }
@@ -5690,7 +5836,8 @@ impl KindDto {
             (Self::Environment { texture, .. }, ObjectKind::Environment(environment)) => {
                 *texture = environment.texture.and_then(|id| textures.get(&id).copied());
             }
-            (Self::Displace { texture: dto, .. }, ObjectKind::Displace { texture, .. }) => {
+            (Self::Displace { texture: dto, .. }, ObjectKind::Displace { texture, .. })
+            | (Self::Field { texture: dto, .. }, ObjectKind::Field { texture, .. }) => {
                 *dto = texture.and_then(|id| textures.get(&id).copied());
             }
             _ => {}
@@ -6022,8 +6169,9 @@ impl KindDto {
                 ref effector,
                 ref fields,
             } => Self::RandomEffector(EffectorDto::new(effector, fields)),
-            ObjectKind::Field(ref field) => Self::Field {
+            ObjectKind::Field { ref field, .. } => Self::Field {
                 field: FieldDto::new(field),
+                texture: None,
             },
             ObjectKind::Boolean(boolean) => Self::Boolean {
                 mode: boolean.mode.into(),
@@ -6485,7 +6633,7 @@ impl KindDto {
                 let (effector, fields) = dto.into_parts(Effector::random());
                 ObjectKind::RandomEffector { effector, fields }
             }
-            Self::Field { field } => ObjectKind::Field(field.into_field()),
+            Self::Field { field, .. } => ObjectKind::field(field.into_field()),
             Self::Cloner {
                 layout,
                 object: _,
@@ -6809,7 +6957,7 @@ impl KindDto {
             Self::Reduce { keep, .. } => vec![keep],
             Self::Cloner { ref layout, .. } => layout.parameters(),
             Self::PlainEffector(ref dto) | Self::RandomEffector(ref dto) => dto.parameters(),
-            Self::Field { ref field } => field.parameters(),
+            Self::Field { ref field, .. } => field.parameters(),
             Self::Extrude { offset, movement, .. } => vec![offset, movement[0], movement[1], movement[2]],
             Self::Lathe {
                 angle,

@@ -11,21 +11,55 @@ use grid4d_geom::{
     PolyMesh,
     deform::{Bend, Bulge, Ffd, Taper, Twist},
     deformers::{Displace, Explode, FollowSpline, GreyPicture, ProjectToSurface, Smooth, Surface, Wrap, marker_guide},
+    field::{Context, Resolved, ResolvedSource},
     spline::Polyline,
 };
 use grid4d_plugin::DeformerPlugin;
-use grid4d_scene::{MeshHandle, NodeId, ObjectKind, PluginObject, Scene, SplineHandle, TextureId};
+use grid4d_scene::{FieldList, MeshHandle, NodeData, NodeId, ObjectKind, PluginObject, Scene, SplineHandle, TextureId};
 
-/// The pictures Displace deformers read (by texture), as the editor hands
-/// them to evaluation (see [`crate::EvaluatedScene::set_pictures`]): grey
-/// values, shared. A texture missing here displaces nothing.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Pictures(HashMap<TextureId, SharedPicture>);
+/// What the editor hands evaluation (see
+/// [`crate::EvaluatedScene::set_pictures`]): the grey pictures Displace
+/// deformers and Picture fields read (by texture; a texture missing here
+/// gives nothing), and the frame rate fields that move with time need.
+/// Two are equal when their pictures are (the frame rate is set apart).
+#[derive(Clone, Debug, Default)]
+pub struct Pictures(HashMap<TextureId, SharedPicture>, u32);
+
+impl PartialEq for Pictures {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
 
 impl Pictures {
     /// Gives `texture` its picture (replacing one it had).
     pub fn insert(&mut self, texture: TextureId, picture: Arc<GreyPicture>) {
         self.0.insert(texture, SharedPicture(picture));
+    }
+
+    /// `texture`'s picture for a Picture field.
+    #[must_use]
+    pub fn grey(&self, texture: TextureId) -> Option<grid4d_geom::field::SharedGrey> {
+        self.0
+            .get(&texture)
+            .map(|p| grid4d_geom::field::SharedGrey(Arc::clone(&p.0)))
+    }
+
+    /// The frame rate (0 until set: 30).
+    #[must_use]
+    pub const fn fps(&self) -> u32 {
+        self.1
+    }
+
+    pub const fn set_fps(&mut self, fps: u32) {
+        self.1 = fps;
+    }
+
+    /// The seconds at `frame`.
+    #[must_use]
+    pub fn seconds(&self, frame: f64) -> f32 {
+        let fps = if self.1 == 0 { 30 } else { self.1 };
+        (frame / f64::from(fps)) as f32
     }
 
     /// `texture`'s picture, if it has one.
@@ -297,6 +331,169 @@ fn path_of(scene: &Scene, id: NodeId, frame: f64) -> Option<Polyline> {
     }
 }
 
+/// A deformer's field list resolved in its own space: how strongly it acts
+/// on each point (step 18.3, `docs/reference/field-basics.md`). Shared, so
+/// cloning a chain copies nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Weighting {
+    layers: Arc<[Resolved]>,
+    /// Its Vertex Map layers: their place in `layers` and the map's name,
+    /// filled from each deformed object's tags when its chain is made.
+    maps: Arc<[(usize, String)]>,
+    /// The time its fields read (0 when none moves with time, so the chain
+    /// stays equal from frame to frame).
+    time: f32,
+    frame: f32,
+}
+
+/// A deformer's own field list (on its node) resolved at `frame`: field
+/// objects where they are then (a Picture field with its picture), inline
+/// ones in the deformer's space; `None` for an empty list, so an unweighted
+/// deformer works exactly as before. The second value: a field reads the time.
+pub(crate) fn weighting(
+    scene: &Scene,
+    fields: &FieldList,
+    deformer_world: Mat4,
+    frame: f64,
+    pictures: &Pictures,
+) -> (Option<Weighting>, bool) {
+    if fields.layers.is_empty() {
+        return (None, false);
+    }
+    let mut layers = Vec::with_capacity(fields.layers.len());
+    let mut maps = Vec::new();
+    let timed = resolve_layers(
+        scene,
+        fields,
+        (deformer_world, frame, pictures),
+        |id| scene.world_matrix_at(id, frame),
+        &mut layers,
+        Some(&mut maps),
+    );
+    let (time, at) = if timed {
+        (pictures.seconds(frame), frame as f32)
+    } else {
+        (0.0, 0.0)
+    };
+    (
+        Some(Weighting {
+            layers: layers.into(),
+            maps: maps.into(),
+            time,
+            frame: at,
+        }),
+        timed,
+    )
+}
+
+/// `list` (of an owner at `owner_world`) as layers ready to sample in the
+/// owner's space, appended to `layers`; a field object is placed by
+/// `world_of` and, a Picture field, given its picture. A Vertex Map layer
+/// is 1 everywhere until its object's map fills it (`maps`: its place and
+/// name are noted there). Returns whether any layer reads the time.
+pub(crate) fn resolve_layers(
+    scene: &Scene,
+    list: &FieldList,
+    (owner_world, frame, pictures): (Mat4, f64, &Pictures),
+    world_of: impl Fn(NodeId) -> Mat4,
+    layers: &mut Vec<Resolved>,
+    mut maps: Option<&mut Vec<(usize, String)>>,
+) -> bool {
+    use grid4d_geom::field::{FieldKind, LayerSource};
+    let mut timed = false;
+    for layer in list.layers.iter().filter(|l| l.enabled) {
+        let source = match &layer.source {
+            LayerSource::Inline(field) => {
+                timed |= field.reads_time();
+                ResolvedSource::Field(field.clone(), None)
+            }
+            LayerSource::Modifier(modifier) => ResolvedSource::Modifier(modifier.clone()),
+            LayerSource::Map(name) => {
+                if let Some(maps) = maps.as_deref_mut() {
+                    maps.push((layers.len(), name.clone()));
+                }
+                ResolvedSource::Modifier(grid4d_geom::field::Modifier::Solid(1.0))
+            }
+            LayerSource::Object(id) => {
+                let Some(node) = scene.get(*id).filter(|n| n.data.enabled) else {
+                    continue;
+                };
+                let kind = node.data.kind_at(frame);
+                let ObjectKind::Field { field, texture } = &*kind else {
+                    continue;
+                };
+                let mut field = field.clone();
+                if let FieldKind::Picture(picture) = &mut field.kind {
+                    picture.picture = texture.and_then(|t| pictures.grey(t));
+                }
+                let to_local = if field.in_world() {
+                    owner_world
+                } else {
+                    world_of(*id).inverse() * owner_world
+                };
+                timed |= field.reads_time();
+                ResolvedSource::Field(field, Some(to_local))
+            }
+        };
+        layers.push(Resolved {
+            source,
+            blend: layer.blend,
+            opacity: layer.opacity.clamp(0.0, 1.0),
+        });
+    }
+    timed
+}
+
+/// The deformed object a chain is made for: its tags (its Vertex Maps), and
+/// what a map made by fields needs to be resolved.
+pub(crate) struct Object<'a> {
+    pub(crate) scene: &'a Scene,
+    pub(crate) tags: &'a [grid4d_scene::Tag],
+    pub(crate) frame: f64,
+    pub(crate) pictures: &'a Pictures,
+}
+
+impl Weighting {
+    /// The weighting with its Vertex Map layers filled from `object`'s maps
+    /// (an object at `world`): stored weights by point, a map made by
+    /// fields as a list of its own in the object's space; a missing map
+    /// stays 1. Unchanged (shared) without map layers.
+    fn with_maps(&self, object: &Object<'_>, world: Mat4) -> Self {
+        use grid4d_scene::{MapSource, Tags};
+        if self.maps.is_empty() {
+            return self.clone();
+        }
+        let mut layers = self.layers.to_vec();
+        for (at, name) in self.maps.iter() {
+            let (Some(layer), Some(map)) = (layers.get_mut(*at), object.tags.vertex_map(name)) else {
+                continue;
+            };
+            layer.source = match &map.source {
+                MapSource::Stored(weights) => ResolvedSource::Weights(weights.clone().unwrap_or_else(|| Arc::from([]))),
+                MapSource::Fields(list) => {
+                    let mut inner = Vec::new();
+                    resolve_layers(
+                        object.scene,
+                        list,
+                        (world, object.frame, object.pictures),
+                        |id| object.scene.world_matrix_at(id, object.frame),
+                        &mut inner,
+                        None,
+                    );
+                    // Placed in the object's space by `Link::new`.
+                    ResolvedSource::List(inner.into(), None)
+                }
+            };
+        }
+        Self {
+            layers: layers.into(),
+            maps: Arc::clone(&self.maps),
+            time: self.time,
+            frame: self.frame,
+        }
+    }
+}
+
 /// One deformer of an object's chain: how to get from the object's space into
 /// the deformer's and back.
 #[derive(Clone, Debug, PartialEq)]
@@ -304,24 +501,72 @@ pub(crate) struct Link {
     to: Mat4,
     from: Mat4,
     deformer: Deformer,
+    weighting: Option<Weighting>,
 }
 
 impl Link {
-    fn new(deformer_world_inverse: Mat4, object_world: Mat4, deformer: Deformer) -> Self {
+    fn new(deformer_world_inverse: Mat4, object_world: Mat4, deformer: Deformer, weighting: Option<Weighting>) -> Self {
         let to = deformer_world_inverse * object_world;
+        let from = to.inverse();
+        // A map made by fields is sampled in the object's space.
+        let weighting = weighting.map(|mut w| {
+            if w.layers
+                .iter()
+                .any(|l| matches!(l.source, ResolvedSource::List(_, None)))
+            {
+                let layers: Vec<Resolved> = w
+                    .layers
+                    .iter()
+                    .map(|l| match &l.source {
+                        ResolvedSource::List(inner, None) => Resolved {
+                            source: ResolvedSource::List(Arc::clone(inner), Some(from)),
+                            ..l.clone()
+                        },
+                        _ => l.clone(),
+                    })
+                    .collect();
+                w.layers = layers.into();
+            }
+            w
+        });
         Self {
             to,
-            from: to.inverse(),
+            from,
             deformer,
+            weighting,
         }
     }
 
-    /// `mesh`, in the object's space, through the deformer and back.
+    /// `mesh`, in the object's space, through the deformer and back. A
+    /// weighted deformer moves each point by its share: `p + (deformed − p)
+    /// × value` (a deformer that changes the point count, Explode, works
+    /// fully).
     fn apply(&self, mesh: &mut PolyMesh) {
         mesh.points_mut()
             .iter_mut()
             .for_each(|p| *p = self.to.transform_point3(*p));
+        let before = self.weighting.as_ref().map(|_| mesh.points().to_vec());
         self.deformer.apply(mesh);
+        if let (Some(weighting), Some(before)) = (&self.weighting, before)
+            && before.len() == mesh.point_count()
+        {
+            let mut values = Vec::with_capacity(before.len());
+            let context = Context {
+                count: u32::try_from(before.len()).unwrap_or(u32::MAX),
+                time: weighting.time,
+                frame: weighting.frame,
+            };
+            grid4d_geom::field::sample(
+                &weighting.layers,
+                &before,
+                context,
+                &mut values,
+                &mut grid4d_geom::field::Scratch::default(),
+            );
+            for ((p, b), w) in mesh.points_mut().iter_mut().zip(&before).zip(&values) {
+                *p = *b + (*p - *b) * *w;
+            }
+        }
         mesh.points_mut()
             .iter_mut()
             .for_each(|p| *p = self.from.transform_point3(*p));
@@ -335,18 +580,79 @@ pub(crate) struct Active {
     depth: u32,
     world_inverse: Mat4,
     deformer: Deformer,
+    weighting: Option<Weighting>,
+}
+
+/// The resolved field lists of weighted deformers, kept from one evaluation
+/// to the next so an unchanged list is not built again.
+#[derive(Debug, Default)]
+pub(crate) struct Weightings {
+    kept: HashMap<NodeId, Weighting>,
+    scratch: Vec<Resolved>,
+    names: Vec<(usize, String)>,
+}
+
+impl Weightings {
+    /// `id`'s weighting at `frame` (see [`weighting`]), the kept one when
+    /// nothing in it changed; and whether it reads the time.
+    fn of(
+        &mut self,
+        scene: &Scene,
+        (id, data): (NodeId, &NodeData),
+        world: Mat4,
+        frame: f64,
+        pictures: &Pictures,
+    ) -> (Option<Weighting>, bool) {
+        if data.fields.layers.is_empty() {
+            self.kept.remove(&id);
+            return (None, false);
+        }
+        self.scratch.clear();
+        self.names.clear();
+        let timed = resolve_layers(
+            scene,
+            &data.fields,
+            (world, frame, pictures),
+            |f| scene.world_matrix_at(f, frame),
+            &mut self.scratch,
+            Some(&mut self.names),
+        );
+        let (time, at) = if timed {
+            (pictures.seconds(frame), frame as f32)
+        } else {
+            (0.0, 0.0)
+        };
+        if let Some(kept) = self.kept.get(&id)
+            && *kept.layers == *self.scratch
+            && *kept.maps == *self.names
+            && kept.time == time
+            && kept.frame == at
+        {
+            return (Some(kept.clone()), timed);
+        }
+        let fresh = Weighting {
+            layers: self.scratch.as_slice().into(),
+            maps: self.names.as_slice().into(),
+            time,
+            frame: at,
+        };
+        self.kept.insert(id, fresh.clone());
+        (Some(fresh), timed)
+    }
 }
 
 /// Pushes the switched-on deformer children of `id` (at `depth`), in Object
-/// Manager order, placed as they are at `frame`.
+/// Manager order, placed as they are at `frame`, each with its field list.
+/// Returns whether a field list reads the time.
 pub(crate) fn push_children(
     scene: &Scene,
-    id: NodeId,
-    depth: u32,
+    (id, depth): (NodeId, u32),
     frame: f64,
     pictures: &Pictures,
+    weightings: &mut Weightings,
     active: &mut Vec<Active>,
-) {
+) -> bool {
+    let mut timed = false;
     for &child in scene.children(id) {
         // Switched off, or on a layer whose deformers are off: it does nothing.
         let Some(data) = scene
@@ -356,15 +662,20 @@ pub(crate) fn push_children(
         else {
             continue;
         };
-        let world_inverse = scene.world_matrix_at(child, frame).inverse();
+        let world = scene.world_matrix_at(child, frame);
+        let world_inverse = world.inverse();
         if let Some(deformer) = Deformer::resolved(scene, &data.kind_at(frame), frame, world_inverse, pictures) {
+            let (weighting, reads) = weightings.of(scene, (child, data), world, frame, pictures);
+            timed |= reads;
             active.push(Active {
                 depth,
                 world_inverse,
                 deformer,
+                weighting,
             });
         }
     }
+    timed
 }
 
 /// Drops the deformers that do not reach a node at `depth` (those of earlier
@@ -377,7 +688,7 @@ pub(crate) fn leave(active: &mut Vec<Active>, depth: u32) {
 
 /// The chain for an object at `world` (cleared first): the deepest deformers
 /// first, siblings in Object Manager order.
-pub(crate) fn chain(active: &[Active], world: Mat4, out: &mut Vec<Link>) {
+pub(crate) fn chain(active: &[Active], (world, object): (Mat4, Object<'_>), out: &mut Vec<Link>) {
     out.clear();
     let mut end = active.len();
     while end > 0 {
@@ -386,11 +697,10 @@ pub(crate) fn chain(active: &[Active], world: Mat4, out: &mut Vec<Link>) {
         while start > 0 && active[start - 1].depth == depth {
             start -= 1;
         }
-        out.extend(
-            active[start..end]
-                .iter()
-                .map(|a| Link::new(a.world_inverse, world, a.deformer.clone())),
-        );
+        out.extend(active[start..end].iter().map(|a| {
+            let weighting = a.weighting.as_ref().map(|w| w.with_maps(&object, world));
+            Link::new(a.world_inverse, world, a.deformer.clone(), weighting)
+        }));
         end = start;
     }
 }
@@ -417,9 +727,18 @@ pub(crate) fn input_chain(
             else {
                 continue;
             };
-            let world_inverse = scene.world_matrix_at(child, frame).inverse();
+            let deformer_world = scene.world_matrix_at(child, frame);
+            let world_inverse = deformer_world.inverse();
             if let Some(deformer) = Deformer::resolved(scene, &data.kind_at(frame), frame, world_inverse, pictures) {
-                links.push(Link::new(world_inverse, world, deformer));
+                let (weighting, _) = weighting(scene, &data.fields, deformer_world, frame, pictures);
+                let object = Object {
+                    scene,
+                    tags: scene.get(node).map_or(&[][..], |n| &n.data.tags),
+                    frame,
+                    pictures,
+                };
+                let weighting = weighting.map(|w| w.with_maps(&object, world));
+                links.push(Link::new(world_inverse, world, deformer, weighting));
             }
         }
         at = scene.get(current).and_then(grid4d_scene::Node::parent);

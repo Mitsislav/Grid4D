@@ -328,7 +328,8 @@ const fn create_tooltip(tag: ObjectKindTag) -> &'static str {
         | ObjectKindTag::RadialField
         | ObjectKindTag::RandomField
         | ObjectKindTag::NoiseField
-        | ObjectKindTag::FormulaField => key("Add a field: with effectors selected, it is added to their Fields"),
+        | ObjectKindTag::FormulaField
+        | ObjectKindTag::PictureField => key("Add a field: with effectors selected, it is added to their Fields"),
         ObjectKindTag::Bend => key("Add Bend (Shift: under the selected object, fitted to it)"),
         ObjectKindTag::Twist => key("Add Twist (Shift: under the selected object, fitted to it)"),
         ObjectKindTag::Taper => key("Add Taper (Shift: under the selected object, fitted to it)"),

@@ -81,16 +81,19 @@ while running); its length is limited to 1 000 characters.
 | Name | Type / range | Default | Effect |
 |------|--------------|---------|--------|
 | Texture | a document texture | none | The picture read (the Texture Manager's) |
-| Projection | Flat, Spherical, Cylindrical, Box, UV | Flat | How points find their place in the picture (the Material tag's projections, in the field's space); UV: the point's or clone's UV |
-| Channel | Luminance, Red, Green, Blue, Alpha | Luminance | What becomes the value |
-| Colour | on / off | on | The picture's colour becomes the field's colour |
+| Projection | Flat, Cylindrical, Spherical | Flat | How points find their place in the picture, in the field's space: Flat onto its XY plane (+Y up), Cylindrical by the angle round Y and the height, Spherical by the angle round Y and from the top |
+| Width, Height | cm | 200, 200 | The picture's size (Flat; Cylindrical uses the height) |
 | Tiling, Offset | U / V | 1, 0 | Repeats and moves the picture |
 
+*(18.3a: the value is the picture's brightness; a Channel choice, the UV
+and Box projections and the picture's colour wait for 18.4's clone UVs and
+18.5's Field colour. A Picture field is a field object only: an inline
+layer has no texture of its own.)*
+
 - Pictures come decoded from the editor (the Texture Manager's cache), as
-  the Displace deformer's do (D44); a texture not yet decoded or missing
-  gives 0 (and the field's note says so).
-- Read bilinearly at the full-size level, in the texture's colour space
-  turned linear.
+  the Displace deformer's do (D44): the same grey pictures (at most 1 024
+  wide); a texture not yet decoded or missing gives 0.
+- Read bilinearly, repeating.
 
 ## Grid4D mapping
 
@@ -110,6 +113,7 @@ while running); its length is limited to 1 000 characters.
 - [x] Formulas: every operator and function against hand-computed values;
       errors carry their column; malformed and hostile input never panics
       (fuzzed); a formula runs per point without allocating.
-- [ ] A picture field over a clone grid gives the picture's luminance at
-      each clone's UV.
+- [x] A picture field gives the picture's brightness by its projection
+      (18.3a: `a_picture_field_reads_its_picture_by_its_projection`; at
+      clones' UVs with 18.4).
 - [ ] Changing any setting undoes and redoes exactly.

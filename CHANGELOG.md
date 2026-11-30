@@ -20,7 +20,14 @@ effectors, Matrix, Text Clones, Fracture, Trails).
   field reads an expression of the clone's place, number and the time, with
   mistakes shown where they are. Fields replace the effectors' single
   falloff: a 1.3 effector's falloff opens as one field of the same shape and
-  moves its clones exactly as before.
+  moves its clones exactly as before. Deformers have a Fields tab too: a
+  Bend can bend only what lies inside a field. A **Picture** field reads a
+  texture's brightness.
+- **Vertex Maps** — a new tag keeps a weight per point (from the selected
+  points, or made by fields every frame); a deformer's Vertex Map layer
+  bends each point only as much as its weight says. The weights follow the
+  points through modelling; Mesh ▸ Vertex Map selects by weight, sets
+  weights from the selection, inverts and clears them.
 - **Files** — documents are saved in `.g4d` format version 7, which holds
   field objects and effectors' field lists; Grid4D 1.4's features add to it
   until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3

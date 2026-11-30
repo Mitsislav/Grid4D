@@ -137,9 +137,14 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
                 *up = up.and_then(&map);
             }
             Tag::Material(tag) => tag.camera = tag.camera.and_then(&map),
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Dynamics(_) => {}
+            Tag::VertexMap(grid4d_scene::VertexMap {
+                source: grid4d_scene::MapSource::Fields(list),
+                ..
+            }) => remap_list(list, &map),
+            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Dynamics(_) | Tag::VertexMap(_) => {}
         }
     }
+    remap_list(&mut data.fields, &map);
     match &mut data.kind {
         ObjectKind::Cloner { object, effectors, .. } => {
             *object = object.and_then(&map);
@@ -149,10 +154,7 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
             linking.objects.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
         }
         ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
-            fields.layers.retain_mut(|layer| match &mut layer.source {
-                grid4d_scene::LayerSource::Object(id) => map(*id).map(|new| *id = new).is_some(),
-                _ => true,
-            });
+            remap_list(fields, &map);
         }
         ObjectKind::Camera { lens, .. } => lens.focus_object = lens.focus_object.and_then(&map),
         ObjectKind::Instance { reference }
@@ -160,6 +162,15 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
         | ObjectKind::ProjectToSurface { target: reference, .. } => *reference = reference.and_then(&map),
         _ => {}
     }
+}
+
+/// A field list's object layers through `map` (a layer naming an object `map`
+/// does not know is dropped).
+fn remap_list(list: &mut grid4d_scene::FieldList, map: impl Fn(NodeId) -> Option<NodeId>) {
+    list.layers.retain_mut(|layer| match &mut layer.source {
+        grid4d_scene::LayerSource::Object(id) => map(*id).map(|new| *id = new).is_some(),
+        _ => true,
+    });
 }
 
 /// Whether `data` refers to other objects (see [`remap_objects`]).
@@ -171,8 +182,11 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
             Tag::Target { target: Some(_), .. }
                 | Tag::Target { up: Some(_), .. }
                 | Tag::Material(MaterialTag { camera: Some(_), .. })
-        )
-    });
+        ) || matches!(t, Tag::VertexMap(grid4d_scene::VertexMap {
+            source: grid4d_scene::MapSource::Fields(list),
+            ..
+        }) if list.objects().next().is_some())
+    }) || data.fields.objects().next().is_some();
     let kind = match &data.kind {
         ObjectKind::Cloner { object, effectors, .. } => object.is_some() || !effectors.is_empty(),
         ObjectKind::Light { linking, .. } => !linking.objects.is_empty(),

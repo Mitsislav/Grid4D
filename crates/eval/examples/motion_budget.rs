@@ -88,7 +88,7 @@ fn playback(doc: &Document, frames: usize) -> Duration {
 fn clones(effectors: usize, layered: bool) -> Result<(usize, Duration), Box<dyn Error>> {
     let mut doc = Document::new("clones");
     let mut ids: Vec<NodeId> = Vec::new();
-    let mut boxed = Node::new("Box Field", ObjectKind::Field(Field::shape(Shape::Box)));
+    let mut boxed = Node::new("Box Field", ObjectKind::field(Field::shape(Shape::Box)));
     boxed.data.tracks.push(rising());
     let boxed = doc.scene.insert(boxed);
     for k in 0..effectors {
@@ -219,7 +219,9 @@ fn field_floor_clones() -> Duration {
 }
 
 /// An editable sphere of about 100 000 points under a moving Bend.
-fn deformer() -> Result<(usize, Duration), Box<dyn Error>> {
+/// `weighted`: the Bend weighted by a two-layer list — a Sphere field
+/// object and an inline linear ramp (Multiply) — step 18.3.
+fn deformer(weighted: bool) -> Result<(usize, Duration), Box<dyn Error>> {
     let mut doc = Document::new("deformer");
     let mesh = primitives::sphere(100.0, 448);
     let points = mesh.point_count();
@@ -238,6 +240,23 @@ fn deformer() -> Result<(usize, Duration), Box<dyn Error>> {
         }),
     );
     bend.data.tracks.push(rising());
+    if weighted {
+        let mut sphere = Field::shape(Shape::Sphere);
+        if let FieldKind::Shape(shape) = &mut sphere.kind {
+            shape.size = Vec3::splat(160.0);
+        }
+        let field = doc.scene.insert(Node::new("Sphere Field", ObjectKind::field(sphere)));
+        let linear = Field::new(FieldKind::Shape(ShapeField {
+            size: Vec3::splat(200.0),
+            ..ShapeField::of(Shape::Linear)
+        }));
+        bend.data.fields = grid4d_scene::FieldList {
+            layers: vec![
+                FieldLayer::new(LayerSource::Object(field), Blend::Normal),
+                FieldLayer::new(LayerSource::Inline(linear), Blend::Multiply),
+            ],
+        };
+    }
     doc.scene.insert_child(ball, bend).map_err(|err| format!("{err:?}"))?;
     Ok((points, playback(&doc, 31)))
 }
@@ -356,8 +375,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     for (name, time) in layer_costs() {
         println!("    {name:<42} {}", ms(time));
     }
-    let (points, time) = deformer()?;
+    let (points, time) = deformer(false)?;
     println!("  a Bend on a sphere of {points} points, moving: {} a frame", ms(time));
+    let (_, time) = deformer(true)?;
+    println!("  … weighted by a two-layer field list: {} a frame", ms(time));
     let (points, time) = field_floor_deformer();
     println!(
         "  a sphere field weighting it ({points} points: values and the mix, by hand): {}",

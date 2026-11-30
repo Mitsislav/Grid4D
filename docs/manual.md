@@ -2021,6 +2021,13 @@ original or animate the deformer. There are eleven: **Bend**, **Twist**,
   hides its box. The deformed object's own points never change: Make Editable
   keeps the undeformed shape.
 - **Filter ▸ Deformer** hides the boxes in a view (the deformation stays).
+- **Fields** limit where a deformer works: its **Fields** tab is the same
+  as an effector's (§15.5). With no fields it bends everything fully; with
+  a Sphere field, say, only the points inside the sphere bend, and those
+  near its edge partly, as far as the field's value says. Move the field
+  and the bend follows. With a deformer selected, **Create ▸ Field** adds
+  the new field to it at once. (The Explode deformer, which splits the
+  mesh, always works fully.)
 
 ### 14.2 Bend
 
@@ -2331,8 +2338,8 @@ as its fields say there.
 (nothing behind it, fully in front, along its Z axis), **Sphere**, **Box**,
 **Cylinder**, **Cone**, **Torus** and **Radial** (a sweep of an angle around
 its Y axis), and the sources **Random** (a value per clone, the same for the
-same seed), **Noise** (a smooth noise through space) and **Formula** (a
-value you type). A field object is placed, parented, animated and deleted
+same seed), **Noise** (a smooth noise through space), **Formula** (a
+value you type) and **Picture** (a texture's brightness). A field object is placed, parented, animated and deleted
 like any object, drawn as a pale yellow outline (**Filter ▸ Field** hides
 them), and one field object can serve many effectors. With effectors
 selected, a new field is added to their Fields at once.
@@ -2349,6 +2356,10 @@ A field object's **Object** tab:
   (detail), **Speed** (cells per second: the noise moves by itself) and
   **Seed**;
 - a Formula's **Formula** and **Frequency** (see below);
+- a Picture's **Texture** (one of the Texture Manager's), **Projection**
+  (*Flat* onto its XY plane, *Cylindrical* round its Y axis, *Spherical*
+  from its centre), **Width** and **Height** (the picture's size, cm),
+  **Tiling U / V** and **Offset U / V**; bright is 1, black 0;
 - **Remap**: **Strength** (animatable), **Invert**, **Inner** and **Outer
   Offset** (values reach 1 or 0 sooner), **Min** and **Max** (the range the
   value is stretched onto, kept within it by **Clamp Min / Max**) and
@@ -2534,7 +2545,8 @@ Object Manager.
 **Adding a tag:** select the objects, then choose a tag in the Object Manager's
 **Tags** menu (or right-click an object ▸ *Add Tag*). Every selected object gets
 the tag, in one undo step. An object has at most one tag of each kind, except
-Material tags: it can carry several, one over the other ([§19.2](#192-placing-a-material-projections-and-layers)).
+Material tags (it can carry several, one over the other: [§19.2](#192-placing-a-material-projections-and-layers))
+and Vertex Map tags (several, by name: §18.6).
 
 ![The Object Manager's Tags menu](images/manual/menu_tags.png)
 
@@ -2599,6 +2611,33 @@ Links a material to the object and says how it lies on the surface; see
 ### 18.5 Rigid Body and Collider Body
 
 Make an object part of the simulation; see [§16](#16-simulation).
+
+### 18.6 Vertex Map
+
+A **Vertex Map** keeps a **weight** from 0 to 1 for every point of a polygon
+object, so a deformer bends a figure's head and not its body, or an arm only
+partly.
+
+1. Select the polygon object (in Points mode, select the points that should
+   weigh fully) and add **Tags ▸ Vertex Map**: the selected points get 1,
+   the others 0. The tag is named *Vertex Map* (then *Vertex Map.1*, …); type
+   another **Name** in its settings.
+2. Give a deformer under the object a Vertex Map layer: its **Fields** tab ▸
+   **Add Vertex Map**, then type the map's name in the layer's settings. The
+   deformer now bends each point only as much as the map's weight says. A
+   map's layer can be blended with fields like any other layer (Multiply by
+   a Sphere field: only the weighted points near the sphere bend).
+3. **Mesh ▸ Vertex Map** changes the map (the selected Vertex Map tag, else
+   the object's first): **Select by Weight** selects the points weighing
+   50 % or more; **Weights from Selection** sets the selected points to 1
+   and the others to 0; **Invert Weights**; **Clear Weights**.
+
+The weights follow the points when you model: extrude, bevel, delete, melt
+or weld, and every point keeps its weight (new points start at 0). Switch a
+map's **Mode** to **Fields** and its weights are made by its own field list
+instead, every frame, at the points' places in the world — move a Sphere
+field over the object and the map follows. An object without a map of the
+layer's name is bent everywhere.
 
 ## 19. Materials and textures
 

@@ -13,9 +13,9 @@ solved them. Newest steps at the bottom of each phase.
 | | |
 |-|-|
 | Current phase | 18 — Fields and motion graphics 2 (v1.4): started 2026-11-29 |
-| Last step done | 18.2 — the fields core: noise, formulas, field objects and lists, effectors' Fields tab (2026-11-30) |
-| Next step | 18.3 — fields everywhere: deformers weighted by field lists, Vertex Map tags, the Picture field, Point Offsets |
-| Tests | 1083 (and 25 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's and the deformers' pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Last step done | 18.3a – b — fields on deformers, the Picture field, Vertex Map tags (2026-11-30) |
+| Next step | 18.3c — Point Offsets (edits on a deformed mesh kept as offsets) |
+| Tests | 1088 (and 25 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's and the deformers' pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
 
@@ -3576,6 +3576,7 @@ risks R5 – R8 go with it.
 | — | Phase 18 planned in detail (`docs/IMPLEMENTATION_PLAN.md`): fields (shapes, sources, layers and blending) for effectors, deformers and vertex maps; Vertex Map and Clone Selection tags; the Cloner's Along Spline, On Surface and Honeycomb; nine effectors; Matrix, Text Clones, Fracture, Trails; Point Offsets; the history cache; `.g4d` v7; decisions D46 – D51, risks R10 – R11 | 1057 |
 | 18.1 | Eleven specs (the format version 7, field basics, field sources, the Vertex Map, Point Offsets, the Cloner 2, the effectors 2, Matrix and Text Clones, Fracture, the history cache with Delay and Decay, Trails), written from the reference's pages that load (fields, field layers and blending, remapping, the Random and Formula fields, the Push Apart, Delay, Inheritance, Formula, Step and Time effectors, the Vertex Map tag, the Tracer, Fracture, Text and Matrix objects); the names reviewed (R8: Picture, Look At, Spacing, Along Spline, Copy From, Text Clones, Clone Selection, Trails); `.g4d` version 7 written (version 6's module moved to `v7.rs`; `v6.rs` now only lists what version 7 adds; versions 3 – 6 upgraded one at a time); `FILE_FORMAT.md` for version 7, golden `demo_v7.g4d` / `full_v7.g4d`, the version 6 fixtures frozen and checked to read exactly as before, the property tests relabel documents as version 6 too; the motion-graphics budget measured (`grid4d-eval` example `motion_budget`, `docs/performance.md`) and targets set for field lists on clones, deformers and vertex maps | 1061 |
 | 18.2 | The fields core. `grid4d_geom::noise` (the Displace deformer's value noise moved unchanged, a gradient noise on a permutation table), `grid4d_geom::formula` (our expression language: lexed, parsed and checked against its user's variables once, compiled to a stack program; errors with their column and a translatable message; non-finite steps give 0; fuzz target `formula`) and `grid4d_geom::field` (seven shapes with one Size, Fade and Interpolation; Random, Noise and Formula sources; `Remap`; modifiers Solid, Clamp, Remap, Quantize, Invert; eight blend modes with opacity; field lists generic over their reference type; batched `sample` with caller-owned buffers). Field objects (`ObjectKind::Field`, ten kinds in `ObjectKindTag::FIELDS`) drawn as outlines, picked, filtered (Filter ▸ Field); effectors now hold a field list in place of their falloff (`Falloff::to_fields` exact); evaluation resolves each list at the frame and samples it once per Cloner for all clones; fields that read the time keep the scene animated; the frame rate reaches evaluation (`set_fps`, renders through `Look`). Create ▸ Field (added to selected effectors' lists), the Fields tab (layers, blending, opacity, order, Add Field / Add Modifier, the selected layer's settings), Show Values (clones coloured by the value). `.g4d` v7: kind `field`, effectors' `fields`; a v6 falloff converted by `v6.rs`. Golden v7 fixtures, a property test, 77 Greek texts; the steady-frame test plays 10 000 clones under three four-layer lists without allocating; the budget re-measured | 1083 |
+| 18.3a – b | Fields on deformers and Vertex Maps. A deformer's field list on its node (`NodeData::fields`; the Fields tab for deformers, Create ▸ Field adding to selected deformers): each `Link` mixes its points `p + (deformed − p) × value`, sampled before that deformer; resolved lists kept while unchanged (`deform::Weightings`); fields that read the time keep the scene animated (the frame rate now travels in `grid4d_eval::Pictures`). The **Picture** field (Flat, Cylindrical, Spherical; size, tiling, offset; its texture on the field object, `ObjectKind::Field { field, texture }`; grey pictures shared with the Displace deformer's). The **Vertex Map** tag (stored weights or made by fields; several per object, by name; `TagKind::repeats`): a `Map` layer in a field list takes the deformed object's map (`Weighting::with_maps`; a field-made map as a nested list in the object's space; missing: 1); weights carried through rebuilding operations; Mesh ▸ Vertex Map (Select by Weight, Weights from Selection, Invert, Clear). `.g4d` v7: an object's `fields`, the field type `picture` and a field's `texture`, the tag `vertex_map`, the layer `map` (`Place::Object` in the upgrade); golden fixtures, property test, random-command cases, 22 Greek texts | 1088 |
 
 **18.1 — Specs, the format version 7, the motion-graphics budget**
 
@@ -3661,6 +3662,45 @@ risks R5 – R8 go with it.
   left.
 - **A script and a heredoc.** Large edits went through Python scripts written
   to files: two `bash` heredocs full of backticks failed to parse halfway.
+
+
+**18.3a – b — Fields on deformers, the Picture field, Vertex Maps**
+
+*Problems and solutions:*
+- **Where a deformer's list lives.** Eleven built-in deformers and plugin
+  ones would each have needed a field list in their kind; the list sits on
+  the node instead (`NodeData::fields`), used only when the object is a
+  deformer, so plugin deformers are weighted with no change to the plugin
+  API. The Fields tab edits the effector's list in its kind (keyed sizes)
+  or the deformer's on its node.
+- **A texture in pure geometry.** A Picture field needs a texture, which
+  `grid4d-geom` cannot name: the field object carries the link
+  (`ObjectKind::Field { field, texture }`) and evaluation hands the field
+  its grey picture when it resolves the list, the same pictures the
+  Displace deformer reads.
+- **Time without a document, again.** Generator inputs build their
+  deformer chains far from the `EvaluatedScene` that knows the frame rate;
+  the rate now travels with the pictures the editor hands evaluation
+  (`Pictures::fps`, set by `set_fps`, kept when the pictures change, left
+  out of their comparison so it never forces a rebuild).
+- **A Vertex Map is a layer.** A separate "restrict to a map" link would
+  have been one more thing on every deformer; as a field-list layer naming
+  a map, a map blends with fields like any layer. The deformer's list is
+  resolved once; its map layers are noted by place and filled per object
+  when its chain is made, from that object's own tags.
+- **Weights through modelling.** Rebuilding operations already record each
+  point's origin; stored weights are moved through it in `rebuilt_data`
+  beside selections and seams, so Delete, Melt, Weld, cuts and Bevel keep
+  them; append-only tools keep indices, and new points read 0.
+- **Weights in JSON.** Stored weights are a JSON array for now, not a
+  binary entry: simpler while version 7 grows, written down in the spec to
+  revisit before 1.4 freezes the format.
+- **The budget.** A Bend on 99 906 points weighted by a two-layer list (a
+  Sphere field object, a linear ramp) takes 9.2 – 9.4 ms a frame while the
+  Bend moves, beside 5.8 ms unweighted: just over the 1.5 × target set in
+  18.1 (the sampling of 100 000 points and the mix).
+- **Scratch files gone.** Another process cleared the session's scratch
+  folder halfway; the helper scripts moved to the (ignored) `target/`.
 
 ---
 

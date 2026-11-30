@@ -622,6 +622,22 @@ fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
                 .collect();
             c.polyline(&wave, false);
         }
+        ObjectKindTag::PictureField => {
+            // A picture: its frame, a hill and a sun.
+            let frame = [(0.1, 0.18), (0.9, 0.18), (0.9, 0.82), (0.1, 0.82)];
+            c.polyline(&frame, true);
+            let hill = [
+                (0.1, 0.82),
+                (0.42, 0.44),
+                (0.62, 0.64),
+                (0.74, 0.54),
+                (0.9, 0.72),
+                (0.9, 0.82),
+            ];
+            c.fill_with(&hill, soft);
+            c.polyline(&hill[..5], false);
+            c.disc((0.7, 0.34), 0.07);
+        }
         ObjectKindTag::RandomEffector => {
             // A die: five dots.
             let face = [(0.14, 0.14), (0.86, 0.14), (0.86, 0.86), (0.14, 0.86)];
@@ -1126,6 +1142,17 @@ impl Canvas<'_> {
 /// ball over a floor (Dynamics).
 fn paint_tag(c: &Canvas<'_>, kind: TagKind, soft: Color32) {
     match kind {
+        TagKind::VertexMap => {
+            // Points of a grid, larger where the weight is higher.
+            for (i, r) in [0.05f32, 0.08, 0.11, 0.07, 0.1, 0.13, 0.09, 0.12, 0.15]
+                .into_iter()
+                .enumerate()
+            {
+                let (x, y) = ((i % 3) as f32, (i / 3) as f32);
+                c.disc((0.2 + 0.3 * x, 0.2 + 0.3 * y), r);
+            }
+            c.fill_with(&[(0.1, 0.9), (0.9, 0.9), (0.9, 0.82), (0.1, 0.82)], soft);
+        }
         TagKind::Phong => {
             c.polyline(&[(0.1, 0.8), (0.3, 0.42), (0.7, 0.42), (0.9, 0.8)], false);
             let curve: Vec<P> = (0..=16)

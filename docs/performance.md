@@ -442,6 +442,17 @@ fps (the viewport's whole frame for 10 000 objects is 6.2 – 6.7 ms), the
 steady-frame test plays these lists without allocating, and sampling in
 parallel stays the next lever if 18.3's deformer lists need it.
 
+### Step 18.3: fields on deformers
+
+A Bend on an editable sphere of 99 906 points, moving, weighted by a
+two-layer list (a Sphere field object, then a linear ramp multiplied): 9.2 – 9.4 ms
+a frame, beside 5.8 ms for the Bend alone: **just over** the target of
+1.5 × the deformer (≈ 8.7 ms). The two layers' sampling on 100 000 points
+(about 2 ms: the field object's matrix per point, then the ramp) and the
+copy and mix of the points make the difference. The values are sampled only
+when the deformed mesh is built again (the Bend moves every frame here);
+parallel sampling would close the gap.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds
