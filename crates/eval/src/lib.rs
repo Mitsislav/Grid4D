@@ -30,6 +30,7 @@ mod key;
 mod material_layer;
 mod overrides;
 pub mod sky;
+mod text_clones;
 
 pub use curve::{CurveHandle, CurveId};
 pub use deform::{Pictures, is_deformer};

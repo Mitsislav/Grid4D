@@ -143,7 +143,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(61) {
+    match rng.below(62) {
         0..=2 => EditorCommand::CreateObject(tag(rng)),
         3 => EditorCommand::CreateObject(ObjectKindTag::Cube),
         4 => EditorCommand::CreateChild(tag(rng)),
@@ -508,6 +508,23 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                 EditorCommand::CreateObject(ObjectKindTag::FIELDS[rng.below(ObjectKindTag::FIELDS.len())])
             }
         }
+        // Step 18.6: a Matrix or Text Clones created, or the active Cloner
+        // put onto a Matrix (or any object).
+        61 => match active.and_then(|id| Some((id, doc.scene.get(id)?.data.clone()))) {
+            Some((id, mut data)) if rng.chance(2) && matches!(data.kind, ObjectKind::Cloner { .. }) => {
+                if let ObjectKind::Cloner { cloner, object, .. } = &mut data.kind {
+                    cloner.layout = grid4d_geom::cloner::Layout::of_index(3);
+                    *object = any(rng);
+                }
+                EditorCommand::Edit {
+                    edit: SceneEdit::SetData { id, data },
+                    label: "Link",
+                }
+            }
+            _ if rng.chance(3) => EditorCommand::CreateObject(ObjectKindTag::Cloner),
+            _ if rng.chance(2) => EditorCommand::CreateObject(ObjectKindTag::Matrix),
+            _ => EditorCommand::CreateObject(ObjectKindTag::TextClones),
+        },
         // Step 18.5's effectors: one created, or the active one linked to
         // another object (its target, volume, spline or source).
         60 => match active.and_then(|id| Some((id, doc.scene.get(id)?.data.clone()))) {

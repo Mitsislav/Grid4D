@@ -72,6 +72,8 @@ impl FilterItem {
             | ObjectKindTag::SplineBoolean
             | ObjectKindTag::Reduce
             | ObjectKindTag::Cloner
+            | ObjectKindTag::Matrix
+            | ObjectKindTag::TextClones
             // Plugin objects are parametric too.
             | ObjectKindTag::Plugin => Some(Self::Generator),
             ObjectKindTag::Camera => Some(Self::Camera),

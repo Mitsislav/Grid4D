@@ -13,9 +13,9 @@ solved them. Newest steps at the bottom of each phase.
 | | |
 |-|-|
 | Current phase | 18 — Fields and motion graphics 2 (v1.4): started 2026-11-29 |
-| Last step done | 18.5 — the effectors 2: Picture, Formula, Step, Time, Look At, Spacing, Volume, Along Spline, Copy From (2026-11-30) |
-| Next step | 18.6 — Matrix and Text Clones |
-| Tests | 1102 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Last step done | 18.6 — Matrix and Text Clones (2026-11-30) |
+| Next step | 18.7 — Fracture |
+| Tests | 1108 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
 
@@ -3580,6 +3580,7 @@ risks R5 – R8 go with it.
 | 18.3c | Point Offsets: `ObjectKind::PointOffsets` (strength, an offset per point in the object's space), applied by its link where it stands in the chain; under one, component modes show and pick the deformed mesh (`EvaluatedScene::polygon`); the gizmo and Tweak write the moves as offsets of the deformer (`PointEdit::offsets`, `written`: the undo step is the deformer's), the mesh untouched; its Object tab (Strength, Moved Points, Reset Offsets); `.g4d` v7 kind `point_offsets`; golden fixtures, 6 Greek texts | 1090 |
 | 18.4 | The Cloner 2. `grid4d_geom::cloner`: **Along Spline** (Count by the curve's parameter, Even by length, Step every so many cm; Start / End, an animatable Path Offset wrapping round closed curves, Align with Y up and the frame carried where the curve runs vertically), **Honeycomb** (columns × rows over width × height, every other row or column shifted, Circle form), Object mode's **Surface** distribution (Count points by area, by seed); `placements` gives every clone a UV (its place in the layout; the surface's UVs in Object mode). Evaluation keeps per-clone UVs, weights and visibility in reused buffers; the spline comes from the evaluated curve cache; effectors gain **Weight** and **Visibility** (Hide / Show past 50 %), hidden clones make no instances (so nothing draws, picks, renders, bakes or simulates them); a Formula field reads `u`, `v`. The **Clone Selection** tag (named, several per Cloner): selected in Model mode, clicks and Rectangle Selection pick clones (`grid4d_render::pick_clone`, one `SelectClones` step each), rings mark them; an effector's map layer is a Clone Selection layer (1 on its clones). `.g4d` v7 layouts, distribution, tag, effector fields (v6: refused / dropped); golden fixtures, a property test, random-command case, 20 Greek texts, the manual's §15.1, §15.4 and new §15.6 (with a picture in §15.1) | 1098 |
 | 18.5 | The effectors 2. One new kind, `ObjectKind::Effector { effector, fields, effect: EffectorType }`, for nine effectors with the Plain effector's shared settings: **Picture** (a texture's channel at each clone's UV or flat under the effector scales the change; its colours colour the clones — `GreyPicture` now keeps colours), **Formula** (a formula layer multiplying the field list), **Step** (a curve from the first clone to the last), **Time** (the change times the seconds; keeps the scene animated), **Look At** (turns clones' Z towards a target or the effector, Y up, blended by the amount), **Spacing** (`grid4d_geom::spacing`: push apart in passes, shrink, or hide, over a neighbour grid of cells sorted by key — no allocation once grown, deterministic), **Volume** (inside or outside a linked mesh by ray parity), **Along Spline** (by index or by the field value, aligned), **Copy From** (another Cloner's final clones, offset and wrapping, placement and colour; Cloners now built deepest first, then in Object Manager order). Their rows, icons, toolbar buttons and tooltips; `.g4d` v7 kinds `*_effector` (links by index before their field objects; refused in v6); golden fixtures, a property test, a hand-computed evaluation test, random-command case, 34 Greek texts, the manual's §15.7 | 1102 |
+| 18.6 | Matrix and Text Clones. `ObjectKind::Matrix` (a Cloner's layout and effector list without shapes; Show Axes / Points / None, Size) built before Cloners each evaluation; its placements (with colour, UV, visibility) serve a Cloner's Object mode (`cloner::Input::Placements`) and Copy From, drawn over the view (`paint_matrices`), framed by their extent. `ObjectKind::TextClones` (a Text's and an Extrude's settings, Clones are Letters / Words / Lines / All): `grid4d_text::text_letters` gives each letter's contours, word and line; the pieces are extruded about the bottom centre of their outline, cached per object until the settings change, drawn and picked as its clones under its effectors. Make Editable / Current State: a Null of Nulls (Matrix), a Null of polygon pieces (Text Clones). `.g4d` v7 kinds `matrix`, `text_clones` (refused in v6); golden fixtures, a property test, evaluation and Make Editable tests, random-command case, 9 Greek texts, the manual's §15.8 | 1108 |
 
 **18.1 — Specs, the format version 7, the motion-graphics budget**
 
@@ -3777,6 +3778,27 @@ risks R5 – R8 go with it.
 - **Kept for later:** Look At's line to its target and the links' outlines;
   the budget with the new effectors; Look At with no target looks at the
   effector, as evaluation knows no camera.
+
+**18.6 — Matrix and Text Clones**
+
+*Problems and solutions:*
+- **One build loop for three kinds.** Matrices and Text Clones join the
+  Cloners' loop: each lays out placements (a layout, or its pieces'
+  pivots), runs its effectors the same way, then makes instances (a
+  Cloner's children, a Text Clones' pieces) or none (a Matrix). Matrices
+  go first, so a Cloner or Copy From built after reads their placements.
+- **Which contours make a letter.** The text outline was one spline; the
+  layout now notes each letter's contours with its word and line
+  (`text_letters`), so pieces group letters without measuring outlines.
+- **Pieces that stay put.** A piece is extruded about the bottom centre of
+  its outline and placed there, so effectors scale and turn letters about
+  their own foot; the meshes are made once per settings and kept, and
+  only the placements change from frame to frame.
+- **A Text and an Extrude inside one object, in the file.** Text Clones
+  store their text and extrusion as nested `text` and `extrude` kinds,
+  reusing those kinds' reading, checks and defaults.
+- **Kept for later:** picking a Matrix by its axes in the view; naming
+  baked pieces by their letters.
 
 ---
 

@@ -64,8 +64,9 @@ use grid4d_scene::{
     SimulationSettings, SplineHandle, Tag, Take, TakeId, Takes, Tangents, TimeSettings, Track, Transform,
 };
 use grid4d_scene::{
-    Channel, CloneSelection, ColorSpace, EffectorType, FieldLayer, FieldList, MapSource, MaterialTag, PictureChannel,
-    Placement, Projection, Texture, TextureId, TextureSlot, TextureSource, VertexMap,
+    Channel, CloneSelection, ColorSpace, EffectorType, FieldLayer, FieldList, MapSource, MaterialTag, MatrixShow,
+    PictureChannel, Placement, Projection, TextClones, TextPieces, Texture, TextureId, TextureSlot, TextureSource,
+    VertexMap,
 };
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
@@ -2620,6 +2621,31 @@ enum KindDto {
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         reset_coordinates: bool,
     },
+    /// A Matrix (version 7, step 18.6): a Cloner's layout and links without
+    /// clones of its own; `show` and `size` how the viewport draws it.
+    Matrix {
+        layout: ClonerLayoutDto,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        effectors: Vec<usize>,
+        #[serde(default, skip_serializing_if = "CloneOrderDto::is_iterate")]
+        clones: CloneOrderDto,
+        seed: u32,
+        #[serde(default, skip_serializing_if = "MatrixShowDto::is_axes")]
+        show: MatrixShowDto,
+        size: f32,
+    },
+    /// Text Clones (version 7, step 18.6): its text as a `text` kind, its
+    /// extrusion as an `extrude` kind, what its clones are, its effectors.
+    TextClones {
+        text: Box<KindDto>,
+        extrude: Box<KindDto>,
+        #[serde(default, skip_serializing_if = "TextPiecesDto::is_letters")]
+        pieces: TextPiecesDto,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        effectors: Vec<usize>,
+    },
     /// A Plain effector (added in step 10.8).
     PlainEffector(EffectorDto),
     /// A Random effector (added in step 10.8).
@@ -3326,6 +3352,8 @@ macro_rules! closed_set {
 }
 
 closed_set!(PictureMappingDto, Uv, is_uv, [Flat]);
+closed_set!(MatrixShowDto, Axes, is_axes, [Points, None]);
+closed_set!(TextPiecesDto, Letters, is_letters, [Words, Lines, All]);
 closed_set!(EffectorChannelDto, Luminance, is_luminance, [Red, Green, Blue, Alpha]);
 closed_set!(LookUpDto, Y, is_y, [Z]);
 closed_set!(SpacingModeDto, Push, is_push, [Scale, Hide]);
@@ -6099,7 +6127,10 @@ impl File {
                 light_links.push(object.kind.linked_objects());
                 field_links.push(object.fields.iter().filter_map(|l| l.object).collect::<Vec<_>>());
                 links.push(match &object.kind {
-                    KindDto::Cloner { object, effectors, .. } => (*object, effectors.clone()),
+                    KindDto::Cloner { object, effectors, .. } | KindDto::Matrix { object, effectors, .. } => {
+                        (*object, effectors.clone())
+                    }
+                    KindDto::TextClones { effectors, .. } => (None, effectors.clone()),
                     _ => (None, Vec::new()),
                 });
                 let parent = object.parent;
@@ -6156,9 +6187,16 @@ impl File {
         for (&id, (link, effector_links)) in ids.iter().zip(links) {
             if (link.is_some() || !effector_links.is_empty())
                 && let Some(node) = doc.scene.get_mut(id)
-                && let ObjectKind::Cloner { object, effectors, .. } = &mut node.data.kind
             {
-                *object = link.and_then(|index| ids.get(index).copied());
+                match &mut node.data.kind {
+                    ObjectKind::Cloner { object, .. } | ObjectKind::Matrix { object, .. } => {
+                        *object = link.and_then(|index| ids.get(index).copied());
+                    }
+                    _ => {}
+                }
+                let Some(effectors) = node.data.kind.effector_list_mut() else {
+                    continue;
+                };
                 *effectors = effector_links
                     .iter()
                     .filter_map(|&index| ids.get(index).copied())
@@ -6192,17 +6230,27 @@ impl ObjectDto {
             parent,
             kind: {
                 let mut kind = KindDto::new(&data.kind, &data.name, meshes);
-                if let (
-                    KindDto::Cloner { object, effectors, .. },
-                    ObjectKind::Cloner {
-                        object: target,
-                        effectors: links,
-                        ..
-                    },
-                ) = (&mut kind, &data.kind)
-                {
-                    *object = target.and_then(|id| refs.objects.get(&id).copied());
-                    effectors.extend(links.iter().filter_map(|id| refs.objects.get(id).copied()));
+                match (&mut kind, &data.kind) {
+                    (
+                        KindDto::Cloner { object, effectors, .. } | KindDto::Matrix { object, effectors, .. },
+                        ObjectKind::Cloner {
+                            object: target,
+                            effectors: links,
+                            ..
+                        }
+                        | ObjectKind::Matrix {
+                            object: target,
+                            effectors: links,
+                            ..
+                        },
+                    ) => {
+                        *object = target.and_then(|id| refs.objects.get(&id).copied());
+                        effectors.extend(links.iter().filter_map(|id| refs.objects.get(id).copied()));
+                    }
+                    (KindDto::TextClones { effectors, .. }, ObjectKind::TextClones { effectors: links, .. }) => {
+                        effectors.extend(links.iter().filter_map(|id| refs.objects.get(id).copied()));
+                    }
+                    _ => {}
                 }
                 kind.link_texture(&data.kind, &refs.textures);
                 kind.link_objects(&data.kind, &refs.objects);
@@ -6727,6 +6775,40 @@ impl KindDto {
                 start_cap: lathe.start_cap,
                 end_cap: lathe.end_cap,
                 cap_type: lathe.cap_type.into(),
+            },
+            ObjectKind::Matrix { cloner, show, size, .. } => Self::Matrix {
+                layout: ClonerLayoutDto::new(cloner.layout),
+                object: None,
+                effectors: Vec::new(),
+                clones: match cloner.clones {
+                    CloneOrder::Iterate => CloneOrderDto::Iterate,
+                    CloneOrder::Random => CloneOrderDto::Random,
+                },
+                seed: cloner.seed,
+                show: match show {
+                    MatrixShow::Axes => MatrixShowDto::Axes,
+                    MatrixShow::Points => MatrixShowDto::Points,
+                    MatrixShow::None => MatrixShowDto::None,
+                },
+                size,
+            },
+            ObjectKind::TextClones { ref clones, .. } => Self::TextClones {
+                text: Box::new(Self::new(&ObjectKind::Text(clones.text.clone()), object, meshes)),
+                extrude: Box::new(Self::new(
+                    &ObjectKind::Extrude {
+                        extrusion: clones.extrusion,
+                        hierarchical: false,
+                    },
+                    object,
+                    meshes,
+                )),
+                pieces: match clones.pieces {
+                    TextPieces::Letters => TextPiecesDto::Letters,
+                    TextPieces::Words => TextPiecesDto::Words,
+                    TextPieces::Lines => TextPiecesDto::Lines,
+                    TextPieces::All => TextPiecesDto::All,
+                },
+                effectors: Vec::new(),
             },
             ObjectKind::Cloner { cloner, .. } => Self::Cloner {
                 layout: ClonerLayoutDto::new(cloner.layout),
@@ -7354,6 +7436,57 @@ impl KindDto {
                 },
             ),
             Self::Field { field, .. } => ObjectKind::field(field.into_field()),
+            Self::Matrix {
+                layout,
+                clones,
+                seed,
+                show,
+                size,
+                ..
+            } => ObjectKind::Matrix {
+                cloner: Cloner {
+                    layout: layout.into_layout(),
+                    clones: match clones {
+                        CloneOrderDto::Iterate => CloneOrder::Iterate,
+                        CloneOrderDto::Random => CloneOrder::Random,
+                    },
+                    seed,
+                    reset_coordinates: true,
+                },
+                object: None,
+                effectors: Vec::new(),
+                show: match show {
+                    MatrixShowDto::Axes => MatrixShow::Axes,
+                    MatrixShowDto::Points => MatrixShow::Points,
+                    MatrixShowDto::None => MatrixShow::None,
+                },
+                size,
+            },
+            Self::TextClones {
+                text, extrude, pieces, ..
+            } => {
+                let (ObjectKind::Text(text), ObjectKind::Extrude { extrusion, .. }) = (
+                    (*text).into_kind(meshes, object)?,
+                    (*extrude).into_kind(meshes, object)?,
+                ) else {
+                    return Err(IoError::Invalid(format!(
+                        "object \"{object}\": Text Clones need a text and an extrusion"
+                    )));
+                };
+                ObjectKind::TextClones {
+                    clones: TextClones {
+                        text,
+                        extrusion,
+                        pieces: match pieces {
+                            TextPiecesDto::Letters => TextPieces::Letters,
+                            TextPiecesDto::Words => TextPieces::Words,
+                            TextPiecesDto::Lines => TextPieces::Lines,
+                            TextPiecesDto::All => TextPieces::All,
+                        },
+                    },
+                    effectors: Vec::new(),
+                }
+            }
             Self::Cloner {
                 layout,
                 object: _,
@@ -7690,6 +7823,10 @@ impl KindDto {
                 numbers
             }
             Self::Cloner { ref layout, .. } => layout.parameters(),
+            Self::Matrix { ref layout, size, .. } => [layout.parameters(), vec![size]].concat(),
+            Self::TextClones {
+                ref text, ref extrude, ..
+            } => [text.parameters(), extrude.parameters()].concat(),
             Self::PlainEffector(ref dto) | Self::RandomEffector(ref dto) => dto.parameters(),
             Self::PictureEffector { ref effector, size, .. } => [effector.parameters(), size.to_vec()].concat(),
             Self::FormulaEffector {

@@ -49,11 +49,33 @@ fn face() -> Option<&'static Face> {
     .as_ref()
 }
 
+/// One letter of a laid-out text (step 18.6, Text Clones): its contours in
+/// the spline (`segments`, a range of its segments) and where it stands —
+/// its line and word (both counted from 0 through the whole text; a space
+/// or tab ends a word, so does a line).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Letter {
+    pub segments: std::ops::Range<usize>,
+    pub line: usize,
+    pub word: usize,
+    pub ch: char,
+}
+
 /// The outline of `text`, laid out line by line from the origin (the first
 /// baseline on the X axis, lines running downwards), in its plane and
 /// direction. Empty without letters that draw anything.
 #[must_use]
 pub fn text_spline(text: &Text) -> Spline {
+    let (out, _) = text_letters(text);
+    if text.reverse { out.reversed() } else { out }
+}
+
+/// [`text_spline`] without reversing it, with the letters that draw
+/// something (spaces and characters the font lacks make none), in the
+/// text's order.
+#[must_use]
+pub fn text_letters(text: &Text) -> (Spline, Vec<Letter>) {
+    let mut letters = Vec::new();
     let mut out = Spline {
         kind: SplineType::Bezier,
         points: Vec::new(),
@@ -61,14 +83,16 @@ pub fn text_spline(text: &Text) -> Spline {
         segments: Vec::new(),
     };
     let Some(face) = face() else {
-        return out;
+        return (out, letters);
     };
     let metrics = &face.metrics;
     let scale = text.height.max(0.0) / f32::from(metrics.units_per_em.max(1));
     let line_height = (metrics.ascent - metrics.descent + metrics.leading) * scale + text.vertical_spacing;
     let charmap = face.font.charmap();
-    let mut placed: Vec<(Option<GlyphId>, f32)> = Vec::new();
+    let mut placed: Vec<(Option<GlyphId>, f32, char)> = Vec::new();
+    let mut word = 0;
     for (row, line) in text.text.split('\n').enumerate() {
+        let mut in_word = false;
         // Where each letter starts, and how wide the line is.
         placed.clear();
         let mut pen = 0.0;
@@ -79,7 +103,7 @@ pub fn text_spline(text: &Text) -> Spline {
             if k > 0 {
                 pen += text.horizontal_spacing;
             }
-            placed.push((glyph, pen));
+            placed.push((glyph, pen, ch));
             let advance = face
                 .glyph_metrics
                 .advance_width(glyph.unwrap_or(GlyphId::NOTDEF))
@@ -92,9 +116,18 @@ pub fn text_spline(text: &Text) -> Spline {
             TextAlign::Right => -pen,
         };
         let baseline = -line_height * f32::from(u16::try_from(row).unwrap_or(u16::MAX));
-        for &(glyph, x) in &placed {
+        for &(glyph, x, ch) in &placed {
+            if ch.is_whitespace() {
+                if in_word {
+                    word += 1;
+                    in_word = false;
+                }
+                continue;
+            }
+            in_word = true;
             // Characters the font lacks draw nothing.
             let Some(glyph) = glyph else { continue };
+            let first = out.segments.len();
             let mut builder = Builder {
                 out: &mut out,
                 offset: Vec2::new(shift + x, baseline),
@@ -109,10 +142,20 @@ pub fn text_spline(text: &Text) -> Spline {
                 );
             }
             builder.finish();
+            if out.segments.len() > first {
+                letters.push(Letter {
+                    segments: first..out.segments.len(),
+                    line: row,
+                    word,
+                    ch,
+                });
+            }
+        }
+        if in_word {
+            word += 1;
         }
     }
-    let out = out.mapped(|p| text.plane.place(p));
-    if text.reverse { out.reversed() } else { out }
+    (out.mapped(|p| text.plane.place(p)), letters)
 }
 
 /// Collects a glyph's contours into the spline as closed Bezier segments.
@@ -212,6 +255,20 @@ mod tests {
 
     fn bounds(spline: &Spline) -> (Vec3, Vec3) {
         spline.sample(Interpolation::default()).bounds().unwrap()
+    }
+
+    #[test]
+    fn letters_know_their_contours_words_and_lines() {
+        let (spline, letters) = text_letters(&Text::new("Ab c\nde"));
+        let chars: String = letters.iter().map(|l| l.ch).collect();
+        assert_eq!(chars, "Abcde");
+        assert_eq!(letters.iter().map(|l| l.word).collect::<Vec<_>>(), [0, 0, 1, 2, 2]);
+        assert_eq!(letters.iter().map(|l| l.line).collect::<Vec<_>>(), [0, 0, 0, 1, 1]);
+        assert_eq!(letters[0].segments, 0..2, "A: outline and hole");
+        assert_eq!(letters.last().map(|l| l.segments.end), Some(spline.segments.len()));
+        for pair in letters.windows(2) {
+            assert_eq!(pair[0].segments.end, pair[1].segments.start, "contiguous");
+        }
     }
 
     #[test]

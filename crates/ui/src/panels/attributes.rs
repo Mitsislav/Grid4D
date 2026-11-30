@@ -1132,10 +1132,42 @@ fn object_tab(
                 object,
                 effectors,
             } => {
-                cloner_rows(ui, k, cloner, object, links);
+                cloner_rows(ui, k, cloner, object, links, key("Clones repeat its children"));
                 if let Some((scene, _)) = links {
                     effector_list_rows(ui, effectors, scene);
                 }
+            }
+            ObjectKind::Matrix {
+                cloner,
+                object,
+                effectors,
+                show,
+                size,
+            } => {
+                cloner_rows(
+                    ui,
+                    k,
+                    cloner,
+                    object,
+                    links,
+                    key("Placements without shapes: link it from a Cloner's Object mode or a Copy From effector"),
+                );
+                choice_row(ui, "Show", show, &grid4d_scene::MatrixShow::ALL, |s| tr(s.label()));
+                plain_length_row(ui, "Size", size, 0.0);
+                if let Some((scene, _)) = links {
+                    effector_list_rows(ui, effectors, scene);
+                }
+            }
+            ObjectKind::TextClones { clones, effectors } => {
+                text_rows(ui, k, &mut clones.text);
+                choice_row(ui, "Clones", &mut clones.pieces, &grid4d_scene::TextPieces::ALL, |p| {
+                    tr(p.label())
+                });
+                extrusion_rows(ui, k, &mut clones.extrusion);
+                if let Some((scene, _)) = links {
+                    effector_list_rows(ui, effectors, scene);
+                }
+                hint_row(ui, "Each letter, word or line is a clone that its effectors move");
             }
             ObjectKind::PlainEffector { effector, .. } => effector_rows(ui, k, effector, (false, true)),
             ObjectKind::RandomEffector { effector, .. } => effector_rows(ui, k, effector, (true, true)),
@@ -2578,6 +2610,16 @@ fn percent_row(ui: &mut Ui, k: &mut KeyRows, label: &str, value: &mut f32) {
 
 /// The Extrude generator's Object and Caps parameters.
 fn extrude_rows(ui: &mut Ui, k: &mut KeyRows, extrusion: &mut Extrusion, hierarchical: &mut bool) {
+    check_row(ui, "Hierarchical", hierarchical);
+    extrusion_rows(ui, k, extrusion);
+    ui.label("");
+    ui.label(RichText::new(tr("Extrudes its first child spline")).color(p().text_dim));
+    ui.end_row();
+}
+
+/// An extrusion's direction, length, subdivision and caps (the Extrude's,
+/// Text Clones').
+fn extrusion_rows(ui: &mut Ui, k: &mut KeyRows, extrusion: &mut Extrusion) {
     attr_label(ui, "Direction", LABEL_WIDTH);
     egui::ComboBox::from_id_salt("grid4d.attr.extrude.direction")
         .selected_text(tr(extrusion.direction.label()))
@@ -2607,7 +2649,6 @@ fn extrude_rows(ui: &mut Ui, k: &mut KeyRows, extrusion: &mut Extrusion, hierarc
     );
     ui.end_row();
     check_row(ui, "Reverse Normals", &mut extrusion.reverse_normals);
-    check_row(ui, "Hierarchical", hierarchical);
     ui.label("");
     ui.label(RichText::new(tr("Caps")).strong());
     ui.end_row();
@@ -2617,9 +2658,6 @@ fn extrude_rows(ui: &mut Ui, k: &mut KeyRows, extrusion: &mut Extrusion, hierarc
         &mut extrusion.end_cap,
         &mut extrusion.cap_type,
     );
-    ui.label("");
-    ui.label(RichText::new(tr("Extrudes its first child spline")).color(p().text_dim));
-    ui.end_row();
 }
 
 /// The Lathe generator's Object and Caps parameters.
@@ -2672,6 +2710,7 @@ fn cloner_rows(
     cloner: &mut Cloner,
     object: &mut Option<NodeId>,
     links: Option<(&Scene, NodeId)>,
+    hint: &str,
 ) {
     attr_label(ui, "Mode", LABEL_WIDTH);
     let mut index = cloner.layout.index();
@@ -2805,7 +2844,7 @@ fn cloner_rows(
         }
     }
     ui.label("");
-    ui.label(RichText::new(tr("Clones repeat its children")).color(p().text_dim));
+    ui.label(RichText::new(tr(hint)).color(p().text_dim));
     ui.end_row();
 }
 

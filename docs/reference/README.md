@@ -134,7 +134,7 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 18.3 | [`deformer-point-offsets.md`](deformer-point-offsets.md) — edits on a deformed mesh kept as per-point offsets | implemented 2026-11-30 (18.3c; object space) |
 | 18.4 | [`mograph-cloner-2.md`](mograph-cloner-2.md) — Along Spline, On Surface, Honeycomb; clone data (colour, weight, visibility, UV); the Clone Selection tag | implemented 2026-11-30 (18.4; Surface as an Object distribution, selections as field layers) |
 | 18.5 | [`mograph-effectors-2.md`](mograph-effectors-2.md) — shared effector parameters; Picture, Formula, Step, Time, Look At, Spacing, Volume, Along Spline, Copy From; the names reviewed (R8) | implemented 2026-11-30 (18.5; link outlines later) |
-| 18.6 | [`mograph-matrix-text.md`](mograph-matrix-text.md) — the Matrix (placements only) and Text Clones (letters, words or lines as extruded clones) | draft 2026-11-29 |
+| 18.6 | [`mograph-matrix-text.md`](mograph-matrix-text.md) — the Matrix (placements only) and Text Clones (letters, words or lines as extruded clones) | implemented 2026-11-30 (18.6; Matrix picked in the Object Manager) |
 | 18.7 | [`mograph-fracture.md`](mograph-fracture.md) — pieces from children, connected parts or Voronoi cells (cut exactly), inner faces, Dynamics | draft 2026-11-29 |
 | 18.8 | [`mograph-history.md`](mograph-history.md) — the history cache, the Delay effector, Delay and Decay field layers | draft 2026-11-29 |
 | 18.8 | [`mograph-trails.md`](mograph-trails.md) — Trails: paths of objects and clones, or clones joined, as a curve generator | draft 2026-11-29 |

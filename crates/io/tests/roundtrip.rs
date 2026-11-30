@@ -67,6 +67,7 @@ fn version_4_kinds() -> Vec<ObjectKindTag> {
             ) && !ObjectKindTag::FIELDS.contains(t)
                 // Step 18.5's effectors: version 7's (the first two are 1.0's).
                 && !ObjectKindTag::EFFECTORS[2..].contains(t)
+                && !matches!(t, ObjectKindTag::Matrix | ObjectKindTag::TextClones)
         })
         .collect()
 }
@@ -670,6 +671,60 @@ proptest! {
         prop_assert_eq!(bent.layers.len(), list.layers.len());
         let _ = effector;
         // Labelled version 6: field objects are refused.
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
+    }
+
+    /// Step 18.6: a Matrix and Text Clones with random settings and links
+    /// round-trip exactly; a version 6 file refuses them.
+    #[test]
+    fn matrix_and_text_clones_round_trip_and_a_version_6_file_refuses_them(
+        text in "[A-Za-z \\n]{0,12}",
+        choice in 0usize..4,
+        numbers in (1.0f32..300.0, 0.0f32..100.0),
+        switches in (any::<bool>(), any::<bool>()),
+    ) {
+        use grid4d_geom::cloner::{Cloner, Layout};
+        let mut doc = Document::new("matrix");
+        let effector = doc.scene.insert(Node::new("Plain", ObjectKindTag::PlainEffector.default_kind()));
+        let target = doc.scene.insert(Node::new("Target", ObjectKindTag::Sphere.default_kind()));
+        let matrix = ObjectKind::Matrix {
+            cloner: Cloner {
+                layout: Layout::of_index(choice),
+                ..Cloner::default()
+            },
+            object: switches.0.then_some(target),
+            effectors: if switches.1 { vec![effector] } else { Vec::new() },
+            show: grid4d_scene::MatrixShow::ALL[choice % 3],
+            size: numbers.1,
+        };
+        doc.scene.insert(Node::new("Matrix", matrix));
+        let mut clones = grid4d_scene::TextClones::default();
+        clones.text.text = text.as_str().into();
+        clones.text.height = numbers.0;
+        clones.extrusion.offset = numbers.1;
+        clones.extrusion.start_cap = switches.0;
+        clones.pieces = grid4d_scene::TextPieces::ALL[choice];
+        doc.scene.insert(Node::new(
+            "Title",
+            ObjectKind::TextClones {
+                clones: clones.clone(),
+                effectors: if switches.1 { vec![effector] } else { Vec::new() },
+            },
+        ));
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
+        let roots = loaded.scene.roots();
+        let ObjectKind::Matrix { object, effectors, size, .. } = &loaded.scene.get(roots[2]).unwrap().data.kind else {
+            panic!("a Matrix");
+        };
+        prop_assert_eq!(*object, switches.0.then_some(roots[1]));
+        prop_assert_eq!(effectors.len(), usize::from(switches.1));
+        prop_assert_eq!(*size, numbers.1);
+        let ObjectKind::TextClones { clones: back, .. } = &loaded.scene.get(roots[3]).unwrap().data.kind else {
+            panic!("Text Clones");
+        };
+        prop_assert_eq!(back, &clones);
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
     }
 

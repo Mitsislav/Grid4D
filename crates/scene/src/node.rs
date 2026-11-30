@@ -159,6 +159,22 @@ pub enum ObjectKind {
         /// ids do nothing).
         effectors: Vec<NodeId>,
     },
+    /// A Cloner's layout and effectors without geometry: placements other
+    /// objects use (step 18.6, `docs/reference/mograph-matrix-text.md`);
+    /// `object` as a Cloner's, `show` / `size` how the viewport draws them.
+    Matrix {
+        cloner: grid4d_geom::cloner::Cloner,
+        object: Option<NodeId>,
+        effectors: Vec<NodeId>,
+        show: crate::MatrixShow,
+        size: f32,
+    },
+    /// Extruded text whose letters, words or lines are clones that effectors
+    /// move one by one (step 18.6).
+    TextClones {
+        clones: crate::TextClones,
+        effectors: Vec<NodeId>,
+    },
     /// Moves, turns, scales and colours a Cloner's clones by fixed amounts
     /// (`docs/reference/mograph-effectors.md`), as much as its field list
     /// says where each clone is (`docs/reference/field-basics.md`).
@@ -278,6 +294,8 @@ pub enum ObjectKindTag {
     SplineBoolean,
     Reduce,
     Cloner,
+    Matrix,
+    TextClones,
     PlainEffector,
     RandomEffector,
     PictureEffector,
@@ -327,7 +345,7 @@ pub enum ObjectKindTag {
 }
 
 impl ObjectKindTag {
-    pub const ALL: [Self; 69] = [
+    pub const ALL: [Self; 71] = [
         Self::Null,
         Self::Cube,
         Self::Sphere,
@@ -354,6 +372,8 @@ impl ObjectKindTag {
         Self::SplineBoolean,
         Self::Reduce,
         Self::Cloner,
+        Self::Matrix,
+        Self::TextClones,
         Self::PlainEffector,
         Self::RandomEffector,
         Self::PictureEffector,
@@ -413,7 +433,7 @@ impl ObjectKindTag {
 
     /// Generators: objects that build their geometry from their children (the
     /// Cloner repeats them).
-    pub const GENERATORS: [Self; 12] = [
+    pub const GENERATORS: [Self; 14] = [
         Self::SubdivisionSurface,
         Self::Extrude,
         Self::Lathe,
@@ -426,6 +446,8 @@ impl ObjectKindTag {
         Self::Reduce,
         Self::Instance,
         Self::Cloner,
+        Self::Matrix,
+        Self::TextClones,
     ];
 
     /// Effectors: objects that change a Cloner's clones (the "Create ▸ Effector"
@@ -516,6 +538,8 @@ impl ObjectKindTag {
             Self::SplineBoolean => "Spline Boolean",
             Self::Reduce => "Reduce",
             Self::Cloner => "Cloner",
+            Self::Matrix => "Matrix",
+            Self::TextClones => "Text Clones",
             Self::PlainEffector => "Plain",
             Self::RandomEffector => "Random",
             Self::PictureEffector => "Picture",
@@ -657,6 +681,18 @@ impl ObjectKindTag {
             Self::Reduce => ObjectKind::Reduce(crate::Reduce::default()),
             // docs/reference/mograph-cloner.md: three clones in a row, 250 cm apart.
             Self::Cloner => ObjectKind::cloner(grid4d_geom::cloner::Cloner::default()),
+            // docs/reference/mograph-matrix-text.md: our defaults.
+            Self::Matrix => ObjectKind::Matrix {
+                cloner: grid4d_geom::cloner::Cloner::default(),
+                object: None,
+                effectors: Vec::new(),
+                show: crate::MatrixShow::Axes,
+                size: 10.0,
+            },
+            Self::TextClones => ObjectKind::TextClones {
+                clones: crate::TextClones::default(),
+                effectors: Vec::new(),
+            },
             // docs/reference/mograph-effectors.md: the clones lifted 100 cm / moved up to 50 cm.
             // Working everywhere: an empty field list.
             Self::PlainEffector => ObjectKind::PlainEffector {
@@ -923,6 +959,8 @@ impl ObjectKind {
             Self::SplineBoolean(_) => ObjectKindTag::SplineBoolean,
             Self::Reduce(_) => ObjectKindTag::Reduce,
             Self::Cloner { .. } => ObjectKindTag::Cloner,
+            Self::Matrix { .. } => ObjectKindTag::Matrix,
+            Self::TextClones { .. } => ObjectKindTag::TextClones,
             Self::PlainEffector { .. } => ObjectKindTag::PlainEffector,
             Self::RandomEffector { .. } => ObjectKindTag::RandomEffector,
             Self::Effector { effect, .. } => match effect {
@@ -983,9 +1021,12 @@ impl ObjectKind {
             | Self::Reduce(_) => usize::MAX,
             Self::Sweep(_) | Self::Boolean(_) => 2,
             Self::SubdivisionSurface { .. } | Self::Extrude { .. } | Self::Lathe(_) => 1,
-            // An Instance shows a linked object, not its children.
+            // An Instance shows a linked object, not its children; a Matrix's
+            // and a Text Clones' children are ordinary objects.
             Self::Null
             | Self::Instance { .. }
+            | Self::Matrix { .. }
+            | Self::TextClones { .. }
             | Self::Cube { .. }
             | Self::Sphere { .. }
             | Self::Cylinder { .. }
@@ -1056,6 +1097,28 @@ impl ObjectKind {
             cloner,
             object: None,
             effectors: Vec::new(),
+        }
+    }
+
+    /// The effectors that change its clones: a Cloner's, a Matrix's, a Text
+    /// Clones'; `None` for other objects.
+    #[must_use]
+    pub const fn effector_list(&self) -> Option<&Vec<NodeId>> {
+        match self {
+            Self::Cloner { effectors, .. } | Self::Matrix { effectors, .. } | Self::TextClones { effectors, .. } => {
+                Some(effectors)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`ObjectKind::effector_list`], to change.
+    pub const fn effector_list_mut(&mut self) -> Option<&mut Vec<NodeId>> {
+        match self {
+            Self::Cloner { effectors, .. } | Self::Matrix { effectors, .. } | Self::TextClones { effectors, .. } => {
+                Some(effectors)
+            }
+            _ => None,
         }
     }
 
@@ -1222,6 +1285,8 @@ impl ObjectKind {
             | Self::SplineBoolean(_)
             | Self::Reduce(_)
             | Self::Cloner { .. }
+            | Self::Matrix { .. }
+            | Self::TextClones { .. }
             // A plugin's mesh: evaluation knows its extent.
             | Self::Plugin(_)
             // At infinity: no extent.

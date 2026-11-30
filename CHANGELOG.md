@@ -45,6 +45,10 @@ effectors, Matrix, Text Clones, Fracture, Trails).
   inside an object), **Along Spline** and **Copy From** (another Cloner's
   placements). Each works through its fields and Clone Selections like the
   Plain effector.
+- **Matrix** — a Cloner's layout and effectors without shapes: a Cloner
+  in Object mode or a Copy From effector uses its places.
+- **Text Clones** — extruded text whose letters, words or lines are clones
+  that effectors move one by one.
 - **Files** — documents are saved in `.g4d` format version 7, which holds
   field objects and effectors' field lists; Grid4D 1.4's features add to it
   until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3

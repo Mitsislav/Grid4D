@@ -989,6 +989,7 @@ impl ViewportPanel {
             self.paint_deformer_handle(painter, rect, doc, editor);
             self.paint_render_region(painter, rect, doc);
             self.paint_clone_selection(painter, rect, doc, editor);
+            self.paint_matrices(painter, rect, doc);
         }
         overlay::view_label(painter, rect, &label);
         if editor.animation.autokey {

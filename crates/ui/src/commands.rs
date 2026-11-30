@@ -2119,11 +2119,7 @@ fn create_effector(doc: &mut Document, editor: &mut EditorState, viewport: &View
         .as_slice()
         .iter()
         .copied()
-        .filter(|&id| {
-            doc.scene
-                .get(id)
-                .is_some_and(|n| matches!(n.data.kind, ObjectKind::Cloner { .. }))
-        })
+        .filter(|&id| doc.scene.get(id).is_some_and(|n| n.data.kind.effector_list().is_some()))
         .collect();
     let insert = SceneEdit::Insert {
         parent: None,
@@ -2137,7 +2133,7 @@ fn create_effector(doc: &mut Document, editor: &mut EditorState, viewport: &View
         let Some(mut data) = doc.scene.get(id).map(|n| n.data.clone()) else {
             continue;
         };
-        if let ObjectKind::Cloner { effectors, .. } = &mut data.kind {
+        if let Some(effectors) = data.kind.effector_list_mut() {
             effectors.push(effector);
         }
         if let Ok(inverse) = doc.apply(SceneEdit::SetData { id, data }) {
@@ -2902,9 +2898,16 @@ fn make_editable_edits(
             });
             continue;
         }
-        // A Cloner (or an Instance) becomes a Null holding its clones (the
-        // shapes it shows) as polygon objects.
-        if matches!(&*kind, ObjectKind::Cloner { .. } | ObjectKind::Instance { .. }) {
+        // A Cloner (or an Instance, a Matrix, Text Clones) becomes a Null
+        // holding its clones (the shapes it shows) as polygon objects (a
+        // Matrix's placements as Nulls).
+        if matches!(
+            &*kind,
+            ObjectKind::Cloner { .. }
+                | ObjectKind::Instance { .. }
+                | ObjectKind::Matrix { .. }
+                | ObjectKind::TextClones { .. }
+        ) {
             if !node.data.enabled {
                 continue;
             }
@@ -3160,7 +3163,9 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         | ObjectKindTag::Join
         | ObjectKindTag::SplineBoolean
         | ObjectKindTag::Reduce
-        | ObjectKindTag::Cloner => {}
+        | ObjectKindTag::Cloner
+        | ObjectKindTag::Matrix
+        | ObjectKindTag::TextClones => {}
     }
     data
 }
@@ -3216,7 +3221,9 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::Join
         | ObjectKindTag::SplineBoolean
         | ObjectKindTag::Reduce
-        | ObjectKindTag::Cloner => palette().icon_generator,
+        | ObjectKindTag::Cloner
+        | ObjectKindTag::Matrix
+        | ObjectKindTag::TextClones => palette().icon_generator,
         ObjectKindTag::Circle
         | ObjectKindTag::Rectangle
         | ObjectKindTag::Arc
@@ -5572,6 +5579,57 @@ mod tests {
         assert!(!doc.scene.contains(cube), "the child goes with it");
         run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
         assert_eq!(doc.scene.get(cube).unwrap().parent(), Some(symmetry));
+    }
+
+    #[test]
+    fn make_editable_on_a_matrix_and_text_clones_gives_nulls_and_pieces() {
+        let (mut doc, mut editor, mut vp) = (Document::new("t"), EditorState::default(), viewport());
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[
+                EditorCommand::CreateObject(ObjectKindTag::Matrix),
+                EditorCommand::CreateObject(ObjectKindTag::TextClones),
+            ],
+        );
+        let ids: Vec<NodeId> = doc.scene.roots().to_vec();
+        let (matrix, text) = (ids[0], ids[1]);
+        let steps = editor.history.state_id();
+        editor.selection.set_single(matrix);
+        editor.selection.add(text);
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::MakeEditable]);
+        let kinds = |doc: &Document, id: NodeId| -> Vec<(String, ObjectKindTag)> {
+            doc.scene
+                .children(id)
+                .iter()
+                .map(|&c| {
+                    let data = &doc.scene.get(c).unwrap().data;
+                    (data.name.clone(), data.kind.tag())
+                })
+                .collect()
+        };
+        assert_eq!(doc.scene.get(matrix).unwrap().data.kind.tag(), ObjectKindTag::Null);
+        assert_eq!(
+            kinds(&doc, matrix),
+            [
+                ("Matrix.0".to_owned(), ObjectKindTag::Null),
+                ("Matrix.1".to_owned(), ObjectKindTag::Null),
+                ("Matrix.2".to_owned(), ObjectKindTag::Null),
+            ],
+            "a Null per placement"
+        );
+        assert_eq!(doc.scene.get(text).unwrap().data.kind.tag(), ObjectKindTag::Null);
+        let pieces = kinds(&doc, text);
+        assert_eq!(pieces.len(), 4, "T, e, x, t: {pieces:?}");
+        assert!(pieces.iter().all(|(_, kind)| *kind == ObjectKindTag::Polygon));
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert!(matches!(
+            doc.scene.get(text).unwrap().data.kind,
+            ObjectKind::TextClones { .. }
+        ));
+        assert!(doc.scene.children(matrix).is_empty(), "one undo step");
+        assert_eq!(editor.history.state_id(), steps, "back where it was");
     }
 
     #[test]

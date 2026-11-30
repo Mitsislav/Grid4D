@@ -199,6 +199,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Look At effector: turns the clones towards an object",
         "Προσθήκη επιδραστή Στόχευση: στρέφει τους κλώνους προς ένα αντικείμενο",
     ),
+    (
+        "Add Matrix: placements for Cloners and effectors, without shapes",
+        "Προσθήκη Πίνακα θέσεων: θέσεις για Κλωνοποιητές και επιδραστές, χωρίς σχήματα",
+    ),
     ("Add Modifier", "Προσθήκη τροποποιητή"),
     ("Add Null", "Προσθήκη Κενού"),
     (
@@ -272,6 +276,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Προσθήκη Κωνικότητας (Shift: κάτω από το επιλεγμένο αντικείμενο, προσαρμοσμένη σε αυτό)",
     ),
     ("Add Text", "Προσθήκη Κειμένου"),
+    (
+        "Add Text Clones: extruded text whose letters effectors move one by one",
+        "Προσθήκη Κλώνων κειμένου: κείμενο με βάθος, που τα γράμματά του τα κινούν οι επιδραστές ένα-ένα",
+    ),
     ("Add Textures", "Προσθήκη υφών"),
     (
         "Add Time effector: the clones keep changing as time runs",
@@ -397,6 +405,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Automatic", "Αυτόματη"),
     ("Autosave", "Αυτόματη αποθήκευση"),
     ("Autosave Failed", "Η αυτόματη αποθήκευση απέτυχε"),
+    ("Axes", "Άξονες"),
     ("Axis", "Άξονας"),
     (
         "Axis lock: enable/disable this axis for the active tool",
@@ -776,6 +785,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Drop to open {0}", "Αφήστε για άνοιγμα: {0}"),
     ("Duplicate", "Διπλότυπο"),
     ("Dynamic", "Δυναμικό"),
+    (
+        "Each letter, word or line is a clone that its effectors move",
+        "Κάθε γράμμα, λέξη ή γραμμή είναι ένας κλώνος που τον κινούν οι επιδραστές του",
+    ),
     (
         "Each level splits every triangle in four before moving it",
         "Κάθε επίπεδο χωρίζει κάθε τρίγωνο σε τέσσερα πριν το μετακινήσει",
@@ -1232,6 +1245,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Left", "Αριστερά"),
     ("Length Unit", "Μονάδα μήκους"),
+    ("Letters", "Γράμματα"),
     ("Licences", "Άδειες"),
     ("Light", "Φως"),
     ("Light Group", "Ομάδα φωτός"),
@@ -1365,6 +1379,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Material [{0}]", "Υλικό [{0}]"),
     ("Materials", "Υλικά"),
+    ("Matrix", "Πίνακας θέσεων"),
     (
         "Matte reflection of light that has bounced",
         "Ματ ανάκλαση φωτός που έχει αναπηδήσει",
@@ -1708,6 +1723,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Pitch", "Κλίση"),
     ("Placement", "Τοποθέτηση"),
     ("Placement and Color", "Τοποθέτηση και χρώμα"),
+    (
+        "Placements without shapes: link it from a Cloner's Object mode or a Copy From effector",
+        "Θέσεις χωρίς σχήματα: συνδέστε τον από τον τρόπο Αντικείμενο ενός Κλωνοποιητή ή από έναν επιδραστή Αντιγραφή από",
+    ),
     ("Plain", "Απλός"),
     ("Plane", "Επίπεδο"),
     ("Plane Cut", "Κοπή με επίπεδο"),
@@ -2426,6 +2445,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Target Object", "Αντικείμενο στόχος"),
     ("Teeth", "Δόντια"),
     ("Text", "Κείμενο"),
+    ("Text Clones", "Κλώνοι κειμένου"),
     ("Texture", "Υφή"),
     ("Texture Colour Space", "Χρωματικός χώρος υφής"),
     ("Texture Manager", "Διαχείριση Υφών"),
@@ -2818,6 +2838,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Within Box", "Μέσα στο κουτί"),
     ("Without", "Χωρίς"),
+    ("Words", "Λέξεις"),
     (
         "Works on the clones inside the object's surface (it should be closed: holes let the outside in)",
         "Δρα στους κλώνους μέσα στην επιφάνεια του αντικειμένου (πρέπει να είναι κλειστή: οι τρύπες αφήνουν το έξω να μπει)",

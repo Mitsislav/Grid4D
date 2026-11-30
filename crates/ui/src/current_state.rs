@@ -81,7 +81,10 @@ pub(crate) fn bake(
             if original.data.enabled
                 && matches!(
                     original.data.kind,
-                    ObjectKind::Cloner { .. } | ObjectKind::Instance { .. }
+                    ObjectKind::Cloner { .. }
+                        | ObjectKind::Instance { .. }
+                        | ObjectKind::Matrix { .. }
+                        | ObjectKind::TextClones { .. }
                 )
             {
                 baked.extend(
@@ -102,13 +105,27 @@ pub(crate) fn bake(
 /// The clones `eval` shows for `cloner` as plain objects placed in the
 /// Cloner's space, one per shape (a cloned group gives its parts), named after
 /// the object shown and the clone's number (`Cube.0`, `Cube.1`, …): polygon
-/// objects of their shapes; a clone of a curve keeps the curve. Nothing for a
-/// hidden or disabled Cloner.
+/// objects of their shapes; a clone of a curve keeps the curve; a Matrix's
+/// shown placements as Nulls (`Matrix.0`, …). Nothing for a hidden or
+/// disabled Cloner.
 pub(crate) fn clone_objects(eval: &EvaluatedScene, scene: &Scene, cloner: NodeId, frame: f64) -> Vec<NodeData> {
     let Some(world) = eval.nodes().iter().find(|n| n.id == cloner).map(|n| n.world) else {
         return Vec::new();
     };
     let inverse = world.inverse();
+    if let Some(node) = scene.get(cloner)
+        && matches!(node.data.kind, ObjectKind::Matrix { .. })
+    {
+        return eval
+            .matrix_placements(cloner)
+            .enumerate()
+            .map(|(index, placed)| {
+                let mut data = NodeData::new(format!("{}.{index}", node.data.name), ObjectKind::Null);
+                data.transform = Transform::from_matrix(&(inverse * placed));
+                data
+            })
+            .collect();
+    }
     eval.instances()
         .iter()
         .filter(|clone| clone.owner == cloner)

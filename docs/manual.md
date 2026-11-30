@@ -2502,6 +2502,35 @@ moves them halfway to the spline. Effectors that move clones by their own
 rule (Look At, Spacing, Along Spline, Copy From) have no Position, Scale or
 Rotation rows.
 
+### 15.8 Matrix and Text Clones
+
+A **Matrix** (**Create ▸ Generator ▸ Matrix**) lays out places the way a
+Cloner does — the same **Mode** and settings, the same **Effectors** list —
+but shows no shapes: only small axes at each place (**Show**: Axes, Points
+or None; **Size**: the axes' length). Use it as a skeleton for other
+objects:
+
+- a **Cloner** in **Object** mode whose **Object** is the Matrix puts one
+  clone on each of its places (effectors on the Matrix move them all;
+  places the Matrix's effectors hide get no clone);
+- a **Copy From** effector whose **Source** is the Matrix gives clones its
+  places.
+
+The Matrix must come before the objects that use it in the Object Manager
+(or deeper in it). It is not rendered. **Make Editable** turns it into a
+Null with one Null per place (`Matrix.0`, `Matrix.1`, …).
+
+**Text Clones** (**Create ▸ Generator ▸ Text Clones**) is extruded text —
+the **Text**, **Height**, **Align**, spacing and extrusion settings of a Text
+under an Extrude — whose pieces are clones: **Clones** picks **Letters**,
+**Words**, **Lines** or **All**. Add effectors to its **Effectors** list
+(or create an effector with it selected): each piece moves, turns and
+scales about the bottom centre of its outline, so a Step effector with a
+lift raises the letters one after another and a Plain effector with a
+Linear field sweeping across makes them jump in turn. Spaces make no
+piece. **Make Editable** gives a Null with one polygon object per piece
+(`Text Clones.0`, …).
+
 ## 16. Simulation
 
 Objects can fall, collide, bounce and come to rest. Give an object a **Rigid

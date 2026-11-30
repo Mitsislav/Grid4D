@@ -150,8 +150,11 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
     }
     remap_list(&mut data.fields, &map);
     match &mut data.kind {
-        ObjectKind::Cloner { object, effectors, .. } => {
+        ObjectKind::Cloner { object, effectors, .. } | ObjectKind::Matrix { object, effectors, .. } => {
             *object = object.and_then(&map);
+            effectors.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
+        }
+        ObjectKind::TextClones { effectors, .. } => {
             effectors.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
         }
         ObjectKind::Light { linking, .. } => {
@@ -198,7 +201,10 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
         }) if list.objects().next().is_some())
     }) || data.fields.objects().next().is_some();
     let kind = match &data.kind {
-        ObjectKind::Cloner { object, effectors, .. } => object.is_some() || !effectors.is_empty(),
+        ObjectKind::Cloner { object, effectors, .. } | ObjectKind::Matrix { object, effectors, .. } => {
+            object.is_some() || !effectors.is_empty()
+        }
+        ObjectKind::TextClones { effectors, .. } => !effectors.is_empty(),
         ObjectKind::Light { linking, .. } => !linking.objects.is_empty(),
         ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
             fields.objects().next().is_some()

@@ -137,7 +137,7 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
 ];
 
 /// The kinds of object version 7 adds ([`full_document`] has them).
-const VERSION_7_KINDS: [ObjectKindTag; 21] = [
+const VERSION_7_KINDS: [ObjectKindTag; 23] = [
     ObjectKindTag::LinearField,
     ObjectKindTag::SphereField,
     ObjectKindTag::BoxField,
@@ -150,6 +150,8 @@ const VERSION_7_KINDS: [ObjectKindTag; 21] = [
     ObjectKindTag::FormulaField,
     ObjectKindTag::PictureField,
     ObjectKindTag::PointOffsets,
+    ObjectKindTag::Matrix,
+    ObjectKindTag::TextClones,
     ObjectKindTag::PictureEffector,
     ObjectKindTag::FormulaEffector,
     ObjectKindTag::StepEffector,
@@ -169,7 +171,9 @@ const VERSION_7_KINDS: [ObjectKindTag; 21] = [
 /// Vertex Map layer, bending an object with a stored and a field-made
 /// Vertex Map (18.3); an Along Spline, a Honeycomb and an On Surface
 /// Cloner with every setting changed, a Clone Selection, an effector's
-/// weight and visibility (18.4).
+/// weight and visibility (18.4); the nine new effectors, linked (18.5); a
+/// Matrix that a Cloner and an effector use and Text Clones, every setting
+/// changed (18.6).
 fn full_document() -> (Document, SimulationCache) {
     use glam::Vec2;
     use grid4d_geom::field::{
@@ -463,6 +467,60 @@ fn full_document() -> (Document, SimulationCache) {
             let name = ObjectKind::tag(&kind).label();
             doc.scene.insert(Node::new(name, kind));
         }
+    }
+    // Step 18.6: a Matrix (on the path, with the effector) that a Cloner
+    // clones onto; Text Clones of words with the same effector.
+    {
+        use grid4d_geom::cloner::{Cloner, Distribution, Layout, Radial, Surface};
+        let id = |doc: &Document, name: &str| doc.scene.iter().find(|(_, n)| n.data.name == name).unwrap().0;
+        let (path, effector) = (id(&doc, "Path"), id(&doc, "Fielded"));
+        let matrix = doc.scene.insert(Node::new(
+            "Matrix",
+            ObjectKind::Matrix {
+                cloner: Cloner {
+                    layout: Layout::Radial(Radial {
+                        count: 9,
+                        ..Radial::default()
+                    }),
+                    clones: grid4d_geom::cloner::CloneOrder::Random,
+                    seed: 42,
+                    ..Cloner::default()
+                },
+                object: Some(path),
+                effectors: vec![effector],
+                show: grid4d_scene::MatrixShow::Points,
+                size: 25.0,
+            },
+        ));
+        doc.scene.insert(Node::new(
+            "On Matrix",
+            ObjectKind::Cloner {
+                cloner: Cloner {
+                    layout: Layout::Object(Surface {
+                        distribution: Distribution::Vertex,
+                        ..Surface::default()
+                    }),
+                    ..Cloner::default()
+                },
+                object: Some(matrix),
+                effectors: Vec::new(),
+            },
+        ));
+        let mut clones = grid4d_scene::TextClones::default();
+        clones.text.text = "Hello world".into();
+        clones.text.height = 80.0;
+        clones.text.align = grid4d_geom::spline::TextAlign::Center;
+        clones.extrusion.offset = 12.5;
+        clones.extrusion.subdivision = 3;
+        clones.extrusion.end_cap = false;
+        clones.pieces = grid4d_scene::TextPieces::Words;
+        doc.scene.insert(Node::new(
+            ObjectKindTag::TextClones.label(),
+            ObjectKind::TextClones {
+                clones,
+                effectors: vec![effector],
+            },
+        ));
     }
     (doc, cache)
 }

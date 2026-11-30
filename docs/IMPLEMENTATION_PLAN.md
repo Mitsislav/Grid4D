@@ -2107,5 +2107,6 @@ object's space); 18.4 is done (2026-11-30: Along Spline, Honeycomb, the
 Surface distribution, per-clone UVs, weights and visibility, Clone
 Selection tags as effectors' field-list layers); 18.5 is done (2026-11-30:
 nine effectors as one `ObjectKind::Effector` with an `EffectorType`, the
-Spacing grid, links resolved in evaluation, `.g4d` v7 kinds). Next: 18.6 —
-Matrix and Text Clones.
+Spacing grid, links resolved in evaluation, `.g4d` v7 kinds); 18.6 is done
+(2026-11-30: the Matrix as placements for Cloners and Copy From, Text
+Clones of letters, words or lines). Next: 18.7 — Fracture.

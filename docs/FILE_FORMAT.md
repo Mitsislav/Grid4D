@@ -142,7 +142,9 @@ The `kind` of an object, by its `type`:
 | `spacing_effector` | Version 7: `effector`; `mode`: `push` (default), `scale`, `hide`; `radius` (cm); `iterations` (at most 100) |
 | `volume_effector` | Version 7: `effector`; `outside` (false); `object` (by index) |
 | `along_spline_effector` | Version 7: `effector`; `mode`: `by_index` (default), `by_value`; `start` (0), `end` (1); `align`; `spline` (by index) |
-| `copy_from_effector` | Version 7: `effector`; `mode`: `placement` (default), `placement_and_color`; `offset` (clones, 0); `source` (a Cloner by index) |
+| `copy_from_effector` | Version 7: `effector`; `mode`: `placement` (default), `placement_and_color`; `offset` (clones, 0); `source` (a Cloner or Matrix by index) |
+| `matrix` | Version 7: a `cloner`'s fields but `reset_coordinates` (`layout`, `object`, `effectors`, `clones`, `seed`); `show`: `axes` (default), `points`, `none`; `size` (cm) |
+| `text_clones` | Version 7: `text` (a `text` kind), `extrude` (an `extrude` kind; `hierarchical` unused), `pieces`: `letters` (default), `words`, `lines`, `all`; `effectors` (by index) |
 | `field` | Version 7: `field` — a field (see *Version 7 and version 6*); `texture` (a Picture field's, by index into `textures`; none when absent) |
 | `bend` | `size`, `strength`, `angle` (0), `keep_length` (false), `origin`: `bottom` (default), `center_c`, `center_s`, `top`; `mode` |
 | `twist` | `size`, `angle`, `mode` |
@@ -361,6 +363,7 @@ its meaning — and only adds to it. What it adds (Grid4D 1.4, Phase 18):
 | the kind `point_offsets` (`strength`; `offsets`, an [x, y, z] per point, cm; absent: none); the tag `vertex_map`; a field layer's `map` (a Vertex Map of the sampled object, by name); an object's `fields` (a deformer's field list); the field `type` `picture` (`projection`: `flat`, `cylindrical`, `spherical`; `extent` [width, height] cm; `tiling`, `offset` [U, V]) and a `field` object's `texture` (by index into `textures`) | step 18.3 |
 | the Cloner layout `mode`s `along_spline` and `honeycomb`, the `object` layout's distribution `surface` (with `count`, `seed`); the tag `clone_selection`; the effectors' `weight` and `visibility` (an effector's field layer `map` names a Clone Selection) | step 18.4 |
 | the kinds `picture_effector`, `formula_effector`, `step_effector`, `time_effector`, `look_at_effector`, `spacing_effector`, `volume_effector`, `along_spline_effector`, `copy_from_effector` | step 18.5 |
+| the kinds `matrix`, `text_clones` | step 18.6 |
 
 A version 6 file is read as a version 7 file with the version number
 changed, minus any field this table lists; a `type` or other value version 7

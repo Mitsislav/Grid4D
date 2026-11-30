@@ -273,8 +273,11 @@ pub fn drawable(kind: &ObjectKind, color: [f32; 3]) -> Option<Drawable> {
         | ObjectKind::Join(_)
         | ObjectKind::SplineBoolean(_)
         | ObjectKind::Reduce(_)
-        // A Cloner draws its clones (instances evaluation makes).
+        // A Cloner draws its clones (instances evaluation makes); so does a
+        // Text Clones; a Matrix's placements are drawn over the view.
         | ObjectKind::Cloner { .. }
+        | ObjectKind::Matrix { .. }
+        | ObjectKind::TextClones { .. }
         // An effector draws its marker and inline shapes, a field its
         // outline, as lines sampled during evaluation.
         | ObjectKind::PlainEffector { .. }
@@ -343,6 +346,8 @@ pub fn editable_mesh(kind: &ObjectKind) -> Option<PolyMesh> {
         | ObjectKind::SplineBoolean(_)
         | ObjectKind::Reduce(_)
         | ObjectKind::Cloner { .. }
+        | ObjectKind::Matrix { .. }
+        | ObjectKind::TextClones { .. }
         | ObjectKind::PlainEffector { .. }
         | ObjectKind::RandomEffector { .. }
         | ObjectKind::Effector { .. }
@@ -413,6 +418,8 @@ mod tests {
                     | ObjectKindTag::SplineBoolean
                     | ObjectKindTag::Reduce
                     | ObjectKindTag::Cloner
+                    | ObjectKindTag::Matrix
+                    | ObjectKindTag::TextClones
                     | ObjectKindTag::PlainEffector
                     | ObjectKindTag::RandomEffector
                     | ObjectKindTag::PictureEffector

@@ -234,6 +234,8 @@ pub fn gltf_document(objects: &Objects, buffer_uri: Option<&str>) -> Result<(Vec
             | ObjectKind::SplineBoolean(_)
             | ObjectKind::Reduce(_)
             | ObjectKind::Cloner { .. }
+            | ObjectKind::Matrix { .. }
+            | ObjectKind::TextClones { .. }
             | ObjectKind::PlainEffector { .. }
             | ObjectKind::RandomEffector { .. }
             | ObjectKind::Effector { .. }

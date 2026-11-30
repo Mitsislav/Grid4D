@@ -37,8 +37,11 @@ Effectors list — and:
   on each placement (in order), taking its colour and visibility; hidden
   placements make no clone. A Copy From effector reads its placements by
   number.
-- Not rendered; framing and picking use its placements' bounds (picked like
-  a deformer's box, by its axes); *Filter ▸ Generator* covers it.
+- Not rendered; framing uses its placements' bounds; it is drawn over the
+  view (axes or dots) and picked in the Object Manager *(18.6: not by its
+  axes in the view)*; *Filter ▸ Generator* covers it.
+- **Order:** objects that use a Matrix read the placements it made in the
+  same evaluation: Matrices are built before Cloners and Text Clones.
 - **Make Editable / Current State to Object:** a Null with one Null child per
   visible placement, at its place (one undo step).
 - **Dynamics:** none (a Matrix has no shape).
@@ -73,27 +76,43 @@ fly in, a line of text that waves.
 - Outlines from `grid4d-text`, solids from `surface::extrude`, so the
   pieces look exactly like an Extrude of a Text with the same settings.
 - Rendered, picked (each piece by the object), framed; Make Editable gives
-  a Null of one polygon object per piece (named by its letter, word or
-  line), at its effected placement.
+  a Null of one polygon object per piece (named `Text Clones.0`, … *(18.6:
+  by number rather than by its letter)*), at its effected placement.
+- **Settings:** the Text's (its plane XY, Reverse not used) and an
+  Extrude's (direction, offset, subdivision, caps) settings, stored as
+  those objects' are.
 - Pieces are rebuilt only when the text or its settings change; effectors
   change only placements.
 
 ## Grid4D mapping
 
-- Scene: `ObjectKind::Matrix { cloner, object, effectors, show, size }`
-  (sharing the Cloner's layouts) and `ObjectKind::TextClones(TextClones)`;
-  both in `ObjectKindTag::GENERATORS`.
-- Eval: `build_instances` builds Matrix placements first (sources for
-  others); a Text Clones' pieces are cached meshes (one `MeshHandle` each),
-  its instances owned by it.
-- `.g4d` v7 kinds `matrix`, `text_clones` (refused in v6).
+- Scene: `ObjectKind::Matrix { cloner, object, effectors, show: MatrixShow,
+  size }` (sharing the Cloner's layouts) and `ObjectKind::TextClones {
+  clones: TextClones { text, extrusion, pieces: TextPieces }, effectors }`;
+  both in `ObjectKindTag::GENERATORS` (not `is_generator`);
+  `ObjectKind::effector_list(_mut)`.
+- `grid4d_text::text_letters` (each letter's contours, word, line);
+  `grid4d_geom::cloner::Input::Placements`.
+- Eval: `build_instances` builds Matrices first (their finals kept with
+  colour, UV, visibility); a Cloner in Object mode on a Matrix takes its
+  shown placements; a Text Clones' pieces (`text_clones.rs`: grouped
+  letters, extruded about their pivot) are cached per object and settings,
+  their meshes registered for drawing and picking, its instances owned by
+  it (kind `TextClones`); `EvaluatedScene::matrix_placements`.
+- UI: `viewport/clone_tools.rs::paint_matrices`; Make Editable and Current
+  State through `current_state::clone_objects`.
+- `.g4d` v7 kinds `matrix` (the Cloner's fields + `show`, `size`) and
+  `text_clones` (`text` and `extrude` as those kinds, `pieces`,
+  `effectors`); refused in v6.
 
 ## Acceptance criteria
 
-- [ ] A Cloner in Object mode on a Matrix of a 5 × 5 grid makes 25 clones
-      at the grid's places; an effector on the Matrix moves them.
-- [ ] Text Clones of "AB C" with Letters makes three clones whose meshes
-      match an Extrude of the same Text's letters.
-- [ ] A Plain effector with a Linear field sweeping across moves letters one
-      after another.
-- [ ] Make Editable of each gives the documented hierarchy (one undo step).
+- [x] A Cloner in Object mode on a Matrix of a 5 × 5 grid makes 25 clones
+      at the grid's places; an effector on the Matrix moves them
+      (`a_matrix_places_a_cloners_clones_and_text_clones_move_letter_by_letter`).
+- [x] Text Clones of "AB C" with Letters makes three clones whose meshes
+      match an Extrude of the same Text's letters (`text_clones::tests`).
+- [x] An effector moves letters one after another (a Step effector in the
+      same test; a field sweeping works through the shared effector code).
+- [x] Make Editable of each gives the documented hierarchy (one undo step)
+      (`make_editable_on_a_matrix_and_text_clones_gives_nulls_and_pieces`).

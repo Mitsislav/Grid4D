@@ -206,6 +206,9 @@ pub struct EvaluatedScene {
     generated: HashMap<NodeId, Generated>,
     /// Each plugin object's mesh, built again only when its values change.
     plugin_meshes: HashMap<NodeId, PluginMesh>,
+    /// Each Text Clones object's pieces, built again only when its settings
+    /// change (step 18.6).
+    text_meshes: HashMap<NodeId, crate::text_clones::TextMeshes>,
     /// The visible splines' sampled curves, by id (drawing and picking).
     curves: HashMap<CurveId, CurveHandle>,
     /// Each spline's curve, sampled again only when the spline changes.
@@ -440,6 +443,7 @@ impl EvaluatedScene {
         let pending_cages = &mut self.pending_cages;
         pending_cages.clear();
         let plugin_meshes = &mut self.plugin_meshes;
+        let text_meshes = &mut self.text_meshes;
         let material_stack = &mut self.material_stack;
         material_stack.clear();
         let material_layers = &mut self.material_layers;
@@ -631,6 +635,36 @@ impl EvaluatedScene {
                 });
                 surface = Some(mesh);
             }
+            // A Text Clones' pieces: its clones (made with the Cloners'),
+            // its bounds theirs.
+            if let ObjectKind::TextClones { clones, .. } = &*kind
+                && data.enabled
+            {
+                let entry = crate::text_clones::text_meshes(text_meshes, id, clones, revision);
+                let mut all: Option<Aabb> = None;
+                for (mesh, pivot) in &entry.pieces {
+                    meshes.insert(mesh.id(), mesh.clone());
+                    if let Some(b) = mesh.bounds() {
+                        let b = Aabb {
+                            min: b.min + *pivot,
+                            max: b.max + *pivot,
+                        };
+                        all = Some(all.map_or(b, |a| a.union(b)));
+                    }
+                }
+                bounds = all;
+                pick = PickShape::Clones;
+                // The key is each piece's own (filled in when its clone is made).
+                entry.template = entry.pieces.first().map(|(first, _)| Drawable {
+                    key: MeshKey::Polygon(first.id()),
+                    shading: Shading::of(data.tags.smoothing()),
+                    scale: Vec3::ONE,
+                    color: own_material.map_or(data.display_color, |m| m.color),
+                    surface: own_material.map_or_else(Surface::default, Surface::of),
+                    unlit: false,
+                    marker: false,
+                });
+            }
             if let Some(options) = generator.filter(|_| data.enabled) {
                 if let Some(result) = generated_mesh(
                     generated, inputs, cage_stack, scene, id, options, revision, purpose, frame, pictures, deferring,
@@ -815,7 +849,7 @@ impl EvaluatedScene {
             (self.frame, self.seconds(), self.field_preview),
             &self.pictures,
             &mut self.nodes,
-            (&self.meshes, &self.curves),
+            (&self.meshes, &self.curves, &self.text_meshes),
             &self.sources,
             &mut self.cloning,
             &mut self.instances,
@@ -897,6 +931,7 @@ impl EvaluatedScene {
         self.generated.retain(|_, entry| entry.seen == revision);
         self.stale = stale;
         self.plugin_meshes.retain(|_, entry| entry.seen == revision);
+        self.text_meshes.retain(|_, entry| entry.seen == revision);
         self.deformed.retain(|_, entry| entry.seen == revision);
         self.curve_cache.retain(|_, entry| entry.seen == revision);
         let used = &self.cloning.used;
@@ -953,6 +988,25 @@ impl EvaluatedScene {
     #[must_use]
     pub fn mesh(&self, id: MeshId) -> Option<&MeshHandle> {
         self.meshes.get(&id)
+    }
+
+    /// The shown placements of Matrix `id` (world space), in order; none for
+    /// other objects (step 18.6).
+    pub fn matrix_placements(&self, id: NodeId) -> impl Iterator<Item = Mat4> + '_ {
+        let range = self
+            .nodes
+            .iter()
+            .any(|n| n.id == id && n.kind == ObjectKindTag::Matrix)
+            .then(|| self.cloning.final_ranges.iter().find(|(owner, _)| *owner == id))
+            .flatten()
+            .map_or(0..0, |(_, range)| range.clone());
+        self.cloning
+            .finals
+            .get(range)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|f| f.visible)
+            .map(|f| f.world)
     }
 
     /// A visible editable spline's node, curve and components; `None` for
@@ -1030,10 +1084,14 @@ struct Cloning {
     lengths: Vec<f32>,
     spacing: grid4d_geom::spacing::Scratch,
     factors: Vec<f32>,
-    /// Every Cloner built so far: its clones' final placements and colours
-    /// (`keep`, `tint`), for Copy From effectors.
-    finals: Vec<(Mat4, f32, [f32; 3])>,
+    /// Every Cloner, Matrix and Text Clones built so far: its clones' final
+    /// placements, colours, UVs and visibility, for Copy From effectors,
+    /// Cloners on a Matrix and the viewport's Matrix drawing.
+    finals: Vec<Final>,
     final_ranges: Vec<(NodeId, std::ops::Range<usize>)>,
+    /// A Matrix's shown placements in a Cloner's space, and their UVs.
+    matrix_in: Vec<Mat4>,
+    matrix_uvs: Vec<Vec2>,
     /// The previewed effector's values per clone (empty: no preview here).
     shown: Vec<f32>,
     layers: Vec<Resolved>,
@@ -1049,6 +1107,17 @@ struct Cloning {
     /// A field list read the time in the last update (a moving noise, a
     /// formula of `t`): every frame needs a new evaluation.
     pub(crate) timed: bool,
+}
+
+/// A clone as built: where it is (world space), its colour as `c × keep +
+/// tint`, its UV and whether it shows.
+#[derive(Clone, Copy, Debug)]
+struct Final {
+    world: Mat4,
+    keep: f32,
+    tint: [f32; 3],
+    uv: Vec2,
+    visible: bool,
 }
 
 /// What an effector does to the clones beside its shared settings, its links
@@ -1161,13 +1230,20 @@ fn curve_into(
     Some(closed)
 }
 
+/// What clones are made of: the shown meshes, the curves, Text Clones' pieces.
+type Shapes<'a> = (
+    &'a HashMap<MeshId, MeshHandle>,
+    &'a HashMap<CurveId, CurveHandle>,
+    &'a HashMap<NodeId, crate::text_clones::TextMeshes>,
+);
+
 #[allow(clippy::too_many_arguments, reason = "the evaluation's buffers, borrowed apart")]
 fn build_instances(
     scene: &Scene,
     (frame, seconds, preview): (f64, f32, Option<NodeId>),
     pictures: &crate::Pictures,
     nodes: &mut [EvaluatedNode],
-    (meshes, curves): (&HashMap<MeshId, MeshHandle>, &HashMap<CurveId, CurveHandle>),
+    (meshes, curves, texts): Shapes<'_>,
     sources: &[Source],
     cloning: &mut Cloning,
     instances: &mut Vec<EvaluatedInstance>,
@@ -1201,6 +1277,8 @@ fn build_instances(
         factors,
         finals,
         final_ranges,
+        matrix_in,
+        matrix_uvs,
     } = cloning;
     *timed = false;
     finals.clear();
@@ -1210,16 +1288,25 @@ fn build_instances(
     nested.clear();
     used.clear();
     for (index, node) in nodes.iter().enumerate() {
-        if node.kind == ObjectKindTag::Cloner
-            && scene.get(node.id).is_some_and(|n| n.data.enabled)
+        if matches!(
+            node.kind,
+            ObjectKindTag::Cloner | ObjectKindTag::Matrix | ObjectKindTag::TextClones
+        ) && scene.get(node.id).is_some_and(|n| n.data.enabled)
             && scene.layer_switches(node.id).generators
         {
             order.push((node.depth, index));
         }
     }
-    // Deepest first; at one depth in the order of the Object Manager (a
-    // Copy From effector reads Cloners built before its own).
-    order.sort_unstable_by_key(|&(depth, index)| (std::cmp::Reverse(depth), index));
+    // Matrices first (others place clones on them); then deepest first; at
+    // one depth in the order of the Object Manager (a Copy From effector
+    // reads what was built before its own).
+    order.sort_unstable_by_key(|&(depth, index)| {
+        (
+            nodes[index].kind != ObjectKindTag::Matrix,
+            std::cmp::Reverse(depth),
+            index,
+        )
+    });
     nested.extend(
         sources
             .iter()
@@ -1232,15 +1319,24 @@ fn build_instances(
         let Some(kind) = scene.get(owner).map(|n| n.data.kind_at(frame)) else {
             continue;
         };
-        let ObjectKind::Cloner {
-            cloner,
-            object,
-            effectors,
-        } = &*kind
-        else {
-            continue;
+        // What it lays out: a Cloner's or Matrix's layout, or a Text Clones'
+        // pieces.
+        let (cloner, object, effectors, text) = match &*kind {
+            ObjectKind::Cloner {
+                cloner,
+                object,
+                effectors,
+            }
+            | ObjectKind::Matrix {
+                cloner,
+                object,
+                effectors,
+                ..
+            } => (*cloner, *object, effectors, None),
+            ObjectKind::TextClones { effectors, .. } => (cloner::Cloner::default(), None, effectors, texts.get(&owner)),
+            _ => continue,
         };
-        let (cloner, object) = (*cloner, *object);
+        let matrix = matches!(&*kind, ObjectKind::Matrix { .. });
         let Some(tags) = scene.get(owner).map(|n| &n.data.tags) else {
             continue;
         };
@@ -1338,10 +1434,12 @@ fn build_instances(
         // Object mode: the object's shape, in the Cloner's space; Along
         // Spline: the spline's curve.
         let surface = match cloner.layout {
-            Layout::Object(_) => object.and_then(|target| {
-                used.push(target);
-                surface_of(scene, frame, nodes, meshes, surfaces, target)
-            }),
+            Layout::Object(_) => object
+                .filter(|target| !final_ranges.iter().any(|(id, _)| id == target))
+                .and_then(|target| {
+                    used.push(target);
+                    surface_of(scene, frame, nodes, meshes, surfaces, target)
+                }),
             Layout::Linear(_) | Layout::Radial(_) | Layout::Grid(_) | Layout::AlongSpline(_) | Layout::Honeycomb(_) => {
                 None
             }
@@ -1352,12 +1450,44 @@ fn build_instances(
             }
             Layout::Linear(_) | Layout::Radial(_) | Layout::Grid(_) | Layout::Object(_) | Layout::Honeycomb(_) => None,
         };
-        let input = match (&surface, closed) {
-            (Some((mesh, at)), _) => cloner::Input::Surface(mesh.mesh(), inverse * *at),
-            (None, Some(closed)) => cloner::Input::Curve(curve, closed),
-            (None, None) => cloner::Input::None,
+        // Object mode on a Matrix: its shown placements.
+        let on_matrix = match cloner.layout {
+            Layout::Object(_) => object.and_then(|target| final_ranges.iter().find(|(id, _)| *id == target)),
+            Layout::Linear(_) | Layout::Radial(_) | Layout::Grid(_) | Layout::AlongSpline(_) | Layout::Honeycomb(_) => {
+                None
+            }
         };
-        cloner.placements(input, layout_scratch, placements, uvs);
+        if let Some((_, range)) = on_matrix {
+            matrix_in.clear();
+            matrix_uvs.clear();
+            for placed in finals[range.clone()].iter().filter(|f| f.visible) {
+                matrix_in.push(inverse * placed.world);
+                matrix_uvs.push(placed.uv);
+            }
+        }
+        let input = match (&surface, closed, on_matrix) {
+            (_, _, Some(_)) => cloner::Input::Placements(matrix_in, matrix_uvs),
+            (Some((mesh, at)), _, None) => cloner::Input::Surface(mesh.mesh(), inverse * *at),
+            (None, Some(closed), None) => cloner::Input::Curve(curve, closed),
+            (None, None, None) => cloner::Input::None,
+        };
+        match text {
+            // A Text Clones' pieces at their pivots, U along the text.
+            Some(entry) => {
+                placements.clear();
+                uvs.clear();
+                let n = entry.pieces.len();
+                for (i, (_, pivot)) in entry.pieces.iter().enumerate() {
+                    placements.push(Mat4::from_translation(*pivot));
+                    uvs.push(Vec2::new(if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, 0.0));
+                }
+            }
+            None if matches!(&*kind, ObjectKind::TextClones { .. }) => {
+                placements.clear();
+                uvs.clear();
+            }
+            None => cloner.placements(input, layout_scratch, placements, uvs),
+        }
         // The effectors in order, each on every clone as strongly as its
         // field list says where the clone is (one batch per effector);
         // colours blend into `colour = c × keep + tint`.
@@ -1530,15 +1660,16 @@ fn build_instances(
                         }
                     }
                     Act::Copy(copy, range) => {
-                        if let Some((target, source_keep, source_tint)) = copy
+                        if let Some(source) = copy
                             .source(number, range.len())
                             .and_then(|i| finals.get(range.start + i))
                         {
-                            *clone = grid4d_geom::effector::blend_placement(*clone, *target, amount.clamp(0.0, 1.0));
+                            *clone =
+                                grid4d_geom::effector::blend_placement(*clone, source.world, amount.clamp(0.0, 1.0));
                             if copy.mode == CopyMode::PlacementAndColor {
                                 let w = amount.clamp(0.0, 1.0);
-                                *keep = *keep * (1.0 - w) + source_keep * w;
-                                for (t, s) in tint.iter_mut().zip(source_tint) {
+                                *keep = *keep * (1.0 - w) + source.keep * w;
+                                for (t, s) in tint.iter_mut().zip(source.tint) {
                                     *t = *t * (1.0 - w) + s * w;
                                 }
                             }
@@ -1559,7 +1690,46 @@ fn build_instances(
         let tops = sources.iter().filter(mine).filter(|s| s.top).count();
         let first = instances.len();
         let mut bounds: Option<Aabb> = None;
-        for index in 0..placements.len() {
+        if matrix || text.is_some() {
+            if let Some(entry) = text {
+                let materials = nodes[at].materials;
+                for (index, ((mesh, _), clone)) in entry.pieces.iter().zip(clones.iter()).enumerate() {
+                    let (Some(template), true) = (entry.template, visible[index]) else {
+                        continue;
+                    };
+                    let colour = [0, 1, 2].map(|i| template.color[i] * keep[index] + tint[index][i]);
+                    let instance = EvaluatedInstance {
+                        owner,
+                        index: u32::try_from(index).unwrap_or(u32::MAX),
+                        source: owner,
+                        kind: ObjectKindTag::TextClones,
+                        world: *clone,
+                        bounds: mesh.bounds(),
+                        drawable: Some(Drawable {
+                            key: MeshKey::Polygon(mesh.id()),
+                            color: shown.get(index).map_or(colour, |&v| value_colour(v)),
+                            ..template
+                        }),
+                        pick: PickShape::Mesh(mesh.id()),
+                        materials,
+                        unlit: 0,
+                    };
+                    if let Some(b) = instance.bounds.filter(|b| !b.is_empty()) {
+                        let b = b.transformed(&(inverse * instance.world));
+                        bounds = Some(bounds.map_or(b, |all| all.union(b)));
+                    }
+                    instances.push(instance);
+                }
+            } else {
+                // A Matrix: its shown placements' extent.
+                for (clone, _) in clones.iter().zip(visible.iter()).filter(|(_, v)| **v) {
+                    let p = inverse.transform_point3(clone.w_axis.truncate());
+                    let b = Aabb { min: p, max: p };
+                    bounds = Some(bounds.map_or(b, |all| all.union(b)));
+                }
+            }
+        }
+        for index in (0..placements.len()).filter(|_| !matrix && text.is_none()) {
             // A hidden clone is not drawn, picked, rendered or baked.
             if !visible[index] {
                 continue;
@@ -1652,7 +1822,14 @@ fn build_instances(
             clones
                 .iter()
                 .zip(keep.iter().zip(tint.iter()))
-                .map(|(&m, (&k, &t))| (m, k, t)),
+                .zip(uvs.iter().zip(visible.iter()))
+                .map(|((&world, (&keep, &tint)), (&uv, &visible))| Final {
+                    world,
+                    keep,
+                    tint,
+                    uv,
+                    visible,
+                }),
         );
         final_ranges.push((owner, from..finals.len()));
         nodes[at].bounds = bounds;
@@ -2249,7 +2426,9 @@ fn pick_shape(kind: &ObjectKind) -> PickShape {
         | ObjectKind::Spline { .. }
         // A plugin's mesh is set during evaluation.
         | ObjectKind::Plugin(_) => PickShape::None,
-        ObjectKind::Cloner { .. } => PickShape::Clones,
+        ObjectKind::Cloner { .. } | ObjectKind::TextClones { .. } => PickShape::Clones,
+        // Picked in the Object Manager (its placements are drawn over the view).
+        ObjectKind::Matrix { .. } => PickShape::None,
         // Picked by its lines (set during evaluation).
         ObjectKind::PlainEffector { .. }
         | ObjectKind::RandomEffector { .. }
@@ -3724,6 +3903,8 @@ mod tests {
                 | K::Environment
                 | K::Polygon
                 | K::Cloner
+                | K::Matrix
+                | K::TextClones
                 | K::PlainEffector
                 | K::RandomEffector
                 | K::PictureEffector
@@ -4765,6 +4946,122 @@ mod tests {
         );
         let colour = eval.instances()[1].drawable.unwrap().color;
         assert!(colour[2] < colour[0], "orange-ish: {colour:?}");
+    }
+
+    #[test]
+    fn a_matrix_places_a_cloners_clones_and_text_clones_move_letter_by_letter() {
+        use grid4d_geom::{
+            cloner::{Cloner, Distribution, GridArray, Layout, Surface},
+            effector as e,
+            field::Interpolation,
+        };
+        use grid4d_scene::{EffectorType, MatrixShow, TextClones, TextPieces};
+        let mut doc = Document::new("matrix");
+        let lift = doc
+            .scene
+            .insert(Node::new("Plain", ObjectKindTag::PlainEffector.default_kind()));
+        let matrix = doc.scene.insert(Node::new(
+            "Matrix",
+            ObjectKind::Matrix {
+                cloner: Cloner {
+                    layout: Layout::Grid(GridArray {
+                        count: [5, 1, 5],
+                        ..GridArray::default()
+                    }),
+                    ..Cloner::default()
+                },
+                object: None,
+                effectors: vec![lift],
+                show: MatrixShow::Axes,
+                size: 10.0,
+            },
+        ));
+        let cloner = doc.scene.insert(Node::new(
+            "Cloner",
+            ObjectKind::Cloner {
+                cloner: Cloner {
+                    layout: Layout::Object(Surface {
+                        distribution: Distribution::Vertex,
+                        ..Surface::default()
+                    }),
+                    ..Cloner::default()
+                },
+                object: Some(matrix),
+                effectors: Vec::new(),
+            },
+        ));
+        doc.scene
+            .insert_child(cloner, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let placed: Vec<Mat4> = eval.matrix_placements(matrix).collect();
+        assert_eq!(placed.len(), 25);
+        assert!(
+            eval.instances().iter().all(|c| c.owner == cloner),
+            "a Matrix makes no instances"
+        );
+        assert_eq!(eval.instances().len(), 25, "one clone on each placement");
+        for (clone, at) in eval.instances().iter().zip(&placed) {
+            assert!(clone.world.w_axis.abs_diff_eq(at.w_axis, 1e-3));
+            assert!(
+                (clone.world.w_axis.y - 100.0).abs() < 1e-3,
+                "lifted by the Matrix's effector"
+            );
+        }
+        assert!(node(&eval, matrix).bounds.is_some(), "framed by its placements");
+
+        // Text Clones of "AB C": three letters, a Step effector lifting each
+        // more than the one before.
+        let mut doc = Document::new("text clones");
+        let mut step = ObjectKind::new_effector(EffectorType::Step(e::StepEffector {
+            curve: Interpolation::Linear,
+            reverse: false,
+        }));
+        if let ObjectKind::Effector { effector, .. } = &mut step {
+            effector.position = Vec3::new(0.0, 100.0, 0.0);
+        }
+        let step = doc.scene.insert(Node::new("Step", step));
+        let mut settings = TextClones::default();
+        settings.text.text = "AB C".into();
+        settings.pieces = TextPieces::Letters;
+        let text = doc.scene.insert(Node::new(
+            "Title",
+            ObjectKind::TextClones {
+                clones: settings.clone(),
+                effectors: vec![step],
+            },
+        ));
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let pieces = crate::text_clones::pieces(&settings);
+        let letters: Vec<_> = eval.instances().iter().filter(|c| c.owner == text).collect();
+        assert_eq!(letters.len(), 3);
+        for (i, (letter, (mesh, pivot))) in letters.iter().zip(&pieces).enumerate() {
+            let lifted = *pivot + Vec3::Y * 50.0 * i as f32;
+            assert!(letter.world.w_axis.truncate().abs_diff_eq(lifted, 1e-3), "{i}");
+            // Its own piece, which the renderer finds in the evaluated meshes.
+            let Some(MeshKey::Polygon(id)) = letter.drawable.map(|d| d.key) else {
+                panic!("a polygon piece");
+            };
+            let shown = eval.mesh(id).unwrap();
+            assert_eq!(shown.mesh().point_count(), mesh.mesh().point_count());
+        }
+        assert_eq!(node(&eval, text).pick, PickShape::Clones);
+        // The pieces are made again only when the text changes.
+        let first = letters[0].drawable.map(|d| d.key);
+        doc.scene.get_mut(text).unwrap().data.transform.position = Vec3::X * 10.0;
+        eval.update(&doc.scene);
+        assert_eq!(
+            eval.instances()[0].drawable.map(|d| d.key),
+            first,
+            "moved: the same meshes"
+        );
+        if let ObjectKind::TextClones { clones, .. } = &mut doc.scene.get_mut(text).unwrap().data.kind {
+            clones.pieces = TextPieces::Words;
+        }
+        eval.update(&doc.scene);
+        assert_eq!(eval.instances().len(), 2, "two words");
     }
 
     #[test]

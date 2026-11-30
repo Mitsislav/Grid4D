@@ -305,6 +305,9 @@ pub enum Input<'a> {
     /// Along Spline's curve: its points (already in the cloner's space) and
     /// whether it closes.
     Curve(&'a [Vec3], bool),
+    /// Object mode on a Matrix (step 18.6): its placements, already in the
+    /// cloner's space, and their UVs.
+    Placements(&'a [Mat4], &'a [Vec2]),
 }
 
 /// Buffers [`Cloner::placements`] reuses.
@@ -436,6 +439,11 @@ impl Cloner {
         match (self.layout, input) {
             (Layout::Object(layout), Input::Surface(mesh, to_cloner)) => {
                 surface_placements(mesh, to_cloner, layout, scratch, out, uvs);
+            }
+            (Layout::Object(_), Input::Placements(placements, layout_uvs)) => {
+                let max = Self::MAX_COUNT as usize;
+                out.extend(placements.iter().take(max));
+                uvs.extend((0..out.len()).map(|i| layout_uvs.get(i).copied().unwrap_or(Vec2::ZERO)));
             }
             (Layout::AlongSpline(layout), Input::Curve(points, closed)) => {
                 spline_placements(layout, points, closed, &mut scratch.lengths, out, uvs);

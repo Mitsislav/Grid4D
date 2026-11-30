@@ -1,10 +1,11 @@
 //! Picking clones into a Clone Selection (step 18.4,
 //! `docs/reference/mograph-cloner-2.md`): while a Cloner's Clone Selection
 //! tag is selected in Model mode, clicks and Rectangle Selection frames pick
-//! its clones instead of objects, and the selected clones are marked.
+//! its clones instead of objects, and the selected clones are marked. Also
+//! the Matrix objects' placements drawn over the view (step 18.6).
 
 use egui::{Painter, Pos2, Rect, Stroke};
-use grid4d_scene::{Document, NodeId, ObjectKindTag, Tag, TagKind, Tags as _};
+use grid4d_scene::{Document, MatrixShow, NodeId, ObjectKind, ObjectKindTag, Tag, TagKind, Tags as _};
 
 use super::{ViewportPanel, project};
 use crate::{
@@ -73,6 +74,52 @@ impl ViewportPanel {
             last = Some(clone.index);
             if let Some(at) = project(&view_proj, rect, clone.world.w_axis.truncate()) {
                 ring(painter, at, palette.highlight);
+            }
+        }
+    }
+}
+
+impl ViewportPanel {
+    /// Every shown Matrix's placements (step 18.6): small axes of its Size,
+    /// or dots, as its Show says.
+    pub(super) fn paint_matrices(&self, painter: &Painter, rect: Rect, doc: &Document) {
+        if !self.filter.shows_object(ObjectKindTag::Matrix) {
+            return;
+        }
+        let view_proj = self.camera.view_projection(rect.aspect_ratio());
+        let palette = theme::view_palette();
+        for node in self
+            .evaluated
+            .nodes()
+            .iter()
+            .filter(|n| n.kind == ObjectKindTag::Matrix)
+        {
+            let Some(ObjectKind::Matrix { show, size, .. }) = doc.scene.get(node.id).map(|n| &n.data.kind) else {
+                continue;
+            };
+            for placed in self.evaluated.matrix_placements(node.id) {
+                let at = placed.w_axis.truncate();
+                let Some(origin) = project(&view_proj, rect, at) else {
+                    continue;
+                };
+                match show {
+                    MatrixShow::None => {}
+                    MatrixShow::Points => {
+                        painter.circle_filled(origin, 2.5, palette.axis_y);
+                    }
+                    MatrixShow::Axes => {
+                        for (axis, colour) in [
+                            (placed.x_axis, palette.axis_x),
+                            (placed.y_axis, palette.axis_y),
+                            (placed.z_axis, palette.axis_z),
+                        ] {
+                            let tip = at + axis.truncate().normalize_or_zero() * *size;
+                            if let Some(tip) = project(&view_proj, rect, tip) {
+                                painter.line_segment([origin, tip], Stroke::new(1.5, colour));
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -758,6 +758,39 @@ fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
                 c.disc(dot, 0.06);
             }
         }
+        ObjectKindTag::Matrix => {
+            // A grid of small axes.
+            for (x, y) in [(0.2, 0.3), (0.55, 0.3), (0.2, 0.7), (0.55, 0.7)] {
+                c.line((x, y), (x + 0.25, y));
+                c.line((x, y), (x, y - 0.22));
+                c.disc((x, y), 0.05);
+            }
+        }
+        ObjectKindTag::TextClones => {
+            // Two block letters, the second lifted.
+            let t = [
+                (0.08, 0.3),
+                (0.46, 0.3),
+                (0.46, 0.42),
+                (0.33, 0.42),
+                (0.33, 0.9),
+                (0.21, 0.9),
+                (0.21, 0.42),
+                (0.08, 0.42),
+            ];
+            c.fill_with(&t, soft);
+            c.polyline(&t, true);
+            let l = [
+                (0.58, 0.1),
+                (0.7, 0.1),
+                (0.7, 0.58),
+                (0.92, 0.58),
+                (0.92, 0.7),
+                (0.58, 0.7),
+            ];
+            c.fill_with(&l, soft);
+            c.polyline(&l, true);
+        }
         ObjectKindTag::Cloner => {
             // Three squares in a rising row: one shape, repeated.
             for i in 0..3 {

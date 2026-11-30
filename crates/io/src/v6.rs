@@ -85,6 +85,15 @@ const NEW_VALUES: &[NewValue] = &[
         field: "type",
         value: "clone_selection",
     },
+    // Step 18.6: the Matrix and Text Clones.
+    NewValue {
+        field: "type",
+        value: "matrix",
+    },
+    NewValue {
+        field: "type",
+        value: "text_clones",
+    },
     // Step 18.5: the nine new effectors.
     NewValue {
         field: "type",
