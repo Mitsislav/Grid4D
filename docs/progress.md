@@ -13,9 +13,9 @@ solved them. Newest steps at the bottom of each phase.
 | | |
 |-|-|
 | Current phase | 18 — Fields and motion graphics 2 (v1.4): started 2026-11-29 |
-| Last step done | 18.7 — Fracture (2026-11-30) |
-| Next step | 18.8 — the history cache, Delay and Trails |
-| Tests | 1115 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Last step done | 18.8 — the history of earlier frames: Delay, Decay, Trails (2026-12-01) |
+| Next step | 18.9 — the motion-graphics manual with pictures, acceptance, budget, release v1.4 |
+| Tests | 1119 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
 
@@ -3582,6 +3582,7 @@ risks R5 – R8 go with it.
 | 18.5 | The effectors 2. One new kind, `ObjectKind::Effector { effector, fields, effect: EffectorType }`, for nine effectors with the Plain effector's shared settings: **Picture** (a texture's channel at each clone's UV or flat under the effector scales the change; its colours colour the clones — `GreyPicture` now keeps colours), **Formula** (a formula layer multiplying the field list), **Step** (a curve from the first clone to the last), **Time** (the change times the seconds; keeps the scene animated), **Look At** (turns clones' Z towards a target or the effector, Y up, blended by the amount), **Spacing** (`grid4d_geom::spacing`: push apart in passes, shrink, or hide, over a neighbour grid of cells sorted by key — no allocation once grown, deterministic), **Volume** (inside or outside a linked mesh by ray parity), **Along Spline** (by index or by the field value, aligned), **Copy From** (another Cloner's final clones, offset and wrapping, placement and colour; Cloners now built deepest first, then in Object Manager order). Their rows, icons, toolbar buttons and tooltips; `.g4d` v7 kinds `*_effector` (links by index before their field objects; refused in v6); golden fixtures, a property test, a hand-computed evaluation test, random-command case, 34 Greek texts, the manual's §15.7 | 1102 |
 | 18.6 | Matrix and Text Clones. `ObjectKind::Matrix` (a Cloner's layout and effector list without shapes; Show Axes / Points / None, Size) built before Cloners each evaluation; its placements (with colour, UV, visibility) serve a Cloner's Object mode (`cloner::Input::Placements`) and Copy From, drawn over the view (`paint_matrices`), framed by their extent. `ObjectKind::TextClones` (a Text's and an Extrude's settings, Clones are Letters / Words / Lines / All): `grid4d_text::text_letters` gives each letter's contours, word and line; the pieces are extruded about the bottom centre of their outline, cached per object until the settings change, drawn and picked as its clones under its effectors. Make Editable / Current State: a Null of Nulls (Matrix), a Null of polygon pieces (Text Clones). `.g4d` v7 kinds `matrix`, `text_clones` (refused in v6); golden fixtures, a property test, evaluation and Make Editable tests, random-command case, 9 Greek texts, the manual's §15.8 | 1108 |
 | 18.7 | Fracture. `grid4d_geom::fracture`: connected parts (faces sharing a point), random centres, Voronoi cells (a box clipped by every bisector, shrunk by the gap, welded closed), `cut` through the exact Boolean's Intersect with the face origins splitting outer and inner faces (inner faces box-mapped), `volume`. `ObjectKind::Fracture` (Children / Connected Parts / Cells; Random or Object's Points centres; Gap; Inner Material; Select Inner Faces; effectors): its children gathered apart and hidden, the pieces cut once per inputs and kept with the Text Clones' pieces, drawn as clones (outer part, inner part in the inner material's colour and surface), under effectors, bodies with a Rigid Body tag. Make Editable: one polygon object per piece, inner faces selected. `.g4d` v7 kind `fracture` (refused in v6); golden fixtures, property test, the slab's 100 cells keep its volume to 0.01 %, garbage never panics, evaluation and Make Editable tests, random-command case, 10 Greek texts, the manual's §15.9 | 1115 |
+| 18.8 | Time-dependent results. `grid4d_geom::follow` (Blend, Average, Spring with fixed sub-steps); field modifiers Delay and Decay that remember their values (`ResolvedSource::Memory`, `Scratch::memories`). `grid4d_eval::History` / `HistoryFrame` (frames from the start, stepped by evaluating each with the frame before; `needs_history`); `EvaluatedScene::{set_history, recorded}`. The **Delay** effector (`EffectorType::Delay`, last in the list: clones follow their target late or spring after it; which parts by its switches). **Trails** (`ObjectKind::Trails`: Paths over the recorded frames, the last N, every Step; Connect through clones now; Smooth), drawn and picked as a curve, made editable into a spline. `ui::history_cache::HistoryCache` in editor state, advanced by the viewport within 8 ms a refresh, dropped on any change; renders, Make Editable and Current State step their own. `.g4d` v7 kinds `delay_effector`, `trails`, modifier types `delay`, `decay` (refused in v6); golden fixtures, a property test, history, cache and evaluation tests, random-command case, 16 Greek texts, the manual's §15.10 | 1119 |
 
 **18.1 — Specs, the format version 7, the motion-graphics budget**
 
@@ -3822,6 +3823,29 @@ risks R5 – R8 go with it.
   faces.
 - **Kept for later:** R9's fallback while cutting, the inner faces' pictures
   and their material after Make Editable, an end-to-end Dynamics test.
+
+**18.8 — The history: Delay, Decay, Trails**
+
+*Problems and solutions:*
+- **One frame from the one before.** An evaluation reads what the frame
+  before recorded (a Delay effector's clones, a layer's values, Trails'
+  positions) and records its own; a `History` is the list of those records,
+  stepped by evaluating each frame in turn with a scratch evaluation. The
+  same frames always give the same result, so the editor's cache, a render
+  and Make Editable each step their own and agree.
+- **Remembering layers in a stateless sampler.** Field sampling is a pure
+  function; a Delay or Decay layer becomes a `Memory` source carrying its
+  values of the frame before, and the sampler hands its new values back in
+  its scratch buffers for the record.
+- **Trails need the clones.** They are made in a pass after the clones are
+  built, so generators (built earlier, during the walk) cannot take them
+  live; Make Editable gives the spline instead (the spec says so).
+- **A spring at an unknown rate.** An evaluation without the document's rate
+  stepped one second per frame (the spring flew off in the first test); an
+  unknown rate now counts as 30 frames a second.
+- **Kept for later:** the status bar's progress while stepping, a quaternion
+  spring for turns, remembering layers in deformers' lists, live Trails in
+  generators.
 
 ---
 

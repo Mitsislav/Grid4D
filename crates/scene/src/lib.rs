@@ -67,7 +67,7 @@ pub use lens::{Lens, ShutterPosition};
 pub use light::{AreaShape, Falloff, LightDetails, LightShadow, LightType, LinkMode, Linking};
 pub use material::{Channel, Material, MaterialId, Materials, PictureChannel, TextureSlot};
 pub use mesh::{ComponentState, Components, MeshHandle, MeshId};
-pub use mograph::{CellPoints, Fracture, FractureMode, MatrixShow, TextClones, TextPieces};
+pub use mograph::{CellPoints, Fracture, FractureMode, MatrixShow, TextClones, TextPieces, TrailMode, Trails};
 pub use node::{CAMERA_MARKER_SIZE, LIGHT_MARKER_RADIUS, Node, NodeData, NodeId, ObjectKind, ObjectKindTag};
 pub use param::{ObjectParam, ParamUnit};
 pub use plugin::{PluginObject, PluginValue};

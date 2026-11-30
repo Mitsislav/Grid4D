@@ -38,7 +38,7 @@ Point Offsets. Version 6 is frozen (Grid4D 1.3), so 1.4 writes **version
 | 18.5 | the **Picture**, **Formula**, **Step**, **Time**, **Look At**, **Spacing**, **Volume**, **Along Spline**, **Copy From** effectors (`*_effector`, the shared settings in `effector`), done | new kinds (refused in version 6); links by index, written before their field objects |
 | 18.6 | **Matrix** and **Text Clones** (`matrix`, `text_clones`), done | new kinds (refused) |
 | 18.7 | **Fracture** (`fracture`; its inner material by index), done | a new kind (refused) |
-| 18.8 | the **Delay** effector, the **Delay** and **Decay** field layers, **Trails** | new kinds and layer types (refused) |
+| 18.8 | the **Delay** effector (`delay_effector`, `follow`), the **Delay** and **Decay** field layers (modifier types `delay`, `decay`), **Trails** (`trails`), done | new kinds and layer types (refused) |
 
 New keyable parameters (a field's size, an effector's strength) are new
 values of a track's parameter name; each is listed with its step.

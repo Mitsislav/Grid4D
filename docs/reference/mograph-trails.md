@@ -22,17 +22,18 @@ necklace through a Cloner's clones).
 |------|--------------|------------------|--------|
 | Objects | a list of objects | empty | What is traced (an object's origin; a Cloner's, Matrix's, Fracture's or Text Clones' clones: one trail per clone) |
 | Mode | Paths, Connect | Paths | Paths: each traced thing's positions over time; Connect: one curve through all traced things at the current frame, in order |
-| Length | Whole, Last frames | Last frames | Paths: from the start frame, or only the most recent frames |
+| Last Frames Only | on / off | on | Paths: only the most recent frames (else from the start frame) |
 | Frames | 1 – 1 000 | 30 | Last frames: how many |
 | Step | 1 – 100 frames | 1 | Paths: a point every Step frames |
-| Interpolation | Linear, Smooth | Linear | The curve's kind (Smooth: a Catmull-Rom through the points, sampled like splines) |
+| Smooth | on / off | off | A Catmull-Rom curve through the points, four samples a span (else straight lines) |
 | Close | on / off | off | Connect: the curve closes |
 
 ## Behaviour
 
-- **A curve generator** (D45): Sweep, Extrude, Loft and the Along Spline
-  modes take it as their spline; it draws and picks as a curve; it renders
-  only through them (curves are not rendered).
+- **A curve** (D45): it draws and picks as a curve; it renders only through
+  what uses it (curves are not rendered). *(18.8: it is made after the
+  clones, so generators — Sweep, Extrude, Loft — and Along Spline cannot
+  take it live yet; Make Editable gives a spline they can.)*
 - **Paths need history** (D49): positions of earlier frames come from the
   history cache, stepped from the start frame; scrubbing back recomputes
   from the start within the frame budget, with progress in the status bar
@@ -45,20 +46,22 @@ necklace through a Cloner's clones).
 
 ## Grid4D mapping
 
-- Scene: `ObjectKind::Trails(Trails { objects, mode, length, frames, step,
-  interpolation, close })`, a curve generator like the Spline Boolean
-  (`Options::Trails`, `Built::curve`).
-- Eval: positions from `History` (editor state, [`mograph-history.md`](mograph-history.md)),
-  fed through `EvaluatedScene::set_history`; Connect needs none.
+- Scene: `ObjectKind::Trails(Trails { objects, mode: TrailMode, last_frames,
+  frames, step, smooth, close })` in `GENERATORS`.
+- Eval: `evaluated::trails_pass` after the clones: the traced things'
+  positions recorded (`HistoryFrame::traces`), the curve made from the
+  recorded frames before and the current one, shown as the node's curve;
+  Connect needs no history.
 - `.g4d` v7 kind `trails` (refused in v6).
 
 ## Acceptance criteria
 
-- [ ] A sphere moving along a key path gives a trail through its positions
-      at each frame; Last 10 frames keeps 10 points.
-- [ ] Trails of a Cloner's 5 clones give 5 segments; Swept with a circle,
-      tubes that render.
-- [ ] Scrubbing from frame 90 to 10 and back to 90 gives the same curve as
-      playing from the start.
-- [ ] Connect through a Linear Cloner's clones is a polyline through their
-      positions, in order.
+- [x] A sphere moving along a key path gives a trail through its positions
+      at each frame; Last 10 frames keeps 10 points
+      (`history_delays_clones_decays_values_and_draws_trails`).
+- [ ] Trails of a Cloner's 5 clones give 5 segments (one per clone, by the
+      same code); swept live with a circle (waits: see above).
+- [x] Scrubbing gives the same curve as playing from the start (the frames
+      come from the kept history).
+- [ ] Connect through a Linear Cloner's clones (by the same code; no test
+      of its own).

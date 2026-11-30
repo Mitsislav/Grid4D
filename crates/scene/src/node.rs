@@ -175,6 +175,9 @@ pub enum ObjectKind {
         clones: crate::TextClones,
         effectors: Vec<NodeId>,
     },
+    /// Curves along the paths traced objects or clones took, or through
+    /// them (step 18.8, `docs/reference/mograph-trails.md`).
+    Trails(crate::Trails),
     /// Its children split into pieces that are clones (step 18.7,
     /// `docs/reference/mograph-fracture.md`): `source` gives cells' centres
     /// (Object's Points), `inner` the material of the faces cells make.
@@ -306,6 +309,7 @@ pub enum ObjectKindTag {
     Matrix,
     TextClones,
     Fracture,
+    Trails,
     PlainEffector,
     RandomEffector,
     PictureEffector,
@@ -317,6 +321,7 @@ pub enum ObjectKindTag {
     VolumeEffector,
     AlongSplineEffector,
     CopyFromEffector,
+    DelayEffector,
     LinearField,
     SphereField,
     BoxField,
@@ -355,7 +360,7 @@ pub enum ObjectKindTag {
 }
 
 impl ObjectKindTag {
-    pub const ALL: [Self; 72] = [
+    pub const ALL: [Self; 74] = [
         Self::Null,
         Self::Cube,
         Self::Sphere,
@@ -385,6 +390,7 @@ impl ObjectKindTag {
         Self::Matrix,
         Self::TextClones,
         Self::Fracture,
+        Self::Trails,
         Self::PlainEffector,
         Self::RandomEffector,
         Self::PictureEffector,
@@ -396,6 +402,7 @@ impl ObjectKindTag {
         Self::VolumeEffector,
         Self::AlongSplineEffector,
         Self::CopyFromEffector,
+        Self::DelayEffector,
         Self::LinearField,
         Self::SphereField,
         Self::BoxField,
@@ -444,7 +451,7 @@ impl ObjectKindTag {
 
     /// Generators: objects that build their geometry from their children (the
     /// Cloner repeats them).
-    pub const GENERATORS: [Self; 15] = [
+    pub const GENERATORS: [Self; 16] = [
         Self::SubdivisionSurface,
         Self::Extrude,
         Self::Lathe,
@@ -460,11 +467,12 @@ impl ObjectKindTag {
         Self::Matrix,
         Self::TextClones,
         Self::Fracture,
+        Self::Trails,
     ];
 
     /// Effectors: objects that change a Cloner's clones (the "Create ▸ Effector"
     /// family).
-    pub const EFFECTORS: [Self; 11] = [
+    pub const EFFECTORS: [Self; 12] = [
         Self::PlainEffector,
         Self::RandomEffector,
         Self::PictureEffector,
@@ -476,6 +484,7 @@ impl ObjectKindTag {
         Self::VolumeEffector,
         Self::AlongSplineEffector,
         Self::CopyFromEffector,
+        Self::DelayEffector,
     ];
 
     /// Field objects (the "Create ▸ Field" family): shapes, then sources.
@@ -553,6 +562,8 @@ impl ObjectKindTag {
             Self::Matrix => "Matrix",
             Self::TextClones => "Text Clones",
             Self::Fracture => "Fracture",
+            Self::Trails => "Trails",
+            Self::DelayEffector => "Delay",
             Self::PlainEffector => "Plain",
             Self::RandomEffector => "Random",
             Self::PictureEffector => "Picture",
@@ -757,6 +768,10 @@ impl ObjectKindTag {
                 copy: grid4d_geom::effector::CopyFrom::default(),
                 source: None,
             }),
+            Self::DelayEffector => {
+                ObjectKind::new_effector(crate::EffectorType::Delay(grid4d_geom::follow::Follow::default()))
+            }
+            Self::Trails => ObjectKind::Trails(crate::Trails::default()),
             // docs/reference/field-basics.md: 200 cm shapes fading from the
             // centre; field-sources.md for the sources.
             Self::LinearField
@@ -982,6 +997,7 @@ impl ObjectKind {
             Self::Matrix { .. } => ObjectKindTag::Matrix,
             Self::TextClones { .. } => ObjectKindTag::TextClones,
             Self::Fracture { .. } => ObjectKindTag::Fracture,
+            Self::Trails(_) => ObjectKindTag::Trails,
             Self::PlainEffector { .. } => ObjectKindTag::PlainEffector,
             Self::RandomEffector { .. } => ObjectKindTag::RandomEffector,
             Self::Effector { effect, .. } => match effect {
@@ -994,6 +1010,7 @@ impl ObjectKind {
                 crate::EffectorType::Volume { .. } => ObjectKindTag::VolumeEffector,
                 crate::EffectorType::AlongSpline { .. } => ObjectKindTag::AlongSplineEffector,
                 crate::EffectorType::CopyFrom { .. } => ObjectKindTag::CopyFromEffector,
+                crate::EffectorType::Delay(_) => ObjectKindTag::DelayEffector,
             },
             Self::Field { field, .. } => field_tag(field),
             Self::Bend(_) => ObjectKindTag::Bend,
@@ -1049,6 +1066,7 @@ impl ObjectKind {
             | Self::Instance { .. }
             | Self::Matrix { .. }
             | Self::TextClones { .. }
+            | Self::Trails(_)
             | Self::Cube { .. }
             | Self::Sphere { .. }
             | Self::Cylinder { .. }
@@ -1312,6 +1330,7 @@ impl ObjectKind {
             | Self::Matrix { .. }
             | Self::TextClones { .. }
             | Self::Fracture { .. }
+            | Self::Trails(_)
             // A plugin's mesh: evaluation knows its extent.
             | Self::Plugin(_)
             // At infinity: no extent.

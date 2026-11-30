@@ -136,5 +136,5 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 18.5 | [`mograph-effectors-2.md`](mograph-effectors-2.md) — shared effector parameters; Picture, Formula, Step, Time, Look At, Spacing, Volume, Along Spline, Copy From; the names reviewed (R8) | implemented 2026-11-30 (18.5; link outlines later) |
 | 18.6 | [`mograph-matrix-text.md`](mograph-matrix-text.md) — the Matrix (placements only) and Text Clones (letters, words or lines as extruded clones) | implemented 2026-11-30 (18.6; Matrix picked in the Object Manager) |
 | 18.7 | [`mograph-fracture.md`](mograph-fracture.md) — pieces from children, connected parts or Voronoi cells (cut exactly), inner faces, Dynamics | implemented 2026-11-30 (18.7; R9 fallback and inner pictures later) |
-| 18.8 | [`mograph-history.md`](mograph-history.md) — the history cache, the Delay effector, Delay and Decay field layers | draft 2026-11-29 |
-| 18.8 | [`mograph-trails.md`](mograph-trails.md) — Trails: paths of objects and clones, or clones joined, as a curve generator | draft 2026-11-29 |
+| 18.8 | [`mograph-history.md`](mograph-history.md) — the history cache, the Delay effector, Delay and Decay field layers | implemented 2026-12-01 (18.8; layers in effectors' lists) |
+| 18.8 | [`mograph-trails.md`](mograph-trails.md) — Trails: paths of objects and clones, or clones joined, as a curve generator | implemented 2026-12-01 (18.8; live generator input later) |

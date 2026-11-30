@@ -333,6 +333,10 @@ const fn create_tooltip(tag: ObjectKindTag) -> &'static str {
         ObjectKindTag::VolumeEffector => key("Add Volume effector: changes the clones inside an object"),
         ObjectKindTag::AlongSplineEffector => key("Add Along Spline effector: moves the clones onto a spline"),
         ObjectKindTag::CopyFromEffector => key("Add Copy From effector: gives the clones another Cloner's placements"),
+        ObjectKindTag::DelayEffector => {
+            key("Add Delay effector: the clones follow their effectors late, or with a spring")
+        }
+        ObjectKindTag::Trails => key("Add Trails: curves along the paths objects or clones travel"),
         ObjectKindTag::LinearField
         | ObjectKindTag::SphereField
         | ObjectKindTag::BoxField

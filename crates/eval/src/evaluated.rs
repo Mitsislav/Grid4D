@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use grid4d_geom::{
     BitSet,
     cloner::{self, Layout},
@@ -210,6 +210,10 @@ pub struct EvaluatedScene {
     /// Each Text Clones object's pieces, built again only when its settings
     /// change (step 18.6).
     text_meshes: HashMap<NodeId, crate::text_clones::TextMeshes>,
+    /// The earlier frames time-dependent objects read (step 18.8), and what
+    /// this evaluation recorded of its own frame.
+    history: Option<std::sync::Arc<crate::History>>,
+    recorded: crate::HistoryFrame,
     /// The visible splines' sampled curves, by id (drawing and picking).
     curves: HashMap<CurveId, CurveHandle>,
     /// Each spline's curve, sampled again only when the spline changes.
@@ -335,6 +339,27 @@ impl EvaluatedScene {
             self.pictures.set_fps(fps);
             self.revision = None;
         }
+    }
+
+    /// The earlier frames Delay effectors, Delay and Decay layers and
+    /// Trails read (step 18.8); `None`: each frame on its own (clones at
+    /// their targets, trails of the current frame only).
+    pub fn set_history(&mut self, history: Option<std::sync::Arc<crate::History>>) {
+        let same = match (&self.history, &history) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || **a == **b,
+            _ => false,
+        };
+        if !same {
+            self.history = history;
+            self.revision = None;
+        }
+    }
+
+    /// What the last update recorded of its frame for the frames after it.
+    #[must_use]
+    pub const fn recorded(&self) -> &crate::HistoryFrame {
+        &self.recorded
     }
 
     /// The pictures handed in by [`set_pictures`](Self::set_pictures).
@@ -890,9 +915,19 @@ impl EvaluatedScene {
         // Clones follow their Cloner where animation, Target tags and the
         // simulation put it.
         self.instances.clear();
+        self.recorded.clear();
+        let previous = self
+            .history
+            .as_deref()
+            .and_then(|h| h.frame((self.frame as i32).saturating_sub(1)));
+        let timing = Timing {
+            fps: self.pictures.fps(),
+            previous,
+        };
         build_instances(
             scene,
             (self.frame, self.seconds(), self.field_preview),
+            (&timing, &mut self.recorded),
             &self.pictures,
             &mut self.nodes,
             (&self.meshes, &self.curves, &self.text_meshes),
@@ -902,6 +937,14 @@ impl EvaluatedScene {
         );
         // Fields that read the time change every frame.
         self.animated |= self.cloning.timed;
+        // Trails of paths and connected clones (step 18.8).
+        self.animated |= trails_pass(
+            scene,
+            self.frame,
+            self.history.as_deref(),
+            (&mut self.nodes, &self.instances, &mut self.curves),
+            &mut self.recorded,
+        );
         // Simulated clones where the simulation put them.
         crate::overrides::apply_clones(&self.overrides, &mut self.instances, &mut self.nodes);
         // What Instances show again, the clones included.
@@ -1155,6 +1198,21 @@ struct Cloning {
     pub(crate) timed: bool,
 }
 
+/// What time-dependent effectors and layers need (step 18.8): the frame
+/// rate, and what the frame before recorded (none: the first frame, or no
+/// history).
+struct Timing<'a> {
+    fps: u32,
+    previous: Option<&'a crate::HistoryFrame>,
+}
+
+impl Timing<'_> {
+    /// Seconds per frame (30 frames a second when the rate is unknown).
+    fn dt(&self) -> f32 {
+        1.0 / if self.fps == 0 { 30 } else { self.fps } as f32
+    }
+}
+
 /// A clone as built: where it is (world space), its colour as `c × keep +
 /// tint`, its UV and whether it shows.
 #[derive(Clone, Copy, Debug)]
@@ -1188,8 +1246,210 @@ enum Act {
     Along(grid4d_geom::effector::AlongSplineEffector, std::ops::Range<usize>, bool),
     /// The source's clones in `finals`.
     Copy(grid4d_geom::effector::CopyFrom, std::ops::Range<usize>),
+    /// The placements before it, arriving late (step 18.8).
+    Delay(grid4d_geom::follow::Follow),
     /// A missing link: nothing.
     Nothing,
+}
+
+/// One frame of a Delay effector's clone: from `before` towards `target`
+/// (Average: the mean of its targets over the last frames, read from the
+/// history).
+fn delayed(
+    follow: &grid4d_geom::follow::Follow,
+    before: &crate::history::DelayState,
+    target: (Vec3, Vec3, Quat),
+    timing: &Timing<'_>,
+    _key: (NodeId, NodeId),
+    _index: usize,
+) -> crate::history::DelayState {
+    let dt = timing.dt();
+    let goal = match follow.mode {
+        // The targets so far are averaged by the step itself: the mean of
+        // the last frames' targets, kept as a running mean.
+        grid4d_geom::follow::FollowMode::Average => {
+            let n = follow.frames.clamp(1, grid4d_geom::follow::Follow::MAX_FRAMES) as f32;
+            (
+                before.position + (target.0 - before.position) / n,
+                before.scale + (target.1 - before.scale) / n,
+                before.rotation.slerp(target.2, 1.0 / n),
+            )
+        }
+        grid4d_geom::follow::FollowMode::Blend | grid4d_geom::follow::FollowMode::Spring => target,
+    };
+    if follow.mode == grid4d_geom::follow::FollowMode::Average {
+        return crate::history::DelayState {
+            position: goal.0,
+            scale: goal.1,
+            rotation: goal.2.normalize(),
+            velocity: Vec3::ZERO,
+            scale_velocity: Vec3::ZERO,
+            target,
+        };
+    }
+    let (position, velocity) = follow.step(before.position, before.velocity, goal.0, dt);
+    let (scale, scale_velocity) = follow.step(before.scale, before.scale_velocity, goal.1, dt);
+    // Turns blend (a spring's share for its stiffness).
+    let share = match follow.mode {
+        grid4d_geom::follow::FollowMode::Spring => (follow.strength * 0.5).clamp(0.0, 1.0),
+        _ => follow.strength.clamp(0.0, 1.0),
+    };
+    let to = if before.rotation.dot(goal.2) < 0.0 {
+        -goal.2
+    } else {
+        goal.2
+    };
+    crate::history::DelayState {
+        position,
+        scale,
+        rotation: before.rotation.slerp(to, share).normalize(),
+        velocity,
+        scale_velocity,
+        target,
+    }
+}
+
+/// Trails (step 18.8): each Trails object's traced things where they are
+/// now are recorded, and its curve made — through them (Connect) or along
+/// their positions over the recorded frames before (Paths) — and shown as
+/// its node's curve. Whether any Trails object exists (it changes with time).
+fn trails_pass(
+    scene: &Scene,
+    frame: f64,
+    history: Option<&crate::History>,
+    (nodes, instances, curves): (
+        &mut [EvaluatedNode],
+        &[EvaluatedInstance],
+        &mut HashMap<CurveId, CurveHandle>,
+    ),
+    recorded: &mut crate::HistoryFrame,
+) -> bool {
+    use grid4d_scene::{TrailMode, Trails};
+    let mut any = false;
+    for at in 0..nodes.len() {
+        if nodes[at].kind != ObjectKindTag::Trails {
+            continue;
+        }
+        let id = nodes[at].id;
+        let Some(ObjectKind::Trails(trails)) = scene.get(id).map(|n| n.data.kind_at(frame).into_owned()) else {
+            continue;
+        };
+        any = true;
+        // Where each traced thing is now: an object's clones, else its origin.
+        let mut now: Vec<((NodeId, u32), Vec3)> = Vec::new();
+        for &object in &trails.objects {
+            let mut cloned = false;
+            for clone in instances.iter().filter(|c| c.owner == object) {
+                cloned = true;
+                if now.last().is_none_or(|(k, _)| *k != (object, clone.index)) {
+                    now.push(((object, clone.index), clone.world.w_axis.truncate()));
+                }
+            }
+            if !cloned && let Some(node) = nodes.iter().find(|n| n.id == object) {
+                now.push(((object, 0), node.world.w_axis.truncate()));
+            }
+        }
+        let mut lines = Polyline::default();
+        let into = nodes[at].world.inverse();
+        let mut push = |points: &[Vec3], closed: bool| {
+            if points.len() < 2 {
+                return;
+            }
+            let points: Vec<Vec3> = if trails.smooth {
+                catmull_rom(points, closed)
+            } else {
+                points.to_vec()
+            };
+            let start = lines.points.len();
+            lines.points.extend(points.iter().map(|&p| into.transform_point3(p)));
+            lines.segments.push(grid4d_geom::spline::Segment {
+                count: u32::try_from(lines.points.len() - start).unwrap_or(u32::MAX),
+                closed,
+            });
+        };
+        match trails.mode {
+            TrailMode::Connect => {
+                let points: Vec<Vec3> = now.iter().map(|(_, p)| *p).collect();
+                push(&points, trails.close);
+            }
+            TrailMode::Paths => {
+                let current = frame as i32;
+                let first = history.map_or(current, |h| {
+                    if trails.last_frames {
+                        (current - i32::try_from(trails.frames.clamp(1, Trails::MAX_FRAMES)).unwrap_or(1) + 1)
+                            .max(h.start())
+                    } else {
+                        h.start()
+                    }
+                });
+                let step = i32::try_from(trails.step.clamp(1, Trails::MAX_STEP)).unwrap_or(1);
+                for &(key, here) in &now {
+                    let mut points: Vec<Vec3> = (first..current)
+                        .filter(|g| (g - first) % step == 0)
+                        .filter_map(|g| {
+                            let traces = history?.frame(g)?.traces(id)?;
+                            traces.iter().find(|(k, _)| *k == key).map(|(_, p)| *p)
+                        })
+                        .collect();
+                    points.push(here);
+                    push(&points, false);
+                }
+            }
+        }
+        recorded.traces.push((id, now.into()));
+        let handle = CurveHandle::new(lines);
+        let node = &mut nodes[at];
+        node.bounds = handle.polyline().bounds().map(|(min, max)| Aabb {
+            min: min - Vec3::splat(0.5),
+            max: max + Vec3::splat(0.5),
+        });
+        let colour = scene.get(id).map_or([1.0; 3], |n| n.data.display_color);
+        node.drawable = (!handle.polyline().points.is_empty()).then_some(Drawable {
+            key: MeshKey::Curve(handle.id()),
+            shading: Shading::default(),
+            scale: Vec3::ONE,
+            color: colour,
+            surface: Surface::default(),
+            unlit: true,
+            marker: false,
+        });
+        node.pick = PickShape::Curve(handle.id());
+        curves.insert(handle.id(), handle);
+    }
+    any
+}
+
+/// A Catmull-Rom curve through `points`, four samples a span.
+fn catmull_rom(points: &[Vec3], closed: bool) -> Vec<Vec3> {
+    let n = points.len();
+    let at = |i: isize| -> Vec3 {
+        if closed {
+            points[i.rem_euclid(n as isize) as usize]
+        } else {
+            points[i.clamp(0, n as isize - 1) as usize]
+        }
+    };
+    let spans = if closed { n } else { n - 1 };
+    let mut out = Vec::with_capacity(spans * 4 + 1);
+    for span in 0..spans {
+        let i = span as isize;
+        let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+        for k in 0..4 {
+            let t = k as f32 / 4.0;
+            let (t2, t3) = (t * t, t * t * t);
+            out.push(
+                ((p1 * 2.0)
+                    + (p2 - p0) * t
+                    + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
+                    + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3)
+                    * 0.5,
+            );
+        }
+    }
+    if !closed {
+        out.push(points[n - 1]);
+    }
+    out
 }
 
 /// A Fracture's cells' centres from object `source`: its points (a polygon
@@ -1313,6 +1573,7 @@ type Shapes<'a> = (
 fn build_instances(
     scene: &Scene,
     (frame, seconds, preview): (f64, f32, Option<NodeId>),
+    (timing, recorded): (&Timing<'_>, &mut crate::HistoryFrame),
     pictures: &crate::Pictures,
     nodes: &mut [EvaluatedNode],
     (meshes, curves, texts): Shapes<'_>,
@@ -1489,12 +1750,32 @@ fn build_instances(
                         paths.extend_from_slice(curve);
                         closed.map_or(Act::Nothing, |closed| Act::Along(*along, from..paths.len(), closed))
                     }
+                    EffectorType::Delay(follow) => {
+                        *timed = true;
+                        Act::Delay(*follow)
+                    }
                     EffectorType::CopyFrom { copy, source } => source
                         .and_then(|s| final_ranges.iter().find(|(id, _)| *id == s))
                         .map_or(Act::Nothing, |(_, range)| Act::Copy(*copy, range.clone())),
                 },
                 _ => Act::Plain,
             };
+            // Delay and Decay layers: their values of the frame before.
+            let mut nth = 0;
+            for layer in &mut layers[start..] {
+                if let ResolvedSource::Modifier(modifier) = &layer.source
+                    && modifier.remembers()
+                {
+                    *timed = true;
+                    let previous = timing.previous.and_then(|f| f.memory((owner, id, nth))).cloned();
+                    layer.source = ResolvedSource::Memory {
+                        modifier: modifier.clone(),
+                        previous,
+                        dt: timing.dt(),
+                    };
+                    nth += 1;
+                }
+            }
             // Clone Selection layers: 1 on the Cloner's selected clones (a
             // missing selection stays 1 everywhere).
             for (place, name) in maps.drain(..) {
@@ -1590,6 +1871,10 @@ fn build_instances(
             points.clear();
             points.extend(clones.iter().map(|c| to_effector.transform_point3(c.w_axis.truncate())));
             grid4d_geom::field::sample(&layers[range.clone()], points, context, values, scratch);
+            // Delay and Decay layers' new values, for the frame after.
+            for (nth, kept) in scratch.memories.drain(..).enumerate() {
+                recorded.memories.push(((owner, *id, nth), kept.into()));
+            }
             // What scales the list's value besides it: a picture's channel,
             // the step's curve, being inside the volume.
             match act {
@@ -1622,10 +1907,48 @@ fn build_instances(
                 | Act::Spacing(_)
                 | Act::Along(..)
                 | Act::Copy(..)
+                | Act::Delay(_)
                 | Act::Nothing => {}
             }
             if preview == Some(*id) {
                 shown.clone_from(values);
+            }
+            // A Delay effector: each clone follows where it was put, from where
+            // it was the frame before.
+            if let Act::Delay(follow) = act {
+                let previous = timing.previous.and_then(|f| f.delay((owner, *id)));
+                let mut states = Vec::with_capacity(clones.len());
+                for (index, (clone, value)) in clones.iter_mut().zip(values.iter()).enumerate() {
+                    let (scale, rotation, position) = clone.to_scale_rotation_translation();
+                    let target = (position, scale, rotation);
+                    let state = match previous.and_then(|p| p.get(index)) {
+                        None => crate::history::DelayState {
+                            position,
+                            scale,
+                            rotation,
+                            velocity: Vec3::ZERO,
+                            scale_velocity: Vec3::ZERO,
+                            target,
+                        },
+                        Some(before) => delayed(follow, before, target, timing, (owner, *id), index),
+                    };
+                    states.push(state);
+                    let amount = (effector.strength * value).clamp(0.0, 1.0);
+                    let mut late = (position, scale, rotation);
+                    if effector.use_position {
+                        late.0 = state.position;
+                    }
+                    if effector.use_scale {
+                        late.1 = state.scale;
+                    }
+                    if effector.use_rotation {
+                        late.2 = state.rotation;
+                    }
+                    let later = Mat4::from_scale_rotation_translation(late.1, late.2, late.0);
+                    *clone = grid4d_geom::effector::blend_placement(*clone, later, amount);
+                }
+                recorded.delays.push(((owner, *id), states.into()));
+                continue;
             }
             // Spacing looks at all the clones at once.
             if let Act::Spacing(spacing) = act {
@@ -1749,7 +2072,7 @@ fn build_instances(
                             }
                         }
                     }
-                    Act::Spacing(_) | Act::Nothing => {}
+                    Act::Spacing(_) | Act::Delay(_) | Act::Nothing => {}
                 }
                 if effector.use_color {
                     let w = amount.clamp(0.0, 1.0);
@@ -2041,7 +2364,7 @@ fn apply_aims(
 
 /// The rotation whose −Z axis points along `forward` and whose Y axis leans towards
 /// `up`; `None` if `forward` has no length.
-fn look_rotation(forward: Vec3, up: Vec3) -> Option<glam::Quat> {
+fn look_rotation(forward: Vec3, up: Vec3) -> Option<Quat> {
     let back = (-forward).try_normalize()?;
     // An up direction along the line of sight: fall back to another axis.
     let side = up
@@ -2050,7 +2373,7 @@ fn look_rotation(forward: Vec3, up: Vec3) -> Option<glam::Quat> {
         .or_else(|| Vec3::Z.cross(back).try_normalize())
         .or_else(|| Vec3::X.cross(back).try_normalize())?;
     let true_up = back.cross(side);
-    Some(glam::Quat::from_mat3(&glam::Mat3::from_cols(side, true_up, back)))
+    Some(Quat::from_mat3(&glam::Mat3::from_cols(side, true_up, back)))
 }
 
 /// A plugin object's mesh and the values it was built from.
@@ -2512,6 +2835,8 @@ fn pick_shape(kind: &ObjectKind) -> PickShape {
         // A plugin's mesh is set during evaluation.
         | ObjectKind::Plugin(_) => PickShape::None,
         ObjectKind::Cloner { .. } | ObjectKind::TextClones { .. } | ObjectKind::Fracture { .. } => PickShape::Clones,
+        // Picked by its curve (set when its trails are made).
+        ObjectKind::Trails(_) => PickShape::None,
         // Picked in the Object Manager (its placements are drawn over the view).
         ObjectKind::Matrix { .. } => PickShape::None,
         // Picked by its lines (set during evaluation).
@@ -3991,6 +4316,7 @@ mod tests {
                 | K::Matrix
                 | K::TextClones
                 | K::Fracture
+                | K::Trails
                 | K::PlainEffector
                 | K::RandomEffector
                 | K::PictureEffector
@@ -4002,6 +4328,7 @@ mod tests {
                 | K::VolumeEffector
                 | K::AlongSplineEffector
                 | K::CopyFromEffector
+                | K::DelayEffector
                 | K::LinearField
                 | K::SphereField
                 | K::BoxField
@@ -5243,6 +5570,152 @@ mod tests {
     }
 
     #[test]
+    fn history_delays_clones_decays_values_and_draws_trails() {
+        use std::sync::Arc;
+
+        use grid4d_geom::{
+            field::{Blend, FieldLayer, LayerSource, Modifier},
+            follow::{Follow, FollowMode},
+        };
+        use grid4d_scene::{Axis, EffectorType, Interpolation, Key, Param, Track, Trails};
+        // A one-clone Cloner whose position steps from 0 to 100 cm in X at
+        // frame 1, under a Delay effector springing after it.
+        let mut doc = Document::new("history");
+        let delay = doc.scene.insert(Node::new(
+            "Delay",
+            ObjectKind::new_effector(EffectorType::Delay(Follow {
+                mode: FollowMode::Spring,
+                strength: 0.4,
+                damping: 0.15,
+                ..Follow::default()
+            })),
+        ));
+        let mut cloner = Node::new(
+            "Cloner",
+            ObjectKind::Cloner {
+                cloner: cloner::Cloner {
+                    layout: Layout::Linear(cloner::Linear {
+                        count: 1,
+                        ..cloner::Linear::default()
+                    }),
+                    ..cloner::Cloner::default()
+                },
+                object: None,
+                effectors: vec![delay],
+            },
+        );
+        cloner.data.tracks.push(Track {
+            param: Param::Position(Axis::X),
+            curve: grid4d_scene::Curve::from_keys([(0.0, 0.0), (1.0, 100.0)].into_iter().map(|(f, v)| Key {
+                interpolation: Interpolation::Step,
+                ..Key::new(f, v)
+            })),
+        });
+        let cloner = doc.scene.insert(cloner);
+        doc.scene
+            .insert_child(cloner, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        assert!(crate::needs_history(&doc.scene));
+        let mut history = Arc::new(crate::History::new(0));
+        let mut stepper = EvaluatedScene::new();
+        crate::History::step_to(&mut history, 120, &doc.scene, &mut stepper);
+        let x_at = |frame: i32, history: &Arc<crate::History>| {
+            let mut eval = EvaluatedScene::new();
+            eval.set_history(Some(Arc::clone(history)));
+            eval.set_frame(f64::from(frame));
+            eval.update(&doc.scene);
+            eval.instances()[0].world.w_axis.x
+        };
+        let xs: Vec<f32> = (0..=120).map(|f| x_at(f, &history)).collect();
+        assert_eq!(xs[0], 0.0, "at its target at the start");
+        assert!(xs[1] < 50.0, "late: {}", xs[1]);
+        let peak = xs.iter().copied().fold(0.0f32, f32::max);
+        assert!(peak > 110.0, "overshoots: {peak}");
+        assert!((xs[120] - 100.0).abs() < 1.0, "settles: {}", xs[120]);
+        // The same frames every time, whatever the order they are asked in.
+        let mut again = Arc::new(crate::History::new(0));
+        crate::History::step_to(&mut again, 120, &doc.scene, &mut EvaluatedScene::new());
+        assert_eq!(*again, *history);
+        assert_eq!(x_at(90, &history), xs[90]);
+        assert_eq!(x_at(10, &history), xs[10]);
+        assert_eq!(x_at(90, &history), xs[90], "scrubbed back and forth");
+
+        // A Decay layer on a Plain effector: lifted fully at frame 1 (a
+        // Solid that switches off), fading after.
+        let mut doc = Document::new("decay");
+        let fields = grid4d_scene::FieldList {
+            layers: vec![
+                FieldLayer::new(LayerSource::Modifier(Modifier::Solid(1.0)), Blend::Normal),
+                FieldLayer::new(LayerSource::Modifier(Modifier::Decay(1.0)), Blend::Normal),
+            ],
+        };
+        let plain = doc.scene.insert(Node::new(
+            "Plain",
+            ObjectKind::PlainEffector {
+                effector: Effector::plain(),
+                fields,
+            },
+        ));
+        let cloner = doc.scene.insert(Node::new(
+            "Cloner",
+            ObjectKind::Cloner {
+                cloner: cloner::Cloner::default(),
+                object: None,
+                effectors: vec![plain],
+            },
+        ));
+        doc.scene
+            .insert_child(cloner, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        let mut history = Arc::new(crate::History::new(0));
+        crate::History::step_to(&mut history, 3, &doc.scene, &mut EvaluatedScene::new());
+        assert_eq!(
+            history.frame(3).unwrap().memories.len(),
+            1,
+            "the Decay layer's values kept"
+        );
+
+        // Trails of a sphere moving 10 cm a frame: a point a frame, the
+        // last 10 frames only.
+        let mut doc = Document::new("trails");
+        let mut ball = Node::new("Ball", ObjectKindTag::Sphere.default_kind());
+        ball.data.tracks.push(Track {
+            param: Param::Position(Axis::X),
+            curve: grid4d_scene::Curve::from_keys([(0.0, 0.0), (100.0, 1000.0)].into_iter().map(|(f, v)| Key {
+                interpolation: Interpolation::Linear,
+                ..Key::new(f, v)
+            })),
+        });
+        let ball = doc.scene.insert(ball);
+        let trails = doc.scene.insert(Node::new(
+            "Trails",
+            ObjectKind::Trails(Trails {
+                objects: vec![ball],
+                frames: 10,
+                ..Trails::default()
+            }),
+        ));
+        let mut history = Arc::new(crate::History::new(0));
+        crate::History::step_to(&mut history, 30, &doc.scene, &mut EvaluatedScene::new());
+        let mut eval = EvaluatedScene::new();
+        eval.set_history(Some(Arc::clone(&history)));
+        eval.set_frame(30.0);
+        eval.update(&doc.scene);
+        let PickShape::Curve(id) = node(&eval, trails).pick else {
+            panic!("a curve");
+        };
+        let line = eval.curve(id).unwrap().polyline();
+        assert_eq!(line.points.len(), 10, "the last 10 frames");
+        assert!(line.points[9].abs_diff_eq(Vec3::new(300.0, 0.0, 0.0), 1e-3));
+        assert!(line.points[0].abs_diff_eq(Vec3::new(210.0, 0.0, 0.0), 1e-3));
+        // Without history: the current point only, no curve.
+        let mut alone = EvaluatedScene::new();
+        alone.set_frame(30.0);
+        alone.update(&doc.scene);
+        assert!(node(&alone, trails).drawable.is_none());
+    }
+
+    #[test]
     fn point_offsets_move_points_after_the_other_deformers() {
         let mut doc = Document::new("offsets");
         let mesh = grid4d_geom::primitives::plane(200.0, 200.0, 2, 2);
@@ -5491,7 +5964,7 @@ mod tests {
         eval.update(&doc.scene);
         let mut overrides = crate::Overrides::default();
         let turned = Mat4::from_rotation_translation(
-            glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
             Vec3::new(0.0, 20.0, 0.0),
         );
         overrides.set(parent, turned);

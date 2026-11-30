@@ -143,7 +143,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(63) {
+    match rng.below(64) {
         0..=2 => EditorCommand::CreateObject(tag(rng)),
         3 => EditorCommand::CreateObject(ObjectKindTag::Cube),
         4 => EditorCommand::CreateChild(tag(rng)),
@@ -508,6 +508,22 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                 EditorCommand::CreateObject(ObjectKindTag::FIELDS[rng.below(ObjectKindTag::FIELDS.len())])
             }
         }
+        // Step 18.8: Trails of an object, a Delay effector, or the active
+        // Trails tracing another object.
+        63 => match active.and_then(|id| Some((id, doc.scene.get(id)?.data.clone()))) {
+            Some((id, mut data)) if matches!(data.kind, ObjectKind::Trails(_)) => {
+                if let (ObjectKind::Trails(trails), Some(object)) = (&mut data.kind, any(rng)) {
+                    trails.objects.push(object);
+                    trails.mode = grid4d_scene::TrailMode::ALL[rng.below(2)];
+                }
+                EditorCommand::Edit {
+                    edit: SceneEdit::SetData { id, data },
+                    label: "Link",
+                }
+            }
+            _ if rng.chance(2) => EditorCommand::CreateObject(ObjectKindTag::Trails),
+            _ => EditorCommand::CreateObject(ObjectKindTag::DelayEffector),
+        },
         // Step 18.7: a Fracture around the selection, its mode changed.
         62 => match active.and_then(|id| Some((id, doc.scene.get(id)?.data.clone()))) {
             Some((id, mut data)) if matches!(data.kind, ObjectKind::Fracture { .. }) => {

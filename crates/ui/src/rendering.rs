@@ -322,6 +322,7 @@ impl Job {
             passes,
             denoising,
             fps,
+            start,
         } = look;
         let control = Arc::new(RenderControl::default());
         let (sender, updates) = mpsc::channel();
@@ -336,6 +337,7 @@ impl Job {
                     frames: &frames,
                     eye,
                     fps,
+                    start,
                 };
                 work(
                     &input,
@@ -781,6 +783,7 @@ impl Renders {
                 passes: settings.passes,
                 denoising: Denoising::render(&settings),
                 fps: doc.time.fps(),
+                start: doc.time.start(),
             },
         );
         if job.is_none() {
@@ -965,8 +968,10 @@ struct Look {
     /// The render passes gathered beside the picture.
     passes: Passes,
     denoising: Denoising,
-    /// The document's frame rate (fields that move with time).
+    /// The document's frame rate (fields that move with time) and start
+    /// frame (where time-dependent results begin, step 18.8).
     fps: u32,
+    start: i32,
 }
 
 /// Which of a render's pictures are denoised, and how strongly (0…1).
@@ -1034,6 +1039,7 @@ fn view_scene(
             passes: Passes::NONE,
             denoising: Denoising::view(&settings),
             fps: doc.time.fps(),
+            start: doc.time.start(),
         },
     }
 }
@@ -1046,6 +1052,7 @@ struct Input<'a> {
     frames: &'a [i32],
     eye: Eye,
     fps: u32,
+    start: i32,
 }
 
 /// The scene's camera objects as evaluated, for Camera projections.
@@ -1094,9 +1101,11 @@ fn work(
         frames,
         eye,
         fps,
+        start,
     } = input;
     let mut evaluation = Evaluation {
         fps,
+        start,
         ..Evaluation::default()
     };
     for &frame in frames {
@@ -1189,6 +1198,10 @@ struct Evaluation {
     /// The grey pictures Displace deformers read, made once per render
     /// from its texture pictures.
     grey: Option<grid4d_eval::Pictures>,
+    /// The start frame, and the render's own history of time-dependent
+    /// results (step 18.8), stepped as frames need it.
+    start: i32,
+    history: Option<(Arc<grid4d_eval::History>, EvaluatedScene)>,
 }
 
 /// `scene` (with its texture `pictures`) at `frame` as the renderer sees it,
@@ -1208,6 +1221,13 @@ fn build_frame(
     let evaluated = evaluation.evaluated.get_or_insert_with(EvaluatedScene::for_render);
     evaluated.set_pictures(grey);
     evaluated.set_fps(evaluation.fps);
+    let history = crate::history_cache::stepped_to(
+        &mut evaluation.history,
+        (scene, evaluation.start, evaluation.fps),
+        grey,
+        frame,
+    );
+    evaluated.set_history(history);
     let simulated = &mut evaluation.simulated;
     let at = f64::from(frame);
     // With motion blur, the scene at moments of the shutter interval.
@@ -1305,6 +1325,10 @@ fn view_worker(
                 look,
             } = &mut state;
             evaluation.fps = look.fps;
+            if evaluation.start != look.start {
+                evaluation.start = look.start;
+                evaluation.history = None;
+            }
             built = Some(build_frame(
                 &mut evaluation,
                 (scene, pictures),

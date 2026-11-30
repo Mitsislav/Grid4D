@@ -45,6 +45,7 @@ use grid4d_geom::{
         NoiseField, NoiseSpace, NoiseType, PictureField, PictureProjection, RandomField, Remap, Shape as FieldShape,
         ShapeField,
     },
+    follow::{Follow, FollowMode},
     spline::{
         ArcType, Interpolation as SplineInterpolation, Segment, Spline, SplinePlane, SplinePrimitive, SplineShape,
         SplineType, Text, TextAlign,
@@ -66,7 +67,7 @@ use grid4d_scene::{
 use grid4d_scene::{
     CellPoints, Channel, CloneSelection, ColorSpace, EffectorType, FieldLayer, FieldList, Fracture, FractureMode,
     MapSource, MaterialTag, MatrixShow, PictureChannel, Placement, Projection, TextClones, TextPieces, Texture,
-    TextureId, TextureSlot, TextureSource, VertexMap,
+    TextureId, TextureSlot, TextureSource, TrailMode, Trails, VertexMap,
 };
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
@@ -2672,6 +2673,26 @@ enum KindDto {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         effectors: Vec<usize>,
     },
+    /// The Delay effector (version 7, step 18.8).
+    DelayEffector {
+        effector: EffectorDto,
+        follow: FollowDto,
+    },
+    /// Trails (version 7, step 18.8): the traced objects by index in
+    /// `objects` (written by the object, resolved once every object exists).
+    Trails {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        objects: Vec<usize>,
+        #[serde(default, skip_serializing_if = "TrailModeDto::is_paths")]
+        mode: TrailModeDto,
+        last_frames: bool,
+        frames: u32,
+        step: u32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        smooth: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        close: bool,
+    },
     /// A Plain effector (added in step 10.8).
     PlainEffector(EffectorDto),
     /// A Random effector (added in step 10.8).
@@ -3379,6 +3400,8 @@ macro_rules! closed_set {
 
 closed_set!(PictureMappingDto, Uv, is_uv, [Flat]);
 closed_set!(MatrixShowDto, Axes, is_axes, [Points, None]);
+closed_set!(FollowModeDto, Blend, is_blend, [Average, Spring]);
+closed_set!(TrailModeDto, Paths, is_paths, [Connect]);
 closed_set!(FractureModeDto, ConnectedParts, is_connected_parts, [Children, Cells]);
 closed_set!(CellPointsDto, Random, is_random, [ObjectPoints]);
 closed_set!(TextPiecesDto, Letters, is_letters, [Words, Lines, All]);
@@ -3483,6 +3506,10 @@ fn effect_dto(effector: &Effector, fields: &FieldList, effect: &EffectorType) ->
             end: along.end,
             align: along.align,
             spline: None,
+        },
+        EffectorType::Delay(follow) => KindDto::DelayEffector {
+            effector,
+            follow: FollowDto::new(follow),
         },
         EffectorType::CopyFrom { copy, .. } => KindDto::CopyFromEffector {
             effector,
@@ -3854,6 +3881,62 @@ enum ModifierTypeDto {
     Remap,
     Quantize,
     Invert,
+    /// Version 7, step 18.8 (`follow`).
+    Delay,
+    /// Version 7, step 18.8 (`value`: the rate per second).
+    Decay,
+}
+
+/// How something follows its target (version 7, step 18.8): a Delay layer's
+/// or effector's.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct FollowDto {
+    #[serde(default, skip_serializing_if = "FollowModeDto::is_blend")]
+    mode: FollowModeDto,
+    strength: f32,
+    damping: f32,
+    #[serde(default = "ten", skip_serializing_if = "is_ten")]
+    frames: u32,
+}
+
+const fn ten() -> u32 {
+    10
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_ten(value: &u32) -> bool {
+    *value == 10
+}
+
+impl FollowDto {
+    const fn new(follow: &Follow) -> Self {
+        Self {
+            mode: match follow.mode {
+                FollowMode::Blend => FollowModeDto::Blend,
+                FollowMode::Average => FollowModeDto::Average,
+                FollowMode::Spring => FollowModeDto::Spring,
+            },
+            strength: follow.strength,
+            damping: follow.damping,
+            frames: follow.frames,
+        }
+    }
+
+    fn into_follow(self) -> Follow {
+        Follow {
+            mode: match self.mode {
+                FollowModeDto::Blend => FollowMode::Blend,
+                FollowModeDto::Average => FollowMode::Average,
+                FollowModeDto::Spring => FollowMode::Spring,
+            },
+            strength: self.strength.clamp(0.0, 1.0),
+            damping: self.damping.clamp(0.0, 1.0),
+            frames: self.frames.clamp(1, Follow::MAX_FRAMES),
+        }
+    }
 }
 
 /// A modifier layer (version 7, step 18.2).
@@ -3871,6 +3954,8 @@ struct ModifierDto {
     steps: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remap: Option<RemapDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow: Option<FollowDto>,
 }
 
 impl ModifierDto {
@@ -3882,6 +3967,7 @@ impl ModifierDto {
             max: None,
             steps: None,
             remap: None,
+            follow: None,
         };
         match modifier {
             Modifier::Solid(v) => {
@@ -3902,6 +3988,14 @@ impl ModifierDto {
                 dto.steps = Some(*steps);
             }
             Modifier::Invert => {}
+            Modifier::Delay(follow) => {
+                dto.modifier = ModifierTypeDto::Delay;
+                dto.follow = Some(FollowDto::new(follow));
+            }
+            Modifier::Decay(rate) => {
+                dto.modifier = ModifierTypeDto::Decay;
+                dto.value = Some(*rate);
+            }
         }
         dto
     }
@@ -3916,12 +4010,15 @@ impl ModifierDto {
             ModifierTypeDto::Remap => Modifier::Remap(self.remap.map(RemapDto::into_remap).unwrap_or_default()),
             ModifierTypeDto::Quantize => Modifier::Quantize(self.steps.unwrap_or(4).clamp(2, 100)),
             ModifierTypeDto::Invert => Modifier::Invert,
+            ModifierTypeDto::Delay => Modifier::Delay(self.follow.map(FollowDto::into_follow).unwrap_or_default()),
+            ModifierTypeDto::Decay => Modifier::Decay(self.value.unwrap_or(0.5).max(0.0)),
         }
     }
 
     fn parameters(&self) -> Vec<f32> {
         let mut numbers: Vec<f32> = [self.value, self.min, self.max].into_iter().flatten().collect();
         numbers.extend(self.remap.iter().flat_map(RemapDto::parameters));
+        numbers.extend(self.follow.iter().flat_map(|f| [f.strength, f.damping]));
         numbers
     }
 }
@@ -6168,6 +6265,7 @@ impl File {
                     }
                     KindDto::TextClones { effectors, .. } => (None, effectors.clone()),
                     KindDto::Fracture { source, effectors, .. } => (*source, effectors.clone()),
+                    KindDto::Trails { objects, .. } => (None, objects.clone()),
                     _ => (None, Vec::new()),
                 });
                 inner_materials.push(match &object.kind {
@@ -6245,8 +6343,14 @@ impl File {
                     }
                     _ => {}
                 }
-                let Some(effectors) = node.data.kind.effector_list_mut() else {
-                    continue;
+                let effectors = match &mut node.data.kind {
+                    ObjectKind::Trails(trails) => &mut trails.objects,
+                    kind => {
+                        let Some(effectors) = kind.effector_list_mut() else {
+                            continue;
+                        };
+                        effectors
+                    }
                 };
                 *effectors = effector_links
                     .iter()
@@ -6297,6 +6401,9 @@ impl ObjectDto {
                     ) => {
                         *object = target.and_then(|id| refs.objects.get(&id).copied());
                         effectors.extend(links.iter().filter_map(|id| refs.objects.get(id).copied()));
+                    }
+                    (KindDto::Trails { objects, .. }, ObjectKind::Trails(trails)) => {
+                        objects.extend(trails.objects.iter().filter_map(|id| refs.objects.get(id).copied()));
                     }
                     (KindDto::TextClones { effectors, .. }, ObjectKind::TextClones { effectors: links, .. }) => {
                         effectors.extend(links.iter().filter_map(|id| refs.objects.get(id).copied()));
@@ -6429,7 +6536,8 @@ impl KindDto {
             | Self::FormulaEffector { effector, .. }
             | Self::StepEffector { effector, .. }
             | Self::TimeEffector { effector }
-            | Self::SpacingEffector { effector, .. } => effector.linked_objects(),
+            | Self::SpacingEffector { effector, .. }
+            | Self::DelayEffector { effector, .. } => effector.linked_objects(),
             _ => Vec::new(),
         }
     }
@@ -6464,7 +6572,8 @@ impl KindDto {
                 | Self::SpacingEffector { .. }
                 | Self::VolumeEffector { .. }
                 | Self::AlongSplineEffector { .. }
-                | Self::CopyFromEffector { .. }),
+                | Self::CopyFromEffector { .. }
+                | Self::DelayEffector { .. }),
                 ObjectKind::Effector { effect, fields, .. },
             ) => {
                 let index = effect.link().and_then(|id| objects.get(&id).copied());
@@ -6530,7 +6639,8 @@ impl KindDto {
             | Self::SpacingEffector { effector, .. }
             | Self::VolumeEffector { effector, .. }
             | Self::AlongSplineEffector { effector, .. }
-            | Self::CopyFromEffector { effector, .. } => Some(effector),
+            | Self::CopyFromEffector { effector, .. }
+            | Self::DelayEffector { effector, .. } => Some(effector),
             _ => None,
         }
     }
@@ -6878,6 +6988,18 @@ impl KindDto {
                     TextPieces::All => TextPiecesDto::All,
                 },
                 effectors: Vec::new(),
+            },
+            ObjectKind::Trails(ref trails) => Self::Trails {
+                objects: Vec::new(),
+                mode: match trails.mode {
+                    TrailMode::Paths => TrailModeDto::Paths,
+                    TrailMode::Connect => TrailModeDto::Connect,
+                },
+                last_frames: trails.last_frames,
+                frames: trails.frames,
+                step: trails.step,
+                smooth: trails.smooth,
+                close: trails.close,
             },
             ObjectKind::Fracture { fracture, .. } => Self::Fracture {
                 mode: match fracture.mode {
@@ -7523,6 +7645,29 @@ impl KindDto {
                 },
             ),
             Self::Field { field, .. } => ObjectKind::field(field.into_field()),
+            Self::DelayEffector { effector, follow } => {
+                effect_kind(effector, EffectorType::Delay(follow.into_follow()))
+            }
+            Self::Trails {
+                mode,
+                last_frames,
+                frames,
+                step,
+                smooth,
+                close,
+                ..
+            } => ObjectKind::Trails(Trails {
+                objects: Vec::new(),
+                mode: match mode {
+                    TrailModeDto::Paths => TrailMode::Paths,
+                    TrailModeDto::Connect => TrailMode::Connect,
+                },
+                last_frames,
+                frames: frames.clamp(1, Trails::MAX_FRAMES),
+                step: step.clamp(1, Trails::MAX_STEP),
+                smooth,
+                close,
+            }),
             // Links and the material are resolved once everything exists.
             Self::Fracture {
                 mode,
@@ -7956,6 +8101,10 @@ impl KindDto {
             | Self::LookAtEffector { ref effector, .. }
             | Self::VolumeEffector { ref effector, .. }
             | Self::CopyFromEffector { ref effector, .. } => effector.parameters(),
+            Self::DelayEffector {
+                ref effector, follow, ..
+            } => [effector.parameters(), vec![follow.strength, follow.damping]].concat(),
+            Self::Trails { .. } => Vec::new(),
             Self::SpacingEffector {
                 ref effector, radius, ..
             } => [effector.parameters(), vec![radius]].concat(),

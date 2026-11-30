@@ -2564,6 +2564,37 @@ effectors does not cut anything. **Make Editable** gives a Null with one
 polygon object per piece (`Fracture.0`, …), the inner faces selected when
 **Select Inner Faces** is on.
 
+### 15.10 Delay, Decay and Trails
+
+Some results depend on what happened in **earlier frames**. Grid4D works
+them out frame by frame from the start frame and keeps them, so playing,
+scrubbing and rendering show the same thing. When you change the scene they
+are worked out again; for a moment the view may show the clones at their
+targets while it catches up.
+
+- **Delay effector** (**Create ▸ Effector ▸ Delay**): put it **last** in a
+  Cloner's Effectors list. The clones follow where the effectors before it
+  (and the Cloner's own animation) put them, late. **Mode**: **Blend**
+  (each frame they cover **Strength** of the way), **Average** (they follow
+  the mean of the last **Frames** frames) or **Spring** (they overshoot and
+  settle: **Strength** is the spring's stiffness, **Damping** how quickly
+  the swing dies). Its **Position**, **Scale** and **Rotation** switches say
+  which parts are delayed; its own Strength and Fields say how much (the
+  rest of the way the clone keeps its target).
+- **Delay** and **Decay** layers (**Add Modifier** in an effector's Fields
+  tab): **Delay** makes the value below arrive late (Blend or Spring, like
+  the effector); **Decay** makes it jump up at once and fade by **Rate** each
+  second — a Sphere field moving through clones leaves a wake behind it.
+  They work in effectors' field lists.
+- **Trails** (**Create ▸ Generator ▸ Trails**): curves along the paths things
+  travelled. Add objects to its **Objects** list (an object traces its
+  origin; a Cloner, Matrix, Fracture or Text Clones traces each clone).
+  **Mode ▸ Paths** draws where each has been since the start frame, or only
+  over the **Frames** before (**Last Frames Only**), a point every **Step**
+  frames; **Mode ▸ Connect** draws one curve through them now, in order
+  (**Close** joins its ends). **Smooth** rounds the curve. **Make Editable**
+  turns Trails into an editable spline (to sweep a profile along it, say).
+
 ## 16. Simulation
 
 Objects can fall, collide, bounce and come to rest. Give an object a **Rigid

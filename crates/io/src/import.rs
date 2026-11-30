@@ -161,6 +161,9 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
             *source = source.and_then(&map);
             effectors.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
         }
+        ObjectKind::Trails(trails) => {
+            trails.objects.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
+        }
         ObjectKind::Light { linking, .. } => {
             linking.objects.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
         }
@@ -210,6 +213,7 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
         }
         ObjectKind::TextClones { effectors, .. } => !effectors.is_empty(),
         ObjectKind::Fracture { source, effectors, .. } => source.is_some() || !effectors.is_empty(),
+        ObjectKind::Trails(trails) => !trails.objects.is_empty(),
         ObjectKind::Light { linking, .. } => !linking.objects.is_empty(),
         ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
             fields.objects().next().is_some()

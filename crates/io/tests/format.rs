@@ -137,7 +137,7 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
 ];
 
 /// The kinds of object version 7 adds ([`full_document`] has them).
-const VERSION_7_KINDS: [ObjectKindTag; 24] = [
+const VERSION_7_KINDS: [ObjectKindTag; 26] = [
     ObjectKindTag::LinearField,
     ObjectKindTag::SphereField,
     ObjectKindTag::BoxField,
@@ -153,6 +153,7 @@ const VERSION_7_KINDS: [ObjectKindTag; 24] = [
     ObjectKindTag::Matrix,
     ObjectKindTag::TextClones,
     ObjectKindTag::Fracture,
+    ObjectKindTag::Trails,
     ObjectKindTag::PictureEffector,
     ObjectKindTag::FormulaEffector,
     ObjectKindTag::StepEffector,
@@ -162,6 +163,7 @@ const VERSION_7_KINDS: [ObjectKindTag; 24] = [
     ObjectKindTag::VolumeEffector,
     ObjectKindTag::AlongSplineEffector,
     ObjectKindTag::CopyFromEffector,
+    ObjectKindTag::DelayEffector,
 ];
 
 /// Everything a version 7 file can hold (see `docs/FILE_FORMAT.md`): version
@@ -175,7 +177,8 @@ const VERSION_7_KINDS: [ObjectKindTag; 24] = [
 /// weight and visibility (18.4); the nine new effectors, linked (18.5); a
 /// Matrix that a Cloner and an effector use and Text Clones, every setting
 /// changed (18.6); a Fracture of cells with every setting changed, its
-/// source, inner material and effector (18.7).
+/// source, inner material and effector (18.7); a Delay effector in Spring
+/// mode whose list has Delay and Decay layers, Trails of two objects (18.8).
 fn full_document() -> (Document, SimulationCache) {
     use glam::Vec2;
     use grid4d_geom::field::{
@@ -536,6 +539,38 @@ fn full_document() -> (Document, SimulationCache) {
         doc.scene
             .insert_child(fracture, Node::new("Shard", ObjectKindTag::Cube.default_kind()))
             .unwrap();
+        // Step 18.8.
+        let mut delay = ObjectKind::new_effector(grid4d_scene::EffectorType::Delay(grid4d_geom::follow::Follow {
+            mode: grid4d_geom::follow::FollowMode::Spring,
+            strength: 0.3,
+            damping: 0.45,
+            frames: 12,
+        }));
+        if let Some(list) = delay.fields_mut() {
+            list.layers = vec![
+                FieldLayer::new(
+                    LayerSource::Modifier(Modifier::Delay(grid4d_geom::follow::Follow {
+                        strength: 0.25,
+                        ..grid4d_geom::follow::Follow::default()
+                    })),
+                    Blend::Normal,
+                ),
+                FieldLayer::new(LayerSource::Modifier(Modifier::Decay(0.75)), Blend::Max),
+            ];
+        }
+        doc.scene.insert(Node::new(ObjectKindTag::DelayEffector.label(), delay));
+        doc.scene.insert(Node::new(
+            ObjectKindTag::Trails.label(),
+            ObjectKind::Trails(grid4d_scene::Trails {
+                objects: vec![path, fracture],
+                mode: grid4d_scene::TrailMode::Paths,
+                last_frames: false,
+                frames: 45,
+                step: 3,
+                smooth: true,
+                close: true,
+            }),
+        ));
         doc.scene.insert(Node::new(
             ObjectKindTag::TextClones.label(),
             ObjectKind::TextClones {

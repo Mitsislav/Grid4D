@@ -52,6 +52,12 @@ effectors, Matrix, Text Clones, Fracture, Trails).
 - **Fracture** — the objects under it become pieces that effectors push
   and Dynamics drop: their separate parts, or a shatter into Voronoi cells
   cut exactly, every piece closed, the inside faces in their own material.
+- **Delay, Decay and Trails** — results that remember earlier frames: a
+  Delay effector makes clones follow late or spring after their effectors;
+  Delay and Decay field layers make values arrive late or fade slowly;
+  Trails draws the paths objects and clones travel (or joins clones into a
+  curve). They are worked out from the start frame, so playing, scrubbing
+  and rendering agree.
 - **Files** — documents are saved in `.g4d` format version 7, which holds
   field objects and effectors' field lists; Grid4D 1.4's features add to it
   until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3

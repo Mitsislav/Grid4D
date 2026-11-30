@@ -760,22 +760,36 @@ pub enum Modifier {
     Quantize(u32),
     /// 1 − the value.
     Invert,
+    /// The value below following its own earlier values (step 18.8: needs
+    /// the history; without one, the value below).
+    Delay(crate::follow::Follow),
+    /// The larger of the value below and the last frame's value less the
+    /// rate (a share per second): it jumps up and fades down (step 18.8).
+    Decay(f32),
 }
 
 impl Modifier {
     /// The labels of the Add Modifier menu, in [`Modifier::defaults`] order.
-    pub const LABELS: [&'static str; 5] = ["Solid", "Clamp", "Remap", "Quantize", "Invert"];
+    pub const LABELS: [&'static str; 7] = ["Solid", "Clamp", "Remap", "Quantize", "Invert", "Delay", "Decay"];
 
     /// Each modifier at its defaults, in menu order.
     #[must_use]
-    pub fn defaults() -> [Self; 5] {
+    pub fn defaults() -> [Self; 7] {
         [
             Self::Solid(1.0),
             Self::Clamp { min: 0.0, max: 1.0 },
             Self::Remap(Remap::default()),
             Self::Quantize(4),
             Self::Invert,
+            Self::Delay(crate::follow::Follow::default()),
+            Self::Decay(0.5),
         ]
+    }
+
+    /// Needs the values of the frame before (Delay, Decay).
+    #[must_use]
+    pub const fn remembers(&self) -> bool {
+        matches!(self, Self::Delay(_) | Self::Decay(_))
     }
 
     #[must_use]
@@ -786,6 +800,8 @@ impl Modifier {
             Self::Remap(_) => "Remap",
             Self::Quantize(_) => "Quantize",
             Self::Invert => "Invert",
+            Self::Delay(_) => "Delay",
+            Self::Decay(_) => "Decay",
         }
     }
 
@@ -796,6 +812,24 @@ impl Modifier {
             Self::Remap(remap) => remap.apply(below),
             Self::Quantize(steps) => Contour::Steps(*steps).apply(below),
             Self::Invert => 1.0 - below,
+            Self::Delay(_) | Self::Decay(_) => below,
+        }
+    }
+
+    /// A remembering modifier's value at one point: from the value `below`
+    /// now, its own `previous` value and velocity (none: the first frame),
+    /// `dt` seconds on. The new value and velocity.
+    #[must_use]
+    pub fn remember(&self, below: f32, previous: Option<(f32, f32)>, dt: f32) -> (f32, f32) {
+        let Some((value, velocity)) = previous else {
+            return (below, 0.0);
+        };
+        match self {
+            Self::Delay(follow) => follow.step_scalar(value, velocity, below, dt),
+            Self::Decay(rate) => (below.max(value - rate.max(0.0) * dt.max(0.0)), 0.0),
+            Self::Solid(_) | Self::Clamp { .. } | Self::Remap(_) | Self::Quantize(_) | Self::Invert => {
+                (self.apply(below), 0.0)
+            }
         }
     }
 }
@@ -1012,6 +1046,14 @@ pub enum ResolvedSource {
     /// Another list (a Vertex Map made by fields), with the matrix from the
     /// sampled space into its own.
     List(Arc<[Resolved]>, Option<Mat4>),
+    /// A remembering modifier (Delay, Decay) with its values and velocities
+    /// of the frame before by point (none: the first frame) and the time
+    /// since; its new values are kept in [`Scratch::memories`].
+    Memory {
+        modifier: Modifier,
+        previous: Option<Arc<[(f32, f32)]>>,
+        dt: f32,
+    },
     /// 1 for the points whose numbers are in the set, else 0 (a Cloner's
     /// Clone Selection, step 18.4).
     Selection(Arc<crate::BitSet>),
@@ -1043,6 +1085,9 @@ pub struct Context<'a> {
 pub struct Scratch {
     layer: Vec<f32>,
     stack: Vec<f32>,
+    /// Each Memory layer's new values and velocities by point, in the
+    /// list's order, from the last [`sample`].
+    pub memories: Vec<Vec<(f32, f32)>>,
 }
 
 /// The value of `layers` (bottom first) at each of `points` (the sampled
@@ -1061,7 +1106,8 @@ pub fn sample(
         return;
     }
     values.resize(points.len(), 0.0);
-    let Scratch { layer, stack } = scratch;
+    let Scratch { layer, stack, memories } = scratch;
+    memories.clear();
     for resolved in layers {
         layer.clear();
         match &resolved.source {
@@ -1077,6 +1123,16 @@ pub fn sample(
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0)
             })),
+            ResolvedSource::Memory { modifier, previous, dt } => {
+                let mut kept = Vec::with_capacity(points.len());
+                for (i, &below) in values.iter().enumerate() {
+                    let before = previous.as_ref().and_then(|p| p.get(i)).copied();
+                    let (value, velocity) = modifier.remember(below, before, *dt);
+                    layer.push(value);
+                    kept.push((value, velocity));
+                }
+                memories.push(kept);
+            }
             ResolvedSource::Selection(set) => {
                 layer.extend((0..points.len()).map(|i| if set.contains(i) { 1.0 } else { 0.0 }));
             }

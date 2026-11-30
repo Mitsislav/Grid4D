@@ -69,7 +69,11 @@ fn version_4_kinds() -> Vec<ObjectKindTag> {
                 && !ObjectKindTag::EFFECTORS[2..].contains(t)
                 && !matches!(
                     t,
-                    ObjectKindTag::Matrix | ObjectKindTag::TextClones | ObjectKindTag::Fracture
+                    ObjectKindTag::Matrix
+                        | ObjectKindTag::TextClones
+                        | ObjectKindTag::Fracture
+                        | ObjectKindTag::Trails
+                        | ObjectKindTag::DelayEffector
                 )
         })
         .collect()
@@ -674,6 +678,50 @@ proptest! {
         prop_assert_eq!(bent.layers.len(), list.layers.len());
         let _ = effector;
         // Labelled version 6: field objects are refused.
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
+    }
+
+    /// Step 18.8: Trails with random settings and objects, a Delay effector
+    /// and Delay / Decay layers round-trip exactly; a version 6 file refuses
+    /// them.
+    #[test]
+    fn trails_and_delays_round_trip_and_a_version_6_file_refuses_them(
+        choice in 0usize..3,
+        numbers in (0.0f32..=1.0, 0.0f32..=1.0, 1u32..100, 0.0f32..5.0),
+        switches in (any::<bool>(), any::<bool>(), any::<bool>()),
+    ) {
+        use grid4d_geom::{field::{Blend, FieldLayer, LayerSource, Modifier}, follow::{Follow, FollowMode}};
+        use grid4d_scene::{EffectorType, TrailMode, Trails};
+        let follow = Follow { mode: FollowMode::ALL[choice], strength: numbers.0, damping: numbers.1, frames: numbers.2 };
+        let mut doc = Document::new("history");
+        let ball = doc.scene.insert(Node::new("Ball", ObjectKindTag::Sphere.default_kind()));
+        let mut delay = ObjectKind::new_effector(EffectorType::Delay(follow));
+        if let Some(list) = delay.fields_mut() {
+            list.layers = vec![
+                FieldLayer::new(LayerSource::Modifier(Modifier::Delay(follow)), Blend::Normal),
+                FieldLayer::new(LayerSource::Modifier(Modifier::Decay(numbers.3)), Blend::Max),
+            ];
+        }
+        doc.scene.insert(Node::new("Delay", delay.clone()));
+        let trails = Trails {
+            objects: if switches.0 { vec![ball] } else { Vec::new() },
+            mode: TrailMode::ALL[usize::from(switches.1)],
+            last_frames: switches.2,
+            frames: numbers.2,
+            step: numbers.2 % 7 + 1,
+            smooth: switches.0,
+            close: switches.1,
+        };
+        doc.scene.insert(Node::new("Trails", ObjectKind::Trails(trails.clone())));
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
+        let roots = loaded.scene.roots();
+        prop_assert_eq!(&loaded.scene.get(roots[1]).unwrap().data.kind, &delay);
+        let ObjectKind::Trails(back) = &loaded.scene.get(roots[2]).unwrap().data.kind else { panic!("Trails") };
+        let mut want = trails;
+        want.objects = want.objects.iter().map(|_| roots[0]).collect();
+        prop_assert_eq!(back, &want);
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
     }
 

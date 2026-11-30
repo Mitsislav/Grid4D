@@ -35,6 +35,7 @@ pub(crate) fn bake(
     eval.set_fps(doc.time.fps());
     eval.set_overrides(simulated);
     eval.set_pictures(pictures);
+    eval.set_history(crate::history_cache::history_at(doc, frame, pictures));
     eval.update(&doc.scene);
     let nodes = eval.nodes();
     let mut baked = Vec::new();
@@ -307,7 +308,7 @@ fn copy(
         // An Instance's shapes are its clones (added by the caller).
         ObjectKind::Instance { .. } => ObjectKind::Null,
         // A generator of curves: the curve it shows, as an editable spline.
-        ObjectKind::SplineBoolean(_) => match node.pick {
+        ObjectKind::SplineBoolean(_) | ObjectKind::Trails(_) => match node.pick {
             PickShape::Curve(curve) if original.data.enabled => eval
                 .curve(curve)
                 .map_or(ObjectKind::Null, |handle| curve_object(handle.polyline())),

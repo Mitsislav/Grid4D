@@ -2111,4 +2111,7 @@ Spacing grid, links resolved in evaluation, `.g4d` v7 kinds); 18.6 is done
 (2026-11-30: the Matrix as placements for Cloners and Copy From, Text
 Clones of letters, words or lines); 18.7 is done (2026-11-30: Fracture of
 children, connected parts or Voronoi cells cut by the exact Boolean, inner
-faces apart). Next: 18.8 — the history cache, Delay and Trails.
+faces apart); 18.8 is done (2026-12-01: the history of earlier frames in
+evaluation and editor state, the Delay effector, Delay and Decay layers,
+Trails). Next: 18.9 — the manual's motion-graphics chapters with pictures,
+the acceptance test, the budget, release v1.4.

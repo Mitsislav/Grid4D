@@ -2917,6 +2917,8 @@ fn make_editable_edits(
                 eval.set_frame(frame);
                 eval.set_overrides(simulated);
                 eval.set_pictures(pictures);
+                eval.set_fps(doc.time.fps());
+                eval.set_history(crate::history_cache::history_at(doc, frame, pictures));
                 eval.update(&doc.scene);
                 eval
             });
@@ -2936,6 +2938,30 @@ fn make_editable_edits(
                     }),
             );
             cages.extend(inputs(node));
+            continue;
+        }
+        // Trails become the editable spline they show (step 18.8).
+        if matches!(&*kind, ObjectKind::Trails(_)) {
+            let eval = evaluated.get_or_insert_with(|| {
+                let mut eval = grid4d_eval::EvaluatedScene::new();
+                eval.set_frame(frame);
+                eval.set_overrides(simulated);
+                eval.set_pictures(pictures);
+                eval.set_fps(doc.time.fps());
+                eval.set_history(crate::history_cache::history_at(doc, frame, pictures));
+                eval.update(&doc.scene);
+                eval
+            });
+            let curve = eval.nodes().iter().find(|n| n.id == id).and_then(|n| match n.pick {
+                grid4d_eval::PickShape::Curve(curve) => eval.curve(curve).map(|c| c.polyline().clone()),
+                _ => None,
+            });
+            let mut data = node.data.clone();
+            data.kind = curve.map_or(ObjectKind::Null, |curve| crate::current_state::curve_object(&curve));
+            edits.push(SceneEdit::SetData {
+                id,
+                data: without_lost_tracks(data),
+            });
             continue;
         }
         // A Spline Boolean becomes the editable spline it shows.
@@ -3127,7 +3153,8 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         | ObjectKindTag::SpacingEffector
         | ObjectKindTag::VolumeEffector
         | ObjectKindTag::AlongSplineEffector
-        | ObjectKindTag::CopyFromEffector => {
+        | ObjectKindTag::CopyFromEffector
+        | ObjectKindTag::DelayEffector => {
             data.display_color = [0.95, 0.6, 0.35];
         }
         // A pale yellow outline, apart from effectors and deformers.
@@ -3167,7 +3194,8 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         | ObjectKindTag::Cloner
         | ObjectKindTag::Matrix
         | ObjectKindTag::TextClones
-        | ObjectKindTag::Fracture => {}
+        | ObjectKindTag::Fracture
+        | ObjectKindTag::Trails => {}
     }
     data
 }
@@ -3226,7 +3254,8 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::Cloner
         | ObjectKindTag::Matrix
         | ObjectKindTag::TextClones
-        | ObjectKindTag::Fracture => palette().icon_generator,
+        | ObjectKindTag::Fracture
+        | ObjectKindTag::Trails => palette().icon_generator,
         ObjectKindTag::Circle
         | ObjectKindTag::Rectangle
         | ObjectKindTag::Arc
@@ -3260,6 +3289,7 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::VolumeEffector
         | ObjectKindTag::AlongSplineEffector
         | ObjectKindTag::CopyFromEffector
+        | ObjectKindTag::DelayEffector
         | ObjectKindTag::LinearField
         | ObjectKindTag::SphereField
         | ObjectKindTag::BoxField

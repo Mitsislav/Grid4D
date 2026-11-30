@@ -143,6 +143,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Add Cube", "Προσθήκη Κύβου"),
     ("Add Current Document", "Προσθήκη τρέχοντος εγγράφου"),
     ("Add Cylinder", "Προσθήκη Κυλίνδρου"),
+    (
+        "Add Delay effector: the clones follow their effectors late, or with a spring",
+        "Προσθήκη επιδραστή Καθυστέρηση: οι κλώνοι ακολουθούν τους επιδραστές τους με καθυστέρηση ή με ελατήριο",
+    ),
     ("Add Disc", "Προσθήκη Δίσκου"),
     (
         "Add Displace: bumps by noise or a picture (Shift: under the selected object)",
@@ -291,6 +295,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Add Torus", "Προσθήκη Τόρου"),
     (
+        "Add Trails: curves along the paths objects or clones travel",
+        "Προσθήκη Ιχνών: καμπύλες κατά μήκος των διαδρομών που κάνουν αντικείμενα ή κλώνοι",
+    ),
+    (
         "Add Twist (Shift: under the selected object, fitted to it)",
         "Προσθήκη Συστροφής (Shift: κάτω από το επιλεγμένο αντικείμενο, προσαρμοσμένη σε αυτό)",
     ),
@@ -409,6 +417,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Automatic", "Αυτόματη"),
     ("Autosave", "Αυτόματη αποθήκευση"),
     ("Autosave Failed", "Η αυτόματη αποθήκευση απέτυχε"),
+    ("Average", "Μέσος όρος"),
     ("Axes", "Άξονες"),
     ("Axis", "Άξονας"),
     (
@@ -453,6 +462,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Bezier", "Bezier"),
     ("Blade Rotation", "Περιστροφή λεπίδων"),
     ("Blades", "Λεπίδες"),
+    ("Blend", "Ανάμειξη"),
     ("Blue", "Μπλε"),
     ("Bookmarks", "Σελιδοδείκτες"),
     ("Bookmarks — planned", "Σελιδοδείκτες — προγραμματίζεται"),
@@ -707,9 +717,11 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Cylinder", "Κύλινδρος"),
     ("Cylinder Field", "Πεδίο κυλίνδρου"),
     ("Cylindrical", "Κυλινδρική"),
+    ("Damping", "Απόσβεση"),
     ("Dark", "Σκούρο"),
     ("Darker", "Σκουρότερο"),
     ("Data Folder Unavailable", "Ο φάκελος δεδομένων δεν είναι διαθέσιμος"),
+    ("Decay", "Εξασθένηση"),
     ("Default", "Προεπιλογή"),
     ("Default Camera", "Προεπιλεγμένη κάμερα"),
     ("Deformer", "Παραμορφωτής"),
@@ -717,6 +729,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Deformers: deformers deform",
         "Παραμορφωτές: οι παραμορφωτές παραμορφώνουν",
     ),
+    ("Delay", "Καθυστέρηση"),
     ("Delete", "Διαγραφή"),
     (
         "Delete (objects in Model mode, components otherwise; keys after a click in the timeline's key strip)",
@@ -1209,6 +1222,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Its children with fewer polygons", "Τα παιδιά της με λιγότερα πολύγωνα"),
     ("Join", "Ένωση πλεγμάτων"),
+    (
+        "Jumps up with the value below and fades by the rate each second (effectors' lists)",
+        "Ανεβαίνει μαζί με την τιμή από κάτω και σβήνει κατά τον ρυθμό κάθε δευτερόλεπτο (λίστες επιδραστών)",
+    ),
     ("Keep", "Διατήρηση"),
     ("Keep Borders", "Διατήρηση ορίων"),
     ("Keep Curvature", "Ίδια καμπυλότητα"),
@@ -1245,6 +1262,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Landscape", "Τοπίο"),
     ("Language", "Γλώσσα"),
+    ("Last Frames Only", "Μόνο τα τελευταία καρέ"),
     ("Lathe", "Περιστροφή"),
     ("Layer", "Στρώμα"),
     ("Layer Colour", "Χρώμα στρώματος"),
@@ -1704,6 +1722,11 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Patch", "Μπάλωμα"),
     ("Path Offset", "Θέση στη διαδρομή"),
     ("Path Tracer", "Ιχνηλάτης διαδρομών"),
+    ("Paths", "Διαδρομές"),
+    (
+        "Paths: where each object or clone has been (from the start frame on); Connect: one curve through them now",
+        "Διαδρομές: από πού έχει περάσει κάθε αντικείμενο ή κλώνος (από το καρέ έναρξης)· Σύνδεση: μία καμπύλη που περνά από αυτά τώρα",
+    ),
     ("Pen", "Πένα"),
     (
         "Pen: click to add a point · drag to pull its tangents · click the first point to close · Esc finishes",
@@ -1844,6 +1867,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Επαναφορά κάθε σημείου του πλέγματος στη θέση του",
     ),
     (
+        "Put it last: the clones follow where the effectors before it put them, late; Position, Scale and Rotation say which parts",
+        "Βάλτε τον τελευταίο: οι κλώνοι ακολουθούν με καθυστέρηση εκεί που τους έβαλαν οι προηγούμενοι επιδραστές· η Θέση, η Κλίμακα και η Περιστροφή ορίζουν ποια μέρη",
+    ),
+    (
         "Put it under a polygon object, after its other deformers; in Points mode, moving the object's points then writes them here",
         "Βάλτε το κάτω από ένα αντικείμενο πολυγώνων, μετά τους άλλους deformers του· στη λειτουργία Σημείων, η μετακίνηση των σημείων του γράφεται τότε εδώ",
     ),
@@ -1869,6 +1896,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Random Field", "Τυχαίο πεδίο"),
     ("Random Rotation", "Τυχαία περιστροφή"),
     ("Range", "Εύρος"),
+    ("Rate", "Ρυθμός"),
     ("Raytraced (Hard)", "Ιχνηλατημένη (σκληρή)"),
     (
         "Re-parent (a row onto another in the Object Manager)",
@@ -2390,6 +2418,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Spreads copies of the selected objects over the surface of the one selected last",
         "Σκορπίζει αντίγραφα των επιλεγμένων αντικειμένων στην επιφάνεια αυτού που επιλέχθηκε τελευταίο",
     ),
+    ("Spring", "Ελατήριο"),
     ("Square 1080 × 1080", "Τετράγωνο 1080 × 1080"),
     ("Standard", "Τυπική"),
     ("Star", "Αστέρι"),
@@ -2614,6 +2643,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Ο τύπος μιας νέας καμπύλης· τα σημεία που προστίθενται κρατούν τον τύπο της",
     ),
     (
+        "The value below, arriving late (effectors' lists)",
+        "Η τιμή από κάτω, με καθυστέρηση (λίστες επιδραστών)",
+    ),
+    (
         "The view looks through this camera · double-click: back to the default camera",
         "Η προβολή βλέπει μέσα από αυτή την κάμερα · διπλό κλικ: πίσω στην προεπιλεγμένη κάμερα",
     ),
@@ -2680,6 +2713,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Top Radius", "Πάνω ακτίνα"),
     ("Torus", "Τόρος"),
     ("Torus Field", "Πεδίο τόρου"),
+    ("Trails", "Ίχνη"),
     ("Transform", "Μετασχηματισμός"),
     ("Transform Components", "Μετασχηματισμός στοιχείων"),
     ("Transmission", "Διαπερατότητα"),

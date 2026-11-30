@@ -85,6 +85,23 @@ const NEW_VALUES: &[NewValue] = &[
         field: "type",
         value: "clone_selection",
     },
+    // Step 18.8: the Delay effector, Trails, Delay and Decay layers.
+    NewValue {
+        field: "type",
+        value: "delay_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "trails",
+    },
+    NewValue {
+        field: "type",
+        value: "delay",
+    },
+    NewValue {
+        field: "type",
+        value: "decay",
+    },
     // Step 18.7: the Fracture.
     NewValue {
         field: "type",

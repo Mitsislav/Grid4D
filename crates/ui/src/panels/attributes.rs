@@ -1158,6 +1158,12 @@ fn object_tab(
                     effector_list_rows(ui, effectors, scene);
                 }
             }
+            ObjectKind::Trails(trails) => {
+                if let Some((scene, _)) = links {
+                    traced_rows(ui, &mut trails.objects, scene);
+                }
+                trails_rows(ui, trails);
+            }
             ObjectKind::Fracture {
                 fracture,
                 source,
@@ -3035,6 +3041,8 @@ const fn effect_moves(effect: &EffectorType) -> bool {
         | EffectorType::Step(_)
         | EffectorType::Time
         | EffectorType::Volume { .. } => true,
+        // Its switches say which parts are delayed.
+        EffectorType::Delay(_) => true,
         EffectorType::LookAt { .. }
         | EffectorType::Spacing(_)
         | EffectorType::AlongSpline { .. }
@@ -3133,6 +3141,13 @@ fn effect_rows(ui: &mut Ui, effect: &mut EffectorType, links: Option<(&Scene, No
                 "By Index spreads the clones along the spline; By Value puts each where its fields' value says",
             );
         }
+        EffectorType::Delay(follow) => {
+            follow_rows(ui, follow, true);
+            hint_row(
+                ui,
+                "Put it last: the clones follow where the effectors before it put them, late; Position, Scale and Rotation say which parts",
+            );
+        }
         EffectorType::CopyFrom { copy, source } => {
             link(ui, "Source", source);
             choice_row(ui, "Mode", &mut copy.mode, &e::CopyMode::ALL, |m| tr(m.label()));
@@ -3149,6 +3164,87 @@ fn effect_rows(ui: &mut Ui, effect: &mut EffectorType, links: Option<(&Scene, No
             );
         }
     }
+}
+
+/// How something follows its target (a Delay effector's, a Delay layer's;
+/// Average only for the effector).
+fn follow_rows(ui: &mut Ui, follow: &mut grid4d_geom::follow::Follow, average: bool) {
+    use grid4d_geom::follow::{Follow, FollowMode};
+    let modes: &[FollowMode] = if average {
+        &FollowMode::ALL
+    } else {
+        &[FollowMode::Blend, FollowMode::Spring]
+    };
+    choice_row(ui, "Mode", &mut follow.mode, modes, |m| tr(m.label()));
+    fraction_row(ui, "Strength", &mut follow.strength);
+    match follow.mode {
+        FollowMode::Spring => fraction_row(ui, "Damping", &mut follow.damping),
+        FollowMode::Average => bounded_count_row(ui, "Frames", &mut follow.frames, 1, Follow::MAX_FRAMES),
+        FollowMode::Blend => {}
+    }
+}
+
+/// The objects a Trails object traces (each with a remove button) and a
+/// list of the document's other objects to add.
+fn traced_rows(ui: &mut Ui, objects: &mut Vec<NodeId>, scene: &Scene) {
+    let mut remove = None;
+    for (index, &id) in objects.iter().enumerate() {
+        attr_label(ui, if index == 0 { "Objects" } else { "" }, LABEL_WIDTH);
+        let name = scene.get(id).map_or("(deleted)", |n| n.data.name.as_str());
+        ui.horizontal(|ui| {
+            ui.label(name);
+            if ui
+                .small_button(tr("×"))
+                .on_hover_text(tr("Remove from the list"))
+                .clicked()
+            {
+                remove = Some(index);
+            }
+        });
+        ui.end_row();
+    }
+    if let Some(index) = remove {
+        objects.remove(index);
+    }
+    attr_label(ui, if objects.is_empty() { "Objects" } else { "" }, LABEL_WIDTH);
+    let mut added = None;
+    egui::ComboBox::from_id_salt("grid4d.attr.trails.add")
+        .selected_text(tr("Add…"))
+        .width(FIELD_WIDTH + 40.0)
+        .show_ui(ui, |ui| {
+            // Built only while the list is open.
+            scene.walk(&mut Vec::new(), |id, node, _, _| {
+                if !objects.contains(&id) && ui.button(&node.data.name).clicked() {
+                    added = Some(id);
+                }
+                true
+            });
+        });
+    ui.end_row();
+    if let Some(id) = added {
+        objects.push(id);
+    }
+}
+
+/// A Trails object's settings.
+fn trails_rows(ui: &mut Ui, trails: &mut grid4d_scene::Trails) {
+    use grid4d_scene::{TrailMode, Trails};
+    choice_row(ui, "Mode", &mut trails.mode, &TrailMode::ALL, |m| tr(m.label()));
+    match trails.mode {
+        TrailMode::Paths => {
+            check_row(ui, "Last Frames Only", &mut trails.last_frames);
+            if trails.last_frames {
+                bounded_count_row(ui, "Frames", &mut trails.frames, 1, Trails::MAX_FRAMES);
+            }
+            bounded_count_row(ui, "Step", &mut trails.step, 1, Trails::MAX_STEP);
+        }
+        TrailMode::Connect => check_row(ui, "Close", &mut trails.close),
+    }
+    check_row(ui, "Smooth", &mut trails.smooth);
+    hint_row(
+        ui,
+        "Paths: where each object or clone has been (from the start frame on); Connect: one curve through them now",
+    );
 }
 
 /// An effector's shared rows; `(random, moves)`: a Random effector's Seed,
@@ -3428,6 +3524,17 @@ fn modifier_rows(ui: &mut Ui, modifier: &mut Modifier) {
         Modifier::Remap(remap) => remap_rows(ui, &mut KeyRows::default(), remap, false),
         Modifier::Quantize(steps) => bounded_count_row(ui, "Steps", steps, 2, 100),
         Modifier::Invert => hint_row(ui, "1 − the value below"),
+        Modifier::Delay(follow) => {
+            follow_rows(ui, follow, false);
+            hint_row(ui, "The value below, arriving late (effectors' lists)");
+        }
+        Modifier::Decay(rate) => {
+            fraction_row(ui, "Rate", rate);
+            hint_row(
+                ui,
+                "Jumps up with the value below and fades by the rate each second (effectors' lists)",
+            );
+        }
     }
 }
 

@@ -27,6 +27,7 @@ mod drawable;
 mod evaluated;
 mod fracture;
 mod generator;
+mod history;
 mod key;
 mod material_layer;
 mod overrides;
@@ -42,6 +43,7 @@ pub use evaluated::{
 pub use generator::{
     Built, GeneratorNote, generator_built, generator_built_with, generator_color, generator_curve, generator_mesh,
 };
+pub use history::{DelayState, History, HistoryFrame, needs_history};
 pub use key::{MeshKey, Ratio};
 pub use material_layer::{MaterialLayer, MaterialLayers};
 pub use overrides::Overrides;

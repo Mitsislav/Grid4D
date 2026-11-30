@@ -41,6 +41,10 @@ pub enum EffectorType {
     },
     /// Gives the clones another Cloner's clones' placements.
     CopyFrom { copy: CopyFrom, source: Option<NodeId> },
+    /// The placement the effectors before it made, arriving late (step
+    /// 18.8, `docs/reference/mograph-history.md`): its Position, Scale and
+    /// Rotation switches say which parts.
+    Delay(grid4d_geom::follow::Follow),
 }
 
 impl EffectorType {
@@ -52,7 +56,12 @@ impl EffectorType {
             Self::Volume { object, .. } => *object,
             Self::AlongSpline { spline, .. } => *spline,
             Self::CopyFrom { source, .. } => *source,
-            Self::Picture { .. } | Self::Formula(_) | Self::Step(_) | Self::Time | Self::Spacing(_) => None,
+            Self::Picture { .. }
+            | Self::Formula(_)
+            | Self::Step(_)
+            | Self::Time
+            | Self::Spacing(_)
+            | Self::Delay(_) => None,
         }
     }
 
@@ -63,7 +72,12 @@ impl EffectorType {
             Self::Volume { object, .. } => Some(object),
             Self::AlongSpline { spline, .. } => Some(spline),
             Self::CopyFrom { source, .. } => Some(source),
-            Self::Picture { .. } | Self::Formula(_) | Self::Step(_) | Self::Time | Self::Spacing(_) => None,
+            Self::Picture { .. }
+            | Self::Formula(_)
+            | Self::Step(_)
+            | Self::Time
+            | Self::Spacing(_)
+            | Self::Delay(_) => None,
         }
     }
 
@@ -79,6 +93,12 @@ impl EffectorType {
                 use_position: false,
                 use_rotation: true,
                 rotation: Vec3::new(std::f32::consts::FRAC_PI_2, 0.0, 0.0),
+                ..plain
+            },
+            Self::Delay(_) => Effector {
+                use_position: true,
+                use_scale: true,
+                use_rotation: true,
                 ..plain
             },
             Self::LookAt { .. } | Self::Spacing(_) | Self::AlongSpline { .. } | Self::CopyFrom { .. } => Effector {

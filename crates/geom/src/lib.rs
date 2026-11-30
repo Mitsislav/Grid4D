@@ -30,6 +30,7 @@ pub mod displace;
 pub mod effector;
 mod exact;
 pub mod field;
+pub mod follow;
 pub mod formula;
 pub mod fracture;
 pub mod loops;

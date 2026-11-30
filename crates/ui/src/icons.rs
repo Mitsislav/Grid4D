@@ -791,6 +791,28 @@ fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
             c.fill_with(&l, soft);
             c.polyline(&l, true);
         }
+        ObjectKindTag::DelayEffector => {
+            // A square and two fading copies behind it.
+            for (i, x) in [0.06f32, 0.26, 0.46].into_iter().enumerate() {
+                let square = [(x, 0.32), (x + 0.42, 0.32), (x + 0.42, 0.74), (x, 0.74)];
+                if i == 2 {
+                    c.fill_with(&square, soft);
+                }
+                c.polyline(&square, true);
+            }
+        }
+        ObjectKindTag::Trails => {
+            // A ball trailing a curve.
+            let curve: Vec<P> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    (0.08 + 0.62 * t, 0.82 - 0.5 * t + 0.12 * (t * PI * 2.0).sin())
+                })
+                .collect();
+            c.polyline(&curve, false);
+            c.disc_with((0.76, 0.28), 0.14, soft);
+            c.circle((0.76, 0.28), 0.14);
+        }
         ObjectKindTag::Fracture => {
             // A square broken into three shards, drifting apart.
             let shards: [&[(f32, f32)]; 3] = [

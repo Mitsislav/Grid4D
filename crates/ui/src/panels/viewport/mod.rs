@@ -690,6 +690,12 @@ impl ViewportPanel {
         editor.simulation.overrides(frame, &mut self.simulated);
         self.evaluated.set_overrides(&self.simulated);
         self.evaluated.set_pictures(editor.grey_pictures.pictures());
+        // Time-dependent results (step 18.8): earlier frames, stepped a
+        // little more each refresh.
+        if editor.time_history.advance(doc, frame, editor.grey_pictures.pictures()) {
+            ui.ctx().request_repaint();
+        }
+        self.evaluated.set_history(editor.time_history.history());
         // While anything is held (a gizmo, a field, a drag), slow generators
         // keep their result; it is rebuilt on release (risk R9).
         self.evaluated.set_deferring(ui.input(|i| i.pointer.any_down()));

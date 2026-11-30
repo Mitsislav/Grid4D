@@ -75,6 +75,7 @@ impl FilterItem {
             | ObjectKindTag::Matrix
             | ObjectKindTag::TextClones
             | ObjectKindTag::Fracture
+            | ObjectKindTag::Trails
             // Plugin objects are parametric too.
             | ObjectKindTag::Plugin => Some(Self::Generator),
             ObjectKindTag::Camera => Some(Self::Camera),
@@ -100,7 +101,7 @@ impl FilterItem {
             | ObjectKindTag::Smooth
             | ObjectKindTag::Explode | ObjectKindTag::PointOffsets
             | ObjectKindTag::Ffd => Some(Self::Deformer),
-            ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector | ObjectKindTag::PictureEffector | ObjectKindTag::FormulaEffector | ObjectKindTag::StepEffector | ObjectKindTag::TimeEffector | ObjectKindTag::LookAtEffector | ObjectKindTag::SpacingEffector | ObjectKindTag::VolumeEffector | ObjectKindTag::AlongSplineEffector | ObjectKindTag::CopyFromEffector => Some(Self::Effector),
+            ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector | ObjectKindTag::PictureEffector | ObjectKindTag::FormulaEffector | ObjectKindTag::StepEffector | ObjectKindTag::TimeEffector | ObjectKindTag::LookAtEffector | ObjectKindTag::SpacingEffector | ObjectKindTag::VolumeEffector | ObjectKindTag::AlongSplineEffector | ObjectKindTag::CopyFromEffector | ObjectKindTag::DelayEffector => Some(Self::Effector),
             ObjectKindTag::LinearField
             | ObjectKindTag::SphereField
             | ObjectKindTag::BoxField

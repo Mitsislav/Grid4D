@@ -154,3 +154,63 @@ impl Default for Fracture {
         }
     }
 }
+
+/// What a Trails object draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TrailMode {
+    /// Each traced thing's positions over time.
+    #[default]
+    Paths,
+    /// One curve through all traced things now, in order.
+    Connect,
+}
+
+impl TrailMode {
+    pub const ALL: [Self; 2] = [Self::Paths, Self::Connect];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Paths => "Paths",
+            Self::Connect => "Connect",
+        }
+    }
+}
+
+/// A Trails object's settings (`docs/reference/mograph-trails.md`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trails {
+    /// What is traced: objects, or a Cloner's (Matrix's, Fracture's, Text
+    /// Clones') clones, one trail each.
+    pub objects: Vec<crate::NodeId>,
+    pub mode: TrailMode,
+    /// Paths: only the last `frames` frames (else from the start frame).
+    pub last_frames: bool,
+    pub frames: u32,
+    /// Paths: a point every `step` frames.
+    pub step: u32,
+    /// A smooth curve through the points (else straight lines).
+    pub smooth: bool,
+    /// Connect: the curve closes.
+    pub close: bool,
+}
+
+impl Trails {
+    /// Most frames a trail keeps, and most frames between its points.
+    pub const MAX_FRAMES: u32 = 1_000;
+    pub const MAX_STEP: u32 = 100;
+}
+
+impl Default for Trails {
+    fn default() -> Self {
+        Self {
+            objects: Vec::new(),
+            mode: TrailMode::Paths,
+            last_frames: true,
+            frames: 30,
+            step: 1,
+            smooth: false,
+            close: false,
+        }
+    }
+}

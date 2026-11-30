@@ -30,11 +30,16 @@ frame** and kept per frame, so scrubbing, playing and rendering agree.
 
 - The **target** is the placement the effectors above it in the list made;
   the Delay effector should be last (it acts on what it receives).
-- Blend: `p ← p + (target − p) × strength` per frame; Average: the mean of
-  the target over the last `frames` frames *(ours: a Frames parameter, 10)*;
-  Spring: a damped spring per clone (position and scale per component,
-  rotation as a quaternion spring), stepped at the scene's rate with fixed
-  sub-steps (deterministic).
+- Blend: `p ← p + (target − p) × strength` per frame; Average: a running
+  mean over about the last `frames` frames *(ours: a Frames parameter, 10;
+  18.8: `p ← p + (target − p) / frames`)*; Spring: a damped spring per clone
+  (position and scale per component — 0.25 Hz at strength 0 to 5 Hz at 1,
+  damping ratio = Damping — four fixed sub-steps a frame, deterministic;
+  rotation blends towards the target by half the strength *(18.8: no
+  quaternion spring)*).
+- The effector's own Strength × its field list's value blends between the
+  target and the delayed placement; its Position, Scale and Rotation
+  switches say which parts are delayed.
 - At the start frame clones are at their target.
 
 ## Field layers
@@ -45,7 +50,9 @@ frame** and kept per frame, so scrubbing, playing and rendering agree.
 | Decay | Rate (% per second) | 50 % | The value is the larger of the value below and the last frame's value minus the rate: it jumps up and fades down (a wake behind a moving field) |
 
 Values are kept per sample point **index** (clone or mesh point), so they
-follow points that move; a count change resets the history.
+follow points that move; a count change resets the history. *(18.8: they
+remember in effectors' field lists; in deformers' and Vertex Maps' lists
+they pass the value below through.)*
 
 ## The history cache (D49)
 
@@ -57,12 +64,13 @@ follow points that move; a count change resets the history.
   minus selections and names, like the simulation's key): any change that
   could alter the result drops it.
 - **Playing forward** steps one frame from the last kept one. **Jumping**
-  to a later frame steps up to it, a few frames per refresh within the
-  frame budget (the viewport shows the last finished frame and the status
-  bar the progress); jumping **back** reads a kept frame, or, when the
-  cache was dropped, steps from the start (R11).
-- Renders take a **replay** copy (the kept frames plus the means to step
-  on), so a render of frame 90 equals the viewport's frame 90.
+  to a later frame steps up to it, within 8 ms per refresh (the viewport
+  shows the clones at their targets until the frame before is kept *(18.8:
+  no progress in the status bar yet)*); jumping **back** reads a kept frame,
+  or, when the cache was dropped, steps from the start (R11).
+- Renders, Make Editable and Current State step **their own** history from
+  the start frame *(18.8: rather than a copy of the editor's)*: stepping is
+  deterministic, so they show the viewport's frames.
 - Without any time-dependent object nothing is kept and evaluation is
   unchanged (a pure function of the frame).
 - Not saved in documents *(ours: unlike the simulation cache; stepping is
@@ -70,19 +78,31 @@ follow points that move; a count change resets the history.
 
 ## Grid4D mapping
 
-- `grid4d_eval::history`: `History` (per-frame states by owner `NodeId`),
-  `HistoryStep` (what one frame needs: the previous state, the frame's
-  targets), `EvaluatedScene::set_history(&HistoryFrame)`.
-- Editor: `ui::history_cache::HistoryCache` (like `ui::simulation::Sim`:
-  advance a little each refresh, a key, `Replay` for renders).
+- `grid4d_geom::follow` (`Follow`, `FollowMode`: Blend, Average, Spring);
+  `field::Modifier::{Delay(Follow), Decay(rate)}` with `remember`,
+  `ResolvedSource::Memory`, `Scratch::memories`.
+- `grid4d_eval::history`: `History` (frames from the start, `step`,
+  `step_to`), `HistoryFrame` (`delays` by (Cloner, effector), `memories` by
+  (Cloner, effector, nth), `traces` by Trails), `needs_history`;
+  `EvaluatedScene::{set_history, recorded}` (reads the frame before,
+  records its own).
+- Scene: `EffectorType::Delay(Follow)`; `ObjectKind::Trails`.
+- Editor: `ui::history_cache::HistoryCache` (`EditorState::time_history`;
+  advanced by the viewport each refresh, key = revision, start, rate);
+  `history_cache::{stepped_to, history_at}` for renders, Make Editable and
+  Current State.
 
 ## Acceptance criteria
 
-- [ ] A Delay effector in Spring mode overshoots a step change and settles;
-      the same scene gives the same frames every time.
-- [ ] Scrubbing from frame 90 back to 0 and forward to 90 gives frame 90
-      exactly as playing from 0 did.
-- [ ] A render of frame 60 equals the viewport at frame 60.
-- [ ] A scene with no time-dependent object keeps no history and allocates
-      nothing more per frame.
-- [ ] Changing any input drops the cache; selecting objects does not.
+- [x] A Delay effector in Spring mode overshoots a step change and settles;
+      the same scene gives the same frames every time
+      (`history_delays_clones_decays_values_and_draws_trails`).
+- [x] Scrubbing from frame 90 back to 0 and forward to 90 gives frame 90
+      exactly as playing from 0 did (the same test).
+- [x] A render of frame 60 equals the viewport at frame 60 (its own history
+      gives the editor's frames:
+      `kept_only_when_needed_stepped_to_the_frame_and_dropped_on_a_change`).
+- [x] A scene with no time-dependent object keeps no history (the
+      steady-frame test still allocates nothing).
+- [x] Changing any input drops the cache; selecting objects (editor state)
+      does not.

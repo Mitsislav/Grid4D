@@ -1030,6 +1030,8 @@ pub struct EditorState {
     pub renders: crate::rendering::Renders,
     /// The rigid body simulation and its cache.
     pub simulation: crate::simulation::Sim,
+    /// What time-dependent objects read of earlier frames (step 18.8).
+    pub time_history: crate::history_cache::HistoryCache,
     /// The user's preferences (Edit ▸ Preferences…); the binary loads and saves them.
     pub preferences: crate::preferences::Preferences,
     /// The Preferences window is open.
@@ -1104,6 +1106,7 @@ impl Default for EditorState {
             show_render_settings: false,
             renders: crate::rendering::Renders::default(),
             simulation: crate::simulation::Sim::default(),
+            time_history: crate::history_cache::HistoryCache::default(),
             preferences: crate::preferences::Preferences::default(),
             show_preferences: false,
             autosave: crate::autosave::Autosave::default(),
