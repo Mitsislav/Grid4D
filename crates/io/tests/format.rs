@@ -158,7 +158,9 @@ const VERSION_7_KINDS: [ObjectKindTag; 12] = [
 /// keyed, and an effector whose field list has every kind of layer (18.2);
 /// a Picture field linking a texture, a Bend weighted by a field list with a
 /// Vertex Map layer, bending an object with a stored and a field-made
-/// Vertex Map (18.3).
+/// Vertex Map (18.3); an Along Spline, a Honeycomb and an On Surface
+/// Cloner with every setting changed, a Clone Selection, an effector's
+/// weight and visibility (18.4).
 fn full_document() -> (Document, SimulationCache) {
     use glam::Vec2;
     use grid4d_geom::field::{
@@ -314,13 +316,64 @@ fn full_document() -> (Document, SimulationCache) {
             ),
         )
         .unwrap();
-    doc.scene.insert(Node::new(
+    let fielded = doc.scene.insert(Node::new(
         "Fielded",
         ObjectKind::PlainEffector {
-            effector: grid4d_geom::effector::Effector::plain(),
+            effector: grid4d_geom::effector::Effector {
+                weight: 0.25,
+                visibility: grid4d_geom::effector::Visibility::Hide,
+                ..grid4d_geom::effector::Effector::plain()
+            },
             fields,
         },
     ));
+    // Step 18.4: the Cloner's new layouts, a Clone Selection.
+    {
+        use grid4d_geom::cloner::{
+            AlongSpline, Cloner, Distribution, Form, Honeycomb, Layout, OffsetDirection, Spread, Surface,
+        };
+        let path = doc.scene.insert(Node::new("Path", ObjectKindTag::Helix.default_kind()));
+        let cloner = |layout, object| ObjectKind::Cloner {
+            cloner: Cloner {
+                layout,
+                ..Cloner::default()
+            },
+            object,
+            effectors: vec![fielded],
+        };
+        let along = Layout::AlongSpline(AlongSpline {
+            spread: Spread::Step,
+            count: 7,
+            step: 12.5,
+            offset: 0.25,
+            start: 0.1,
+            end: 0.9,
+            align: false,
+        });
+        let mut along = Node::new("Along", cloner(along, Some(path)));
+        along.data.tags.push(Tag::CloneSelection(grid4d_scene::CloneSelection {
+            name: "Picked".into(),
+            clones: std::sync::Arc::new([0, 2, 3, 4, 9_000].into_iter().collect()),
+        }));
+        doc.scene.insert(along);
+        let honeycomb = Layout::Honeycomb(Honeycomb {
+            form: Form::Circle,
+            columns: 7,
+            rows: 3,
+            width: 300.0,
+            height: 150.0,
+            direction: OffsetDirection::Columns,
+            offset: 0.25,
+        });
+        doc.scene.insert(Node::new("Honeycomb", cloner(honeycomb, None)));
+        let scattered = Layout::Object(Surface {
+            distribution: Distribution::Surface,
+            align: false,
+            count: 50,
+            seed: 7,
+        });
+        doc.scene.insert(Node::new("Scattered", cloner(scattered, Some(path))));
+    }
     (doc, cache)
 }
 

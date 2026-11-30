@@ -3,12 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use grid4d_geom::{
     BitSet,
-    cloner::Layout,
+    cloner::{self, Layout},
     effector::{Effector, Randoms},
-    field::Resolved,
+    field::{Resolved, ResolvedSource},
     spline::Polyline,
 };
 use grid4d_scene::{
@@ -813,7 +813,7 @@ impl EvaluatedScene {
             (self.frame, self.seconds(), self.field_preview),
             &self.pictures,
             &mut self.nodes,
-            &self.meshes,
+            (&self.meshes, &self.curves),
             &self.sources,
             &mut self.cloning,
             &mut self.instances,
@@ -1002,7 +1002,19 @@ struct Cloning {
     /// Cloners inside other Cloners (their clones are their outer Cloner's).
     nested: Vec<NodeId>,
     placements: Vec<Mat4>,
-    normals: Vec<Vec3>,
+    /// Each placement's UV (its place in the layout), and the layouts'
+    /// own buffers.
+    uvs: Vec<Vec2>,
+    layout: cloner::Scratch,
+    /// Along Spline's curve in the Cloner's space.
+    curve: Vec<Vec3>,
+    /// Per clone of the current Cloner: its weight and whether it shows
+    /// (step 18.4; hidden clones make no instances).
+    weight: Vec<f32>,
+    visible: Vec<bool>,
+    /// An effector's Clone Selection layers: their place in `layers`, the
+    /// selection's name.
+    maps: Vec<(usize, String)>,
     /// Object mode's objects that are primitives, as meshes, kept while used.
     surfaces: HashMap<NodeId, (ObjectKind, MeshHandle)>,
     used: Vec<NodeId>,
@@ -1043,6 +1055,7 @@ fn resolve_fields(
     list: &grid4d_scene::FieldList,
     owner_world: Mat4,
     layers: &mut Vec<Resolved>,
+    maps: &mut Vec<(usize, String)>,
 ) -> bool {
     let world_of = |id: NodeId| {
         nodes
@@ -1050,7 +1063,47 @@ fn resolve_fields(
             .find(|n| n.id == id)
             .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world)
     };
-    deform::resolve_layers(scene, list, (owner_world, frame, pictures), world_of, layers, None)
+    deform::resolve_layers(
+        scene,
+        list,
+        (owner_world, frame, pictures),
+        world_of,
+        layers,
+        Some(maps),
+    )
+}
+
+/// Along Spline's curve (object `target`'s first run) in the space `inverse`
+/// takes the world to, into `out`: the curve evaluation cached for it when
+/// it is shown, else made from the object. Whether it closes; `None` when
+/// `target` has no curve.
+fn curve_into(
+    scene: &Scene,
+    frame: f64,
+    (nodes, curves): (&[EvaluatedNode], &HashMap<CurveId, CurveHandle>),
+    target: NodeId,
+    inverse: Mat4,
+    out: &mut Vec<Vec3>,
+) -> Option<bool> {
+    out.clear();
+    let shown = nodes.iter().find(|n| n.id == target);
+    let world = shown.map_or_else(|| scene.world_matrix_at(target, frame), |n| n.world);
+    let into = inverse * world;
+    let cached = shown.and_then(|n| match n.pick {
+        PickShape::Curve(id) => curves.get(&id),
+        _ => None,
+    });
+    let made;
+    let polyline = match cached {
+        Some(handle) => handle.polyline(),
+        None => {
+            made = deform::path_of(scene, target, frame)?;
+            &made
+        }
+    };
+    let (points, closed) = polyline.runs().next()?;
+    out.extend(points.iter().map(|&p| into.transform_point3(p)));
+    Some(closed)
 }
 
 #[allow(clippy::too_many_arguments, reason = "the evaluation's buffers, borrowed apart")]
@@ -1059,7 +1112,7 @@ fn build_instances(
     (frame, seconds, preview): (f64, f32, Option<NodeId>),
     pictures: &crate::Pictures,
     nodes: &mut [EvaluatedNode],
-    meshes: &HashMap<MeshId, MeshHandle>,
+    (meshes, curves): (&HashMap<MeshId, MeshHandle>, &HashMap<CurveId, CurveHandle>),
     sources: &[Source],
     cloning: &mut Cloning,
     instances: &mut Vec<EvaluatedInstance>,
@@ -1069,7 +1122,12 @@ fn build_instances(
         built,
         nested,
         placements,
-        normals,
+        uvs,
+        layout: layout_scratch,
+        curve,
+        weight,
+        visible,
+        maps,
         surfaces,
         used,
         effects,
@@ -1118,6 +1176,9 @@ fn build_instances(
             continue;
         };
         let (cloner, object) = (*cloner, *object);
+        let Some(tags) = scene.get(owner).map(|n| &n.data.tags) else {
+            continue;
+        };
         // Its enabled effectors, where they are (hidden ones work too), and
         // their field lists.
         effects.clear();
@@ -1136,23 +1197,41 @@ fn build_instances(
                 .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world);
             let random = matches!(*effector_kind, ObjectKind::RandomEffector { .. });
             let start = layers.len();
-            *timed |= resolve_fields(scene, (frame, pictures), nodes, fields, at, layers);
+            maps.clear();
+            *timed |= resolve_fields(scene, (frame, pictures), nodes, fields, at, layers, maps);
+            // Clone Selection layers: 1 on the Cloner's selected clones (a
+            // missing selection stays 1 everywhere).
+            for (place, name) in maps.drain(..) {
+                if let (Some(selection), Some(layer)) = (tags.clone_selection(&name), layers.get_mut(place)) {
+                    layer.source = ResolvedSource::Selection(selection.clones.clone());
+                }
+            }
             effects.push((id, *effector, at.inverse(), random, start..layers.len()));
         }
         let inverse = world.inverse();
-        // Object mode: the object's shape, in the Cloner's space.
+        // Object mode: the object's shape, in the Cloner's space; Along
+        // Spline: the spline's curve.
         let surface = match cloner.layout {
             Layout::Object(_) => object.and_then(|target| {
                 used.push(target);
                 surface_of(scene, frame, nodes, meshes, surfaces, target)
             }),
-            Layout::Linear(_) | Layout::Radial(_) | Layout::Grid(_) => None,
+            Layout::Linear(_) | Layout::Radial(_) | Layout::Grid(_) | Layout::AlongSpline(_) | Layout::Honeycomb(_) => {
+                None
+            }
         };
-        cloner.placements(
-            surface.as_ref().map(|(mesh, at)| (mesh.mesh(), inverse * *at)),
-            normals,
-            placements,
-        );
+        let closed = match cloner.layout {
+            Layout::AlongSpline(_) => {
+                object.and_then(|target| curve_into(scene, frame, (nodes, curves), target, inverse, curve))
+            }
+            Layout::Linear(_) | Layout::Radial(_) | Layout::Grid(_) | Layout::Object(_) | Layout::Honeycomb(_) => None,
+        };
+        let input = match (&surface, closed) {
+            (Some((mesh, at)), _) => cloner::Input::Surface(mesh.mesh(), inverse * *at),
+            (None, Some(closed)) => cloner::Input::Curve(curve, closed),
+            (None, None) => cloner::Input::None,
+        };
+        cloner.placements(input, layout_scratch, placements, uvs);
         // The effectors in order, each on every clone as strongly as its
         // field list says where the clone is (one batch per effector);
         // colours blend into `colour = c × keep + tint`.
@@ -1162,10 +1241,15 @@ fn build_instances(
         keep.resize(clones.len(), 1.0);
         tint.clear();
         tint.resize(clones.len(), [0.0; 3]);
+        weight.clear();
+        weight.resize(clones.len(), 0.0);
+        visible.clear();
+        visible.resize(clones.len(), true);
         let context = grid4d_geom::field::Context {
             count: u32::try_from(clones.len()).unwrap_or(u32::MAX),
             time: seconds,
             frame: frame as f32,
+            uvs,
         };
         shown.clear();
         for (id, effector, to_effector, random, range) in effects.iter() {
@@ -1175,16 +1259,21 @@ fn build_instances(
             if preview == Some(*id) {
                 shown.clone_from(values);
             }
-            for (number, ((clone, value), (keep, tint))) in clones
+            for (number, (((clone, value), (keep, tint)), (weight, visible))) in clones
                 .iter_mut()
                 .zip(values.iter())
                 .zip(keep.iter_mut().zip(tint.iter_mut()))
+                .zip(weight.iter_mut().zip(visible.iter_mut()))
                 .enumerate()
             {
                 let amount = effector.strength * *value;
                 if amount == 0.0 {
                     continue;
                 }
+                if effector.weight != 0.0 {
+                    *weight = (*weight + effector.weight * amount).clamp(0.0, 1.0);
+                }
+                *visible = effector.visibility.apply(*visible, amount);
                 let randoms = if *random {
                     Randoms::of(effector.seed, u32::try_from(number).unwrap_or(u32::MAX))
                 } else {
@@ -1206,6 +1295,10 @@ fn build_instances(
         let first = instances.len();
         let mut bounds: Option<Aabb> = None;
         for index in 0..placements.len() {
+            // A hidden clone is not drawn, picked, rendered or baked.
+            if !visible[index] {
+                continue;
+            }
             let pick = cloner.source(index, tops);
             // The chosen child, then the parts below it.
             let Some(start) = sources
@@ -2264,7 +2357,7 @@ mod tests {
         let cloner = doc.scene.insert(Node::new(
             "Cloner",
             ObjectKind::Cloner {
-                cloner: grid4d_geom::cloner::Cloner::default(),
+                cloner: cloner::Cloner::default(),
                 object: None,
                 effectors: vec![effector],
             },
@@ -3289,7 +3382,7 @@ mod tests {
         for uv in uvs {
             assert!(uv.is_finite(), "{name}: {uv}");
             assert!(
-                uv.cmpge(glam::Vec2::splat(-1e-5)).all() && uv.cmple(glam::Vec2::splat(1.0 + 1e-5)).all(),
+                uv.cmpge(Vec2::splat(-1e-5)).all() && uv.cmple(Vec2::splat(1.0 + 1e-5)).all(),
                 "{name}: {uv}"
             );
         }
@@ -3935,6 +4028,7 @@ mod tests {
                     layout: Layout::Object(Surface {
                         distribution: Distribution::PolygonCenter,
                         align: true,
+                        ..Surface::default()
                     }),
                     ..Cloner::default()
                 },
@@ -3995,7 +4089,7 @@ mod tests {
         let cloner = doc.scene.insert(Node::new(
             "Cloner",
             ObjectKind::Cloner {
-                cloner: grid4d_geom::cloner::Cloner::default(),
+                cloner: cloner::Cloner::default(),
                 object: None,
                 effectors: vec![effector],
             },
@@ -4049,6 +4143,122 @@ mod tests {
         eval.set_frame(20.0);
         assert!(eval.update(&doc.scene), "the time moved: evaluated again");
         assert_eq!(at(&eval), [100.0, 350.0, 600.0], "2 seconds at 10 fps");
+    }
+
+    #[test]
+    fn clones_follow_a_spline_and_effectors_pick_hide_and_read_uvs() {
+        use grid4d_geom::{
+            cloner::{AlongSpline, Spread},
+            effector::Visibility,
+            field::{Blend, Field, FieldKind, FieldLayer, FormulaField, LayerSource},
+        };
+        use grid4d_scene::{CloneSelection, FieldList, Tag};
+        let mut doc = Document::new("cloner 2");
+        // Along Spline on a circle of 200 cm, 4 clones round it.
+        let mut circle = Node::new("Circle", ObjectKindTag::Circle.default_kind());
+        circle.data.transform.position = Vec3::X * 1000.0;
+        let circle = doc.scene.insert(circle);
+        let along = doc.scene.insert(Node::new(
+            "Along",
+            ObjectKind::Cloner {
+                cloner: cloner::Cloner {
+                    layout: Layout::AlongSpline(AlongSpline {
+                        spread: Spread::Even,
+                        count: 4,
+                        ..AlongSpline::default()
+                    }),
+                    ..cloner::Cloner::default()
+                },
+                object: Some(circle),
+                effectors: Vec::new(),
+            },
+        ));
+        doc.scene
+            .insert_child(along, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let round: Vec<Vec3> = eval.instances().iter().map(|c| c.world.w_axis.truncate()).collect();
+        assert_eq!(round.len(), 4);
+        for p in &round {
+            assert!(
+                ((*p - Vec3::X * 1000.0).length() - 200.0).abs() < 1.0,
+                "on the circle: {p}"
+            );
+        }
+        // Hidden, the spline still lays them out; without one, no clones.
+        doc.scene.get_mut(circle).unwrap().data.visible_in_editor = false;
+        eval.update(&doc.scene);
+        assert_eq!(eval.instances().len(), 4, "a hidden spline still counts");
+        if let ObjectKind::Cloner { object, .. } = &mut doc.scene.get_mut(along).unwrap().data.kind {
+            *object = None;
+        }
+        eval.update(&doc.scene);
+        assert!(eval.instances().is_empty());
+
+        // A row of three with a Clone Selection of the middle one: a Plain
+        // effector restricted to it lifts only that clone; Hide hides it.
+        let mut doc = Document::new("selection");
+        let fields = FieldList {
+            layers: vec![FieldLayer::new(LayerSource::Map("Middle".to_owned()), Blend::Normal)],
+        };
+        let effector = doc.scene.insert(Node::new(
+            "Plain",
+            ObjectKind::PlainEffector {
+                effector: Effector::plain(),
+                fields,
+            },
+        ));
+        let mut row = Node::new(
+            "Cloner",
+            ObjectKind::Cloner {
+                cloner: cloner::Cloner::default(),
+                object: None,
+                effectors: vec![effector],
+            },
+        );
+        row.data.tags.push(Tag::CloneSelection(CloneSelection {
+            name: "Middle".to_owned(),
+            clones: std::sync::Arc::new([1].into_iter().collect()),
+        }));
+        let row = doc.scene.insert(row);
+        doc.scene
+            .insert_child(row, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let at = |eval: &EvaluatedScene| -> Vec<f32> { eval.instances().iter().map(|c| c.world.w_axis.y).collect() };
+        assert_eq!(at(&eval), [0.0, 350.0, 500.0], "only the selected clone");
+        let set = |doc: &mut Document, change: &dyn Fn(&mut Effector)| {
+            if let ObjectKind::PlainEffector { effector, .. } = &mut doc.scene.get_mut(effector).unwrap().data.kind {
+                change(effector);
+            }
+        };
+        set(&mut doc, &|e| e.visibility = Visibility::Hide);
+        eval.update(&doc.scene);
+        assert_eq!(at(&eval), [0.0, 500.0], "the selected clone hidden");
+        assert_eq!(
+            eval.instances().iter().map(|c| c.index).collect::<Vec<_>>(),
+            [0, 2],
+            "the others keep their numbers"
+        );
+        // A selection the Cloner does not have: every clone.
+        if let Some(Tag::CloneSelection(selection)) = doc.scene.get_mut(row).unwrap().data.tags.first_mut() {
+            selection.name = "Other".to_owned();
+        }
+        set(&mut doc, &|e| e.visibility = Visibility::Unchanged);
+        eval.update(&doc.scene);
+        assert_eq!(at(&eval), [100.0, 350.0, 600.0]);
+
+        // A formula of the clones' UV: the row's U runs 0, ½, 1.
+        if let Some(list) = doc.scene.get_mut(effector).unwrap().data.kind.fields_mut() {
+            list.layers = vec![FieldLayer::new(
+                LayerSource::Inline(Field::new(FieldKind::Formula(FormulaField::new("u")))),
+                Blend::Normal,
+            )];
+        }
+        eval.update(&doc.scene);
+        assert_eq!(at(&eval), [0.0, 300.0, 600.0]);
     }
 
     #[test]
@@ -4220,7 +4430,7 @@ mod tests {
         let cloner = doc.scene.insert(Node::new(
             "Cloner",
             ObjectKind::Cloner {
-                cloner: grid4d_geom::cloner::Cloner::default(),
+                cloner: cloner::Cloner::default(),
                 object: None,
                 effectors: vec![effector],
             },
@@ -4378,7 +4588,7 @@ mod tests {
         };
         // The object's turn turns the picture: its centre column (−Z) now
         // looks along −X.
-        assert!((picture.direction(glam::Vec2::new(0.5, 0.5)) - Vec3::NEG_X).length() < 1e-4);
+        assert!((picture.direction(Vec2::new(0.5, 0.5)) - Vec3::NEG_X).length() < 1e-4);
         // Hidden (with its group), the next one.
         doc.scene.get_mut(group).unwrap().data.visible_in_editor = false;
         eval.update(&doc.scene);

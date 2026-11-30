@@ -46,6 +46,24 @@ pub enum Tag {
     /// `docs/reference/vertex-map.md`); an object may carry several, told
     /// apart by name.
     VertexMap(VertexMap),
+    /// A set of a Cloner's clones by number (step 18.4,
+    /// `docs/reference/mograph-cloner-2.md`): effectors' Clone Selection
+    /// layers name it.
+    CloneSelection(CloneSelection),
+}
+
+/// A Clone Selection tag's settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CloneSelection {
+    pub name: String,
+    /// The selected clones' numbers (shared: evaluation reads them without a
+    /// copy). Numbers past the Cloner's count are kept and do nothing.
+    pub clones: std::sync::Arc<grid4d_geom::BitSet>,
+}
+
+impl CloneSelection {
+    /// The name a new selection gets.
+    pub const DEFAULT_NAME: &'static str = "Clone Selection";
 }
 
 /// Where a Vertex Map's weights come from.
@@ -89,22 +107,24 @@ pub enum TagKind {
     Material,
     Dynamics,
     VertexMap,
+    CloneSelection,
 }
 
 impl TagKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Phong,
         Self::Protection,
         Self::Target,
         Self::Material,
         Self::Dynamics,
         Self::VertexMap,
+        Self::CloneSelection,
     ];
 
     /// An object may carry several of these.
     #[must_use]
     pub const fn repeats(self) -> bool {
-        matches!(self, Self::Material | Self::VertexMap)
+        matches!(self, Self::Material | Self::VertexMap | Self::CloneSelection)
     }
 
     #[must_use]
@@ -116,12 +136,13 @@ impl TagKind {
             Self::Material => "Material",
             Self::Dynamics => "Rigid Body",
             Self::VertexMap => "Vertex Map",
+            Self::CloneSelection => "Clone Selection",
         }
     }
 
     /// A new tag of this kind with its default settings.
     #[must_use]
-    pub const fn default_tag(self) -> Tag {
+    pub fn default_tag(self) -> Tag {
         match self {
             Self::Phong => Tag::Phong {
                 angle_limit: true,
@@ -144,6 +165,10 @@ impl TagKind {
                 name: String::new(),
                 source: MapSource::Stored(None),
             }),
+            Self::CloneSelection => Tag::CloneSelection(CloneSelection {
+                name: String::new(),
+                clones: std::sync::Arc::new(grid4d_geom::BitSet::new()),
+            }),
         }
     }
 }
@@ -158,6 +183,7 @@ impl Tag {
             Self::Material(_) => TagKind::Material,
             Self::Dynamics(_) => TagKind::Dynamics,
             Self::VertexMap(_) => TagKind::VertexMap,
+            Self::CloneSelection(_) => TagKind::CloneSelection,
         }
     }
 }
@@ -324,6 +350,8 @@ pub trait Tags {
     fn material_tags(&self) -> impl Iterator<Item = &MaterialTag>;
     /// Its Vertex Map named `name` (the first, if two share it).
     fn vertex_map(&self, name: &str) -> Option<&VertexMap>;
+    /// Its Clone Selection named `name` (the first, if two share it).
+    fn clone_selection(&self, name: &str) -> Option<&CloneSelection>;
 }
 
 impl Tags for [Tag] {
@@ -339,7 +367,8 @@ impl Tags for [Tag] {
                 | Tag::Target { .. }
                 | Tag::Material(_)
                 | Tag::Dynamics(_)
-                | Tag::VertexMap(_) => None,
+                | Tag::VertexMap(_)
+                | Tag::CloneSelection(_) => None,
             })
             .unwrap_or(DEFAULT_PHONG_ANGLE)
     }
@@ -364,16 +393,24 @@ impl Tags for [Tag] {
                 scale: p.scale || scale,
                 rotation: p.rotation || rotation,
             },
-            Tag::Phong { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) | Tag::VertexMap(_) => p,
+            Tag::Phong { .. }
+            | Tag::Target { .. }
+            | Tag::Material(_)
+            | Tag::Dynamics(_)
+            | Tag::VertexMap(_)
+            | Tag::CloneSelection(_) => p,
         })
     }
 
     fn aim(&self) -> Option<Aim> {
         self.iter().find_map(|tag| match *tag {
             Tag::Target { target, up, pitch } => target.map(|target| Aim { target, up, pitch }),
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Material(_) | Tag::Dynamics(_) | Tag::VertexMap(_) => {
-                None
-            }
+            Tag::Phong { .. }
+            | Tag::Protection { .. }
+            | Tag::Material(_)
+            | Tag::Dynamics(_)
+            | Tag::VertexMap(_)
+            | Tag::CloneSelection(_) => None,
         })
     }
 
@@ -388,9 +425,12 @@ impl Tags for [Tag] {
     fn material_in(&self, exists: impl Fn(MaterialId) -> bool) -> Option<MaterialId> {
         self.iter().rev().find_map(|tag| match tag {
             Tag::Material(tag) => tag.material.filter(|&m| exists(m)),
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Dynamics(_) | Tag::VertexMap(_) => {
-                None
-            }
+            Tag::Phong { .. }
+            | Tag::Protection { .. }
+            | Tag::Target { .. }
+            | Tag::Dynamics(_)
+            | Tag::VertexMap(_)
+            | Tag::CloneSelection(_) => None,
         })
     }
 
@@ -401,12 +441,22 @@ impl Tags for [Tag] {
         })
     }
 
+    fn clone_selection(&self, name: &str) -> Option<&CloneSelection> {
+        self.iter().find_map(|tag| match tag {
+            Tag::CloneSelection(selection) if selection.name == name => Some(selection),
+            _ => None,
+        })
+    }
+
     fn material_tags(&self) -> impl Iterator<Item = &MaterialTag> {
         self.iter().filter_map(|tag| match tag {
             Tag::Material(tag) => Some(tag),
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Dynamics(_) | Tag::VertexMap(_) => {
-                None
-            }
+            Tag::Phong { .. }
+            | Tag::Protection { .. }
+            | Tag::Target { .. }
+            | Tag::Dynamics(_)
+            | Tag::VertexMap(_)
+            | Tag::CloneSelection(_) => None,
         })
     }
 }

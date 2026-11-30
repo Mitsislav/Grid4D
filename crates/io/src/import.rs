@@ -141,7 +141,11 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
                 source: grid4d_scene::MapSource::Fields(list),
                 ..
             }) => remap_list(list, &map),
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Dynamics(_) | Tag::VertexMap(_) => {}
+            Tag::Phong { .. }
+            | Tag::Protection { .. }
+            | Tag::Dynamics(_)
+            | Tag::VertexMap(_)
+            | Tag::CloneSelection(_) => {}
         }
     }
     remap_list(&mut data.fields, &map);

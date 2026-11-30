@@ -490,6 +490,9 @@ impl ViewportPanel {
                 hits,
                 mode,
             });
+        } else if let Some(node) = self.clone_target(editor) {
+            let hits = self.clones_in_frame(rect, frame, node);
+            editor.commands.push(EditorCommand::SelectClones { node, hits, mode });
         } else if editor.mode == EditMode::Model {
             let view_proj = self.camera.view_projection(rect.aspect_ratio());
             if mode == SelectMode::Replace {

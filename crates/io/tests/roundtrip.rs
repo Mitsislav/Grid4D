@@ -671,6 +671,94 @@ proptest! {
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
     }
 
+    /// Step 18.4: the Cloner's new layouts, Clone Selections and an
+    /// effector's weight and visibility round-trip exactly; a version 6 file
+    /// refuses the layouts and drops the effector's new settings.
+    #[test]
+    fn cloner_2_round_trips_and_a_version_6_file_refuses_it(
+        mode in 0usize..3,
+        choice in 0usize..3,
+        counts in (0u32..200, 1u32..50, 1u32..50),
+        numbers in (-10.0f32..10.0, 0.0f32..=1.0, 0.0f32..=1.0, 1.0f32..500.0),
+        switches in (any::<bool>(), any::<bool>()),
+        clones in prop::collection::btree_set(0usize..10_000, 0..20),
+        weight in prop_oneof![Just(0.0f32), -1.0f32..=1.0],
+    ) {
+        use grid4d_geom::cloner::{
+            AlongSpline, Cloner, Distribution, Form, Honeycomb, Layout, OffsetDirection, Spread, Surface,
+        };
+        use grid4d_geom::effector::{Effector, Visibility};
+        let layout = match mode {
+            0 => Layout::AlongSpline(AlongSpline {
+                spread: Spread::ALL[choice],
+                count: counts.0,
+                step: numbers.3,
+                offset: numbers.0,
+                start: numbers.1,
+                end: numbers.2,
+                align: switches.0,
+            }),
+            1 => Layout::Honeycomb(Honeycomb {
+                form: Form::ALL[choice % 2],
+                columns: counts.1,
+                rows: counts.2,
+                width: numbers.3,
+                height: numbers.3 * 0.5,
+                direction: OffsetDirection::ALL[usize::from(switches.0)],
+                offset: numbers.1,
+            }),
+            _ => Layout::Object(Surface {
+                distribution: Distribution::ALL[choice],
+                align: switches.0,
+                count: counts.0,
+                seed: counts.1,
+            }),
+        };
+        let mut doc = Document::new("cloner 2");
+        let path = doc.scene.insert(Node::new("Path", ObjectKindTag::Circle.default_kind()));
+        let effector = Effector {
+            weight,
+            visibility: Visibility::ALL[choice],
+            ..Effector::plain()
+        };
+        let effector = doc.scene.insert(Node::new(
+            "Effector",
+            ObjectKind::PlainEffector { effector, fields: grid4d_scene::FieldList::default() },
+        ));
+        let mut cloner = Node::new(
+            "Cloner",
+            ObjectKind::Cloner {
+                cloner: Cloner { layout, ..Cloner::default() },
+                object: switches.1.then_some(path),
+                effectors: vec![effector],
+            },
+        );
+        cloner.data.tags.push(Tag::CloneSelection(grid4d_scene::CloneSelection {
+            name: "Picked".into(),
+            clones: std::sync::Arc::new(clones.iter().copied().collect()),
+        }));
+        doc.scene.insert(cloner);
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
+        let roots = loaded.scene.roots();
+        let back = &loaded.scene.get(roots[2]).unwrap().data;
+        let ObjectKind::Cloner { cloner: back_cloner, object, .. } = &back.kind else {
+            panic!("a Cloner");
+        };
+        prop_assert_eq!(back_cloner.layout, layout);
+        prop_assert_eq!(object.is_some(), switches.1);
+        let Some(Tag::CloneSelection(selection)) = back.tags.first() else {
+            panic!("a Clone Selection");
+        };
+        prop_assert_eq!(selection.clones.iter().collect::<Vec<_>>(), clones.iter().copied().collect::<Vec<_>>());
+        let back_effector = *loaded.scene.get(roots[1]).unwrap().data.kind.effector().unwrap();
+        prop_assert_eq!((back_effector.weight, back_effector.visibility), (weight, Visibility::ALL[choice]));
+        // Labelled version 6: new layouts and the tag are refused; an
+        // effector's weight and visibility alone are dropped.
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
+    }
+
     /// What version 6 adds round-trips; a version 5 file naming it is
     /// refused, as Grid4D 1.2 refused it.
     #[test]

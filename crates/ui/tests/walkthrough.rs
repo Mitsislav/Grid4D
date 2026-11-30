@@ -1144,6 +1144,166 @@ fn deformers_2_picture() {
     save(&mut h, &dir, "deformers-2");
 }
 
+/// The manual's picture of the Cloner 2 (step 18.4): cubes along a helix,
+/// a honeycomb of spheres in a circle whose Clone Selection (selected, its
+/// clones ringed) a Plain effector lifts, and cones scattered over a plane
+/// by area:
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored cloner_2_picture`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn cloner_2_picture() {
+    use glam::Vec3;
+    use grid4d_geom::{
+        cloner::{AlongSpline, Cloner, Distribution, Form, Honeycomb, Layout, Spread, Surface},
+        effector::Effector,
+        field::{Blend, FieldLayer, LayerSource},
+    };
+    use grid4d_scene::{CloneSelection, FieldList, Node, ObjectKind, ObjectKindTag, Tag};
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = Document::new("Cloner 2");
+    let at = |mut node: Node, x: f32| {
+        node.data.transform.position = Vec3::new(x, 0.0, 0.0);
+        node
+    };
+    let cloner = |layout, object, effectors| ObjectKind::Cloner {
+        cloner: Cloner {
+            layout,
+            ..Cloner::default()
+        },
+        object,
+        effectors,
+    };
+    // Reset Coordinates ignores a child's own scale: small shapes instead.
+    let small = |kind: ObjectKindTag, size: f32| {
+        let shape = match kind {
+            ObjectKindTag::Cube => ObjectKind::Cube {
+                size: Vec3::splat(size),
+                segments: [1, 1, 1],
+            },
+            ObjectKindTag::Sphere => ObjectKind::Sphere {
+                radius: size * 0.5,
+                segments: 16,
+            },
+            _ => ObjectKind::Cone {
+                bottom_radius: size * 0.3,
+                top_radius: 0.0,
+                height: size,
+                rotation_segments: 12,
+                height_segments: 1,
+            },
+        };
+        Node::new(kind.label(), shape)
+    };
+    // Along Spline: cubes evenly along a helix, turned with it.
+    let helix = doc
+        .scene
+        .insert(at(Node::new("Helix", ObjectKindTag::Helix.default_kind()), -420.0));
+    let along = doc.scene.insert(Node::new(
+        "Along Spline",
+        cloner(
+            Layout::AlongSpline(AlongSpline {
+                spread: Spread::Even,
+                count: 40,
+                ..AlongSpline::default()
+            }),
+            Some(helix),
+            Vec::new(),
+        ),
+    ));
+    doc.scene.insert_child(along, small(ObjectKindTag::Cube, 30.0)).unwrap();
+    // Honeycomb: spheres in a circle, a Clone Selection lifted by a Plain
+    // effector limited to it.
+    let lift = doc.scene.insert(Node::new(
+        "Plain",
+        ObjectKind::PlainEffector {
+            effector: Effector {
+                position: Vec3::new(0.0, 60.0, 0.0),
+                use_color: true,
+                color: [0.15, 0.45, 1.0],
+                ..Effector::plain()
+            },
+            fields: FieldList {
+                layers: vec![FieldLayer::new(
+                    LayerSource::Map(CloneSelection::DEFAULT_NAME.to_owned()),
+                    Blend::Normal,
+                )],
+            },
+        },
+    ));
+    let mut honeycomb = at(
+        Node::new(
+            "Honeycomb",
+            cloner(
+                Layout::Honeycomb(Honeycomb {
+                    form: Form::Circle,
+                    columns: 9,
+                    rows: 9,
+                    width: 420.0,
+                    height: 420.0,
+                    ..Honeycomb::default()
+                }),
+                None,
+                vec![lift],
+            ),
+        ),
+        0.0,
+    );
+    honeycomb.data.tags.push(Tag::CloneSelection(CloneSelection {
+        name: CloneSelection::DEFAULT_NAME.to_owned(),
+        clones: std::sync::Arc::new([20, 21, 22, 23, 29, 30, 31, 32, 38, 39, 40, 41].into_iter().collect()),
+    }));
+    let honeycomb = doc.scene.insert(honeycomb);
+    doc.scene
+        .insert_child(honeycomb, small(ObjectKindTag::Sphere, 42.0))
+        .unwrap();
+    // Object ▸ Surface: cones scattered over a plane by area.
+    let mut ground = at(
+        Node::new(
+            "Ground",
+            ObjectKind::Plane {
+                width: 360.0,
+                depth: 300.0,
+                width_segments: 4,
+                depth_segments: 4,
+            },
+        ),
+        440.0,
+    );
+    ground.data.transform.rotation.x = 0.3;
+    let ground = doc.scene.insert(ground);
+    let scatter = doc.scene.insert(Node::new(
+        "Scatter",
+        cloner(
+            Layout::Object(Surface {
+                distribution: Distribution::Surface,
+                count: 150,
+                ..Surface::default()
+            }),
+            Some(ground),
+            Vec::new(),
+        ),
+    ));
+    doc.scene
+        .insert_child(scatter, small(ObjectKindTag::Cone, 50.0))
+        .unwrap();
+    let mut h = harness_with(doc, Language::English, ColorTheme::Dark);
+    {
+        let shell = h.state_mut();
+        shell.editor.selection.set_single(honeycomb);
+        let tags = &shell.doc.scene.get(honeycomb).unwrap().data.tags;
+        shell.editor.tag_selection = grid4d_ui::TagRef::at(honeycomb, tags, 0);
+    }
+    h.run_steps(2);
+    h.state_mut().editor.commands.push(grid4d_ui::EditorCommand::FrameScene);
+    h.run_steps(4);
+    h.hover_at(egui::pos2(SIZE[0] * 0.5, SIZE[1] - 4.0));
+    save(&mut h, &dir, "cloner-2");
+}
+
 /// The manual's picture of the render region: the demo scene with a region
 /// over part of the view, rendered there by the Render View:
 ///

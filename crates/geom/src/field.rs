@@ -1012,6 +1012,9 @@ pub enum ResolvedSource {
     /// Another list (a Vertex Map made by fields), with the matrix from the
     /// sampled space into its own.
     List(Arc<[Resolved]>, Option<Mat4>),
+    /// 1 for the points whose numbers are in the set, else 0 (a Cloner's
+    /// Clone Selection, step 18.4).
+    Selection(Arc<crate::BitSet>),
 }
 
 /// A layer ready to sample (enabled; disabled and dangling ones are left out).
@@ -1024,12 +1027,15 @@ pub struct Resolved {
 
 /// What every sampled point shares.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Context {
+pub struct Context<'a> {
     /// How many points there are in all (the formula's `count`).
     pub count: u32,
     /// Seconds (the formula's `t`, a noise's motion).
     pub time: f32,
     pub frame: f32,
+    /// Each point's UV by its number (a clone's, step 18.4: the formula's `u`
+    /// and `v`); empty: 0.
+    pub uvs: &'a [Vec2],
 }
 
 /// Buffers [`sample`] reuses.
@@ -1042,7 +1048,13 @@ pub struct Scratch {
 /// The value of `layers` (bottom first) at each of `points` (the sampled
 /// space; point `i` is number `i`) into `values`, clamped to 0 – 1.
 /// No layers: 1 everywhere.
-pub fn sample(layers: &[Resolved], points: &[Vec3], context: Context, values: &mut Vec<f32>, scratch: &mut Scratch) {
+pub fn sample(
+    layers: &[Resolved],
+    points: &[Vec3],
+    context: Context<'_>,
+    values: &mut Vec<f32>,
+    scratch: &mut Scratch,
+) {
     values.clear();
     if layers.is_empty() {
         values.resize(points.len(), 1.0);
@@ -1065,6 +1077,9 @@ pub fn sample(layers: &[Resolved], points: &[Vec3], context: Context, values: &m
                     .unwrap_or(0.0)
                     .clamp(0.0, 1.0)
             })),
+            ResolvedSource::Selection(set) => {
+                layer.extend((0..points.len()).map(|i| if set.contains(i) { 1.0 } else { 0.0 }));
+            }
             ResolvedSource::List(inner, to_local) => {
                 // A map made by fields: its own list at the same points (in
                 // its space); allocates, as it is sampled only when a
@@ -1094,7 +1109,7 @@ fn field_values(
     to_local: Option<Mat4>,
     points: &[Vec3],
     below: &[f32],
-    context: Context,
+    context: Context<'_>,
     out: &mut Vec<f32>,
     stack: &mut Vec<f32>,
 ) {
@@ -1124,12 +1139,13 @@ fn field_values(
             };
             for (i, &p) in points.iter().enumerate() {
                 let q = local(p);
+                let uv = context.uvs.get(i).copied().unwrap_or(Vec2::ZERO);
                 let values = [
                     q.x,
                     q.y,
                     q.z,
-                    0.0,
-                    0.0,
+                    uv.x,
+                    uv.y,
                     i as f32,
                     context.count as f32,
                     context.time,

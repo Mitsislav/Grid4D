@@ -313,6 +313,15 @@ pub enum EditorCommand {
     /// Mesh ▸ Vertex Map on the active polygon object's selected Vertex Map
     /// (else its first).
     VertexMapCommand(crate::modeling::MapOp),
+    /// A click or frame on the clones of Cloner `node` while one of its Clone
+    /// Selection tags is selected (else its first): `hits` are the picked
+    /// clones' numbers — none for empty space, which clears the selection on
+    /// a plain click. One undo step if anything changed.
+    SelectClones {
+        node: NodeId,
+        hits: Vec<u32>,
+        mode: SelectMode,
+    },
     /// A click, frame or loop in a component mode on polygon object `node`:
     /// `hits` are the picked points, unique edges or polygons — none for empty
     /// space, which clears the selection on a plain click. One undo step if
@@ -1119,6 +1128,50 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                     editor,
                     op.label(),
                     vec![SceneEdit::SetData { id, data }],
+                    |_, _| {},
+                );
+            }
+        }
+        EditorCommand::SelectClones { node, hits, mode } => {
+            let data = doc.scene.get(node).and_then(|n| {
+                let kind = grid4d_scene::TagKind::CloneSelection;
+                let index = editor
+                    .tag_selection
+                    .filter(|t| t.node == node && t.kind == kind)
+                    .and_then(|t| t.index_in(&n.data.tags))
+                    .or_else(|| grid4d_scene::Tags::tag_index(&n.data.tags[..], kind))?;
+                let mut data = n.data.clone();
+                let Some(grid4d_scene::Tag::CloneSelection(selection)) = data.tags.get_mut(index) else {
+                    return None;
+                };
+                let bits = std::sync::Arc::make_mut(&mut selection.clones);
+                let before = bits.clone();
+                let picked = hits.iter().map(|&i| idx(i));
+                match mode {
+                    SelectMode::Replace => {
+                        bits.clear();
+                        bits.extend(picked);
+                    }
+                    SelectMode::Add => bits.extend(picked),
+                    SelectMode::Remove => {
+                        for i in picked {
+                            bits.remove(i);
+                        }
+                    }
+                    SelectMode::Toggle => {
+                        for i in picked {
+                            bits.toggle(i);
+                        }
+                    }
+                }
+                (*bits != before).then_some(data)
+            });
+            if let Some(data) = data {
+                commit(
+                    doc,
+                    editor,
+                    key("Select Clones"),
+                    vec![SceneEdit::SetData { id: node, data }],
                     |_, _| {},
                 );
             }
@@ -2153,25 +2206,47 @@ fn create_field(doc: &mut Document, editor: &mut EditorState, viewport: &Viewpor
         .record(doc, "Create Object", undo, selection_before, selection_after);
 }
 
-/// `tag` as added to `data`: a new Vertex Map gets a name of its own (`Vertex
-/// Map`, `Vertex Map.1`, …) and, on a polygon object, 1 on its selected
-/// points.
+/// A name for a new tag of `kind` on `data` that none of its tags of that
+/// kind has: `base`, `base.1`, …
+fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base: &str) -> String {
+    use grid4d_scene::Tag;
+    let taken = |name: &str| {
+        data.tags.iter().filter(|t| t.kind() == kind).any(|t| match t {
+            Tag::VertexMap(map) => map.name == name,
+            Tag::CloneSelection(selection) => selection.name == name,
+            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) => {
+                false
+            }
+        })
+    };
+    let mut name = base.to_owned();
+    let mut n = 1;
+    while taken(&name) {
+        name = format!("{base}.{n}");
+        n += 1;
+    }
+    name
+}
+
+/// `tag` as added to `data`: a new Vertex Map or Clone Selection gets a
+/// name of its own (`Vertex Map`, `Vertex Map.1`, …); a Vertex Map on a
+/// polygon object 1 on its selected points.
 fn new_tag(tag: grid4d_scene::Tag, data: &NodeData) -> grid4d_scene::Tag {
-    use grid4d_scene::{MapSource, Tag, VertexMap};
-    let Tag::VertexMap(mut map) = tag else { return tag };
-    if map.name.is_empty() {
-        let taken = |name: &str| {
-            data.tags
-                .iter()
-                .any(|t| matches!(t, Tag::VertexMap(VertexMap { name: n, .. }) if n == name))
-        };
-        let mut name = VertexMap::DEFAULT_NAME.to_owned();
-        let mut n = 1;
-        while taken(&name) {
-            name = format!("{}.{n}", VertexMap::DEFAULT_NAME);
-            n += 1;
+    use grid4d_scene::{CloneSelection, MapSource, Tag, TagKind, VertexMap};
+    let mut map = match tag {
+        Tag::VertexMap(map) => map,
+        Tag::CloneSelection(mut selection) => {
+            if selection.name.is_empty() {
+                selection.name = unique_tag_name(data, TagKind::CloneSelection, CloneSelection::DEFAULT_NAME);
+            }
+            return Tag::CloneSelection(selection);
         }
-        map.name = name;
+        Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) => {
+            return tag;
+        }
+    };
+    if map.name.is_empty() {
+        map.name = unique_tag_name(data, TagKind::VertexMap, VertexMap::DEFAULT_NAME);
     }
     if let (MapSource::Stored(None), ObjectKind::Polygon { mesh, components }) = (&map.source, &data.kind) {
         let selected = &components.selected().points;
@@ -6592,6 +6667,65 @@ mod tests {
         assert_eq!(body.motion, Motion::Collider);
         run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
         assert!(tags(&doc).is_empty());
+    }
+
+    #[test]
+    fn clone_selections_get_their_own_names_and_pick_clones_in_one_step() {
+        use grid4d_scene::{CloneSelection, Tag, TagKind};
+        let (mut doc, mut editor, mut vp) = (Document::new("t"), EditorState::default(), viewport());
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[
+                EditorCommand::CreateObject(ObjectKindTag::Cloner),
+                EditorCommand::AddTag(TagKind::CloneSelection.default_tag()),
+                EditorCommand::AddTag(TagKind::CloneSelection.default_tag()),
+            ],
+        );
+        let cloner = editor.selection.active().unwrap();
+        let selections = |doc: &Document| -> Vec<(String, Vec<usize>)> {
+            doc.scene
+                .get(cloner)
+                .unwrap()
+                .data
+                .tags
+                .iter()
+                .filter_map(|t| match t {
+                    Tag::CloneSelection(CloneSelection { name, clones }) => {
+                        Some((name.clone(), clones.iter().collect()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            selections(&doc),
+            [
+                ("Clone Selection".to_owned(), vec![]),
+                ("Clone Selection.1".to_owned(), vec![])
+            ]
+        );
+        // The selected tag (the second) gets the clones; Shift adds, Ctrl removes.
+        let pick = |hits: &[u32], mode| EditorCommand::SelectClones {
+            node: cloner,
+            hits: hits.to_vec(),
+            mode,
+        };
+        run(&mut doc, &mut editor, &mut vp, &[pick(&[2, 0], SelectMode::Replace)]);
+        run(&mut doc, &mut editor, &mut vp, &[pick(&[5], SelectMode::Add)]);
+        run(&mut doc, &mut editor, &mut vp, &[pick(&[0], SelectMode::Remove)]);
+        assert_eq!(selections(&doc)[1].1, [2, 5]);
+        assert!(selections(&doc)[0].1.is_empty(), "the other selection untouched");
+        // Nothing changed: no step.
+        let steps = editor.history.state_id();
+        run(&mut doc, &mut editor, &mut vp, &[pick(&[2], SelectMode::Add)]);
+        assert_eq!(editor.history.state_id(), steps);
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert_eq!(selections(&doc)[1].1, [0, 2, 5], "one step each");
+        // Empty space clears on a plain click.
+        run(&mut doc, &mut editor, &mut vp, &[pick(&[], SelectMode::Replace)]);
+        assert!(selections(&doc)[1].1.is_empty());
     }
 
     #[test]

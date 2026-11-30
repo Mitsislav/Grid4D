@@ -25,32 +25,56 @@ pub fn pick(scene: &EvaluatedScene, ray: Ray, shown: ViewFilter) -> Option<NodeI
         .filter(|c| shown.shows_object(ObjectKindTag::Cloner) && shown.shows_object(c.kind))
         .map(|c| (c.owner, c.world, c.bounds, c.pick));
     for (id, world, bounds, shape) in objects.chain(clones) {
-        if shape == PickShape::None || world.determinant().abs() <= f32::EPSILON {
-            continue;
-        }
-        let inv = world.inverse();
-        let origin = inv.transform_point3(ray.origin);
-        let dir = inv.transform_vector3(ray.dir);
-        let hit = match shape {
-            // Curves are picked on screen (`pick_curve`); a Cloner by its clones.
-            PickShape::None | PickShape::Curve(_) | PickShape::Clones => None,
-            PickShape::Sphere { radius } => ray_sphere(origin, dir, radius),
-            PickShape::Bounds => bounds.and_then(|b| b.ray_intersect(origin, dir)),
-            // The box first: most rays miss most objects.
-            PickShape::Mesh(mesh) => bounds
-                .and_then(|b| b.ray_intersect(origin, dir))
-                .and(scene.mesh(mesh))
-                .and_then(|mesh| mesh.raycast(origin, dir))
-                .map(|hit| hit.t),
-        };
         // Affine maps preserve the ray parameter, so `t` is comparable across objects.
-        if let Some(t) = hit
+        if let Some(t) = hit(scene, ray, world, bounds, shape)
             && best.is_none_or(|(best_t, _)| t < best_t)
         {
             best = Some((t, id));
         }
     }
     best.map(|(_, id)| id)
+}
+
+/// The number of the nearest clone of Cloner `owner` hit by `ray`, among the
+/// types `shown` (step 18.4: picking clones into a Clone Selection).
+/// Allocation-free once each mesh's BVH exists.
+#[must_use]
+pub fn pick_clone(scene: &EvaluatedScene, ray: Ray, shown: ViewFilter, owner: NodeId) -> Option<u32> {
+    scene
+        .instances()
+        .iter()
+        .filter(|c| c.owner == owner && shown.shows_object(c.kind))
+        .filter_map(|c| Some((hit(scene, ray, c.world, c.bounds, c.pick)?, c.index)))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, index)| index)
+}
+
+/// Where `ray` first meets a shape placed at `world` (the ray's parameter).
+fn hit(
+    scene: &EvaluatedScene,
+    ray: Ray,
+    world: glam::Mat4,
+    bounds: Option<grid4d_scene::Aabb>,
+    shape: PickShape,
+) -> Option<f32> {
+    if shape == PickShape::None || world.determinant().abs() <= f32::EPSILON {
+        return None;
+    }
+    let inv = world.inverse();
+    let origin = inv.transform_point3(ray.origin);
+    let dir = inv.transform_vector3(ray.dir);
+    match shape {
+        // Curves are picked on screen (`pick_curve`); a Cloner by its clones.
+        PickShape::None | PickShape::Curve(_) | PickShape::Clones => None,
+        PickShape::Sphere { radius } => ray_sphere(origin, dir, radius),
+        PickShape::Bounds => bounds.and_then(|b| b.ray_intersect(origin, dir)),
+        // The box first: most rays miss most objects.
+        PickShape::Mesh(mesh) => bounds
+            .and_then(|b| b.ray_intersect(origin, dir))
+            .and(scene.mesh(mesh))
+            .and_then(|mesh| mesh.raycast(origin, dir))
+            .map(|hit| hit.t),
+    }
 }
 
 /// The spline whose curve passes nearest `pointer` (in `view`'s screen
@@ -285,5 +309,15 @@ mod tests {
         };
         assert_eq!(pick(&eval, down(1000.0), ViewFilter::ALL), Some(cloner));
         assert_eq!(pick(&eval, down(250.0), ViewFilter::ALL), None, "between two clones");
+        // Its clones by number, for a Clone Selection.
+        assert_eq!(pick_clone(&eval, down(1000.0), ViewFilter::ALL, cloner), Some(2));
+        assert_eq!(pick_clone(&eval, down(0.0), ViewFilter::ALL, cloner), Some(0));
+        assert_eq!(pick_clone(&eval, down(250.0), ViewFilter::ALL, cloner), None);
+        let other = doc.scene.insert(Node::new("Other", ObjectKindTag::Null.default_kind()));
+        assert_eq!(
+            pick_clone(&eval, down(0.0), ViewFilter::ALL, other),
+            None,
+            "another Cloner's"
+        );
     }
 }

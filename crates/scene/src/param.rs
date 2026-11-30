@@ -434,6 +434,8 @@ impl ObjectKind {
                 Layout::Linear(_) | Layout::Object(_) => &[],
                 Layout::Radial(_) => &[P::Radius, P::StartAngle, P::EndAngle],
                 Layout::Grid(_) => &[P::Size(Axis::X), P::Size(Axis::Y), P::Size(Axis::Z)],
+                Layout::AlongSpline(_) => &[P::PathOffset],
+                Layout::Honeycomb(_) => &[P::Width, P::Height],
             },
             Self::PlainEffector { .. } | Self::RandomEffector { .. } | Self::Field { .. } => &[
                 P::Amount,
@@ -702,6 +704,9 @@ impl ObjectKind {
                 (Layout::Radial(radial), P::StartAngle) => Some(&mut radial.start_angle),
                 (Layout::Radial(radial), P::EndAngle) => Some(&mut radial.end_angle),
                 (Layout::Grid(grid), P::Size(axis)) => Some(&mut grid.size[axis.index()]),
+                (Layout::AlongSpline(along), P::PathOffset) => Some(&mut along.offset),
+                (Layout::Honeycomb(honeycomb), P::Width) => Some(&mut honeycomb.width),
+                (Layout::Honeycomb(honeycomb), P::Height) => Some(&mut honeycomb.height),
                 _ => None,
             },
             _ => None,

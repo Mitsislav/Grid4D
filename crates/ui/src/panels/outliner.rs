@@ -321,7 +321,8 @@ impl OutlinerPanel {
                 | Tag::Protection { .. }
                 | Tag::Target { .. }
                 | Tag::Dynamics(_)
-                | Tag::VertexMap(_) => None,
+                | Tag::VertexMap(_)
+                | Tag::CloneSelection(_) => None,
             };
             match material {
                 Some((_, mat)) => icons::paint_material_ball(&painter, icon_rect.shrink(2.0), mat.color),

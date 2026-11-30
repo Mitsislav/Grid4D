@@ -26,13 +26,16 @@ use grid4d_geom::spline_boolean::{SplineBoolean, SplineBooleanMode};
 use grid4d_geom::symmetry::{MirrorPlane, Symmetry};
 use grid4d_geom::{
     BitSet, ComponentSet, PolyMesh,
-    cloner::{CloneOrder, Cloner, Distribution, GridArray, Layout, Linear, Radial, StepMode, Surface},
+    cloner::{
+        AlongSpline, CloneOrder, Cloner, Distribution, Form, GridArray, Honeycomb, Layout, Linear, OffsetDirection,
+        Radial, Spread, StepMode, Surface,
+    },
     deform::{Bend, BendOrigin, Bulge, DeformerMode, Ffd, Shape, Taper, Twist},
     deformers::{
         AxisDirection, Displace, DisplaceDirection, DisplaceMapping, DisplaceSource, Explode, FollowSpline, PathFit,
         ProjectMode, ProjectToSurface, Smooth, Wrap, WrapShape,
     },
-    effector::Effector,
+    effector::{Effector, Visibility},
     field::{
         Blend, Contour, Field, FieldKind, FormulaField, Interpolation as FieldInterpolation, LayerSource, Modifier,
         NoiseField, NoiseSpace, NoiseType, PictureField, PictureProjection, RandomField, Remap, Shape as FieldShape,
@@ -57,8 +60,8 @@ use grid4d_scene::{
     SimulationSettings, SplineHandle, Tag, Take, TakeId, Takes, Tangents, TimeSettings, Track, Transform,
 };
 use grid4d_scene::{
-    Channel, ColorSpace, FieldLayer, FieldList, MapSource, MaterialTag, PictureChannel, Placement, Projection, Texture,
-    TextureId, TextureSlot, TextureSource, VertexMap,
+    Channel, CloneSelection, ColorSpace, FieldLayer, FieldList, MapSource, MaterialTag, PictureChannel, Placement,
+    Projection, Texture, TextureId, TextureSlot, TextureSource, VertexMap,
 };
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
@@ -2021,6 +2024,13 @@ enum TagDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fields: Option<Vec<FieldLayerDto>>,
     },
+    /// A Clone Selection (version 7, step 18.4): clone numbers as inclusive
+    /// ranges `[first, last]`, ascending.
+    CloneSelection {
+        name: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clones: Vec<[u32; 2]>,
+    },
 }
 
 /// How a Material tag projects (version 4).
@@ -2137,6 +2147,14 @@ impl TagDto {
                     fields: Some(field_layer_dtos(list, &refs.objects)),
                 },
             },
+            Tag::CloneSelection(ref selection) => Self::CloneSelection {
+                name: selection.name.clone(),
+                clones: selection
+                    .clones
+                    .ranges()
+                    .map(|(first, last)| [first, last].map(|i| u32::try_from(i).unwrap_or(u32::MAX)))
+                    .collect(),
+            },
         }
     }
 
@@ -2214,6 +2232,21 @@ impl TagDto {
                     })),
                 },
             }),
+            // Numbers no Cloner can reach are dropped (never trusted).
+            Self::CloneSelection { name, clones } => {
+                let max = Cloner::MAX_COUNT as usize;
+                let mut set = BitSet::new();
+                for [first, last] in clones {
+                    let (first, last) = (first as usize, (last as usize).min(max - 1));
+                    if first <= last {
+                        set.insert_range(first..last + 1);
+                    }
+                }
+                Tag::CloneSelection(CloneSelection {
+                    name,
+                    clones: std::sync::Arc::new(set),
+                })
+            }
         }
     }
 
@@ -2240,6 +2273,7 @@ impl TagDto {
                 numbers.extend(fields.iter().flatten().flat_map(FieldLayerDto::parameters));
                 numbers
             }
+            Self::CloneSelection { .. } => Vec::new(),
         }
     }
 }
@@ -2899,6 +2933,31 @@ struct EffectorDto {
     /// converted to it by `v6.rs`); everywhere when absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     fields: Vec<FieldLayerDto>,
+    /// Added to the clones' weights (version 7, step 18.4).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    weight: f32,
+    /// What it does to the clones' visibility (version 7, step 18.4).
+    #[serde(default, skip_serializing_if = "VisibilityDto::is_unchanged")]
+    visibility: VisibilityDto,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum VisibilityDto {
+    #[default]
+    Unchanged,
+    Hide,
+    Show,
+}
+
+impl VisibilityDto {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_unchanged(&self) -> bool {
+        *self == Self::Unchanged
+    }
 }
 
 impl EffectorDto {
@@ -2912,6 +2971,12 @@ impl EffectorDto {
             color: e.use_color.then_some(e.color),
             seed: e.seed,
             fields: fields.layers.iter().map(FieldLayerDto::new).collect(),
+            weight: e.weight,
+            visibility: match e.visibility {
+                Visibility::Unchanged => VisibilityDto::Unchanged,
+                Visibility::Hide => VisibilityDto::Hide,
+                Visibility::Show => VisibilityDto::Show,
+            },
         }
     }
 
@@ -2930,6 +2995,12 @@ impl EffectorDto {
             use_color: self.color.is_some(),
             color: self.color.unwrap_or(defaults.color),
             seed: self.seed,
+            weight: self.weight,
+            visibility: match self.visibility {
+                VisibilityDto::Unchanged => Visibility::Unchanged,
+                VisibilityDto::Hide => Visibility::Hide,
+                VisibilityDto::Show => Visibility::Show,
+            },
         };
         let fields = FieldList {
             layers: self.fields.into_iter().filter_map(FieldLayerDto::into_layer).collect(),
@@ -2938,7 +3009,7 @@ impl EffectorDto {
     }
 
     fn parameters(&self) -> Vec<f32> {
-        let mut numbers = vec![self.strength];
+        let mut numbers = vec![self.strength, self.weight];
         for values in [self.position, self.scale, self.rotation, self.color]
             .into_iter()
             .flatten()
@@ -3604,11 +3675,42 @@ enum ClonerLayoutDto {
         step: StepModeDto,
         size: [f32; 3],
     },
-    /// Added in step 10.7.
+    /// Added in step 10.7; `count` and `seed` (the Surface distribution's)
+    /// in version 7, step 18.4.
     Object {
         #[serde(default, skip_serializing_if = "DistributionDto::is_vertex")]
         distribution: DistributionDto,
         align: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
+    },
+    /// Version 7, step 18.4 (the spline is the Cloner's `object`).
+    AlongSpline {
+        #[serde(default, skip_serializing_if = "SpreadDto::is_count")]
+        spread: SpreadDto,
+        count: u32,
+        step: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        offset: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        start: f32,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        end: f32,
+        align: bool,
+    },
+    /// Version 7, step 18.4.
+    Honeycomb {
+        #[serde(default, skip_serializing_if = "FormDto::is_rectangle")]
+        form: FormDto,
+        columns: u32,
+        rows: u32,
+        width: f32,
+        height: f32,
+        #[serde(default, skip_serializing_if = "OffsetDirectionDto::is_rows")]
+        direction: OffsetDirectionDto,
+        offset: f32,
     },
 }
 
@@ -3618,6 +3720,63 @@ enum DistributionDto {
     #[default]
     Vertex,
     PolygonCenter,
+    /// Version 7, step 18.4.
+    Surface,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SpreadDto {
+    #[default]
+    Count,
+    Step,
+    Even,
+}
+
+impl SpreadDto {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_count(&self) -> bool {
+        *self == Self::Count
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FormDto {
+    #[default]
+    Rectangle,
+    Circle,
+}
+
+impl FormDto {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_rectangle(&self) -> bool {
+        *self == Self::Rectangle
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OffsetDirectionDto {
+    #[default]
+    Rows,
+    Columns,
+}
+
+impl OffsetDirectionDto {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_rows(&self) -> bool {
+        *self == Self::Rows
+    }
 }
 
 impl DistributionDto {
@@ -3659,12 +3818,46 @@ impl ClonerLayoutDto {
                 step: grid.mode.into(),
                 size: grid.size.to_array(),
             },
-            Layout::Object(surface) => Self::Object {
-                distribution: match surface.distribution {
-                    Distribution::Vertex => DistributionDto::Vertex,
-                    Distribution::PolygonCenter => DistributionDto::PolygonCenter,
+            Layout::Object(surface) => {
+                let defaults = Surface::default();
+                Self::Object {
+                    distribution: match surface.distribution {
+                        Distribution::Vertex => DistributionDto::Vertex,
+                        Distribution::PolygonCenter => DistributionDto::PolygonCenter,
+                        Distribution::Surface => DistributionDto::Surface,
+                    },
+                    align: surface.align,
+                    count: (surface.count != defaults.count).then_some(surface.count),
+                    seed: (surface.seed != defaults.seed).then_some(surface.seed),
+                }
+            }
+            Layout::AlongSpline(along) => Self::AlongSpline {
+                spread: match along.spread {
+                    Spread::Count => SpreadDto::Count,
+                    Spread::Step => SpreadDto::Step,
+                    Spread::Even => SpreadDto::Even,
                 },
-                align: surface.align,
+                count: along.count,
+                step: along.step,
+                offset: along.offset,
+                start: along.start,
+                end: along.end,
+                align: along.align,
+            },
+            Layout::Honeycomb(honeycomb) => Self::Honeycomb {
+                form: match honeycomb.form {
+                    Form::Rectangle => FormDto::Rectangle,
+                    Form::Circle => FormDto::Circle,
+                },
+                columns: honeycomb.columns,
+                rows: honeycomb.rows,
+                width: honeycomb.width,
+                height: honeycomb.height,
+                direction: match honeycomb.direction {
+                    OffsetDirection::Rows => OffsetDirectionDto::Rows,
+                    OffsetDirection::Columns => OffsetDirectionDto::Columns,
+                },
+                offset: honeycomb.offset,
             },
         }
     }
@@ -3714,12 +3907,67 @@ impl ClonerLayoutDto {
                 mode: step.into(),
                 size: Vec3::from_array(size),
             }),
-            Self::Object { distribution, align } => Layout::Object(Surface {
-                distribution: match distribution {
-                    DistributionDto::Vertex => Distribution::Vertex,
-                    DistributionDto::PolygonCenter => Distribution::PolygonCenter,
-                },
+            Self::Object {
+                distribution,
                 align,
+                count: n,
+                seed,
+            } => {
+                let defaults = Surface::default();
+                Layout::Object(Surface {
+                    distribution: match distribution {
+                        DistributionDto::Vertex => Distribution::Vertex,
+                        DistributionDto::PolygonCenter => Distribution::PolygonCenter,
+                        DistributionDto::Surface => Distribution::Surface,
+                    },
+                    align,
+                    count: n.map_or(defaults.count, count),
+                    seed: seed.unwrap_or(defaults.seed),
+                })
+            }
+            Self::AlongSpline {
+                spread,
+                count: n,
+                step,
+                offset,
+                start,
+                end,
+                align,
+            } => Layout::AlongSpline(AlongSpline {
+                spread: match spread {
+                    SpreadDto::Count => Spread::Count,
+                    SpreadDto::Step => Spread::Step,
+                    SpreadDto::Even => Spread::Even,
+                },
+                count: count(n),
+                step,
+                offset,
+                start,
+                end,
+                align,
+            }),
+            Self::Honeycomb {
+                form,
+                columns,
+                rows,
+                width,
+                height,
+                direction,
+                offset,
+            } => Layout::Honeycomb(Honeycomb {
+                form: match form {
+                    FormDto::Rectangle => Form::Rectangle,
+                    FormDto::Circle => Form::Circle,
+                },
+                columns: count(columns).max(1),
+                rows: count(rows).max(1),
+                width,
+                height,
+                direction: match direction {
+                    OffsetDirectionDto::Rows => OffsetDirection::Rows,
+                    OffsetDirectionDto::Columns => OffsetDirection::Columns,
+                },
+                offset,
             }),
         }
     }
@@ -3741,6 +3989,16 @@ impl ClonerLayoutDto {
             } => vec![radius, start_angle, end_angle, offset],
             Self::Grid { size, .. } => size.to_vec(),
             Self::Object { .. } => Vec::new(),
+            Self::AlongSpline {
+                step,
+                offset,
+                start,
+                end,
+                ..
+            } => vec![step, offset, start, end],
+            Self::Honeycomb {
+                width, height, offset, ..
+            } => vec![width, height, offset],
         }
     }
 }
@@ -8125,6 +8383,7 @@ mod tests {
         let surface = Layout::Object(Surface {
             distribution: Distribution::PolygonCenter,
             align: false,
+            ..Surface::default()
         });
         doc.scene.insert(Node::new(
             "Cloner",

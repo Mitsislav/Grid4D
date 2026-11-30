@@ -123,6 +123,47 @@ pub struct Effector {
     pub color: [f32; 3],
     /// Random: the seed of each clone's values.
     pub seed: u32,
+    /// Added to each clone's weight, times how strongly the effector works
+    /// there (step 18.4; 0: weights untouched).
+    pub weight: f32,
+    /// Hides or shows the clones it works on at more than half strength.
+    pub visibility: Visibility,
+}
+
+/// What an effector does to its clones' visibility (step 18.4,
+/// `docs/reference/mograph-cloner-2.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Visibility {
+    /// Leaves it.
+    #[default]
+    Unchanged,
+    /// Hides the clones it works on at more than 50 %.
+    Hide,
+    /// Shows them again.
+    Show,
+}
+
+impl Visibility {
+    pub const ALL: [Self; 3] = [Self::Unchanged, Self::Hide, Self::Show];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unchanged => "Unchanged",
+            Self::Hide => "Hide",
+            Self::Show => "Show",
+        }
+    }
+
+    /// A clone's visibility after an effector working at `amount` on it.
+    #[must_use]
+    pub fn apply(self, visible: bool, amount: f32) -> bool {
+        match self {
+            Self::Hide if amount > 0.5 => false,
+            Self::Show if amount > 0.5 => true,
+            Self::Unchanged | Self::Hide | Self::Show => visible,
+        }
+    }
 }
 
 impl Effector {
@@ -141,6 +182,8 @@ impl Effector {
             use_color: false,
             color: [1.0, 0.3, 0.2],
             seed: 12_345,
+            weight: 0.0,
+            visibility: Visibility::Unchanged,
         }
     }
 

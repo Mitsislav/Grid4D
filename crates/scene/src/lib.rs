@@ -72,7 +72,8 @@ pub use scene::{Detached, Scene, SceneError, WalkItem};
 pub use sky::{Environment, Sky, SunPlacement};
 pub use spline::{SplineHandle, SplineId};
 pub use tag::{
-    Aim, DEFAULT_PHONG_ANGLE, MapSource, MaterialTag, Placement, Projection, Protection, Tag, TagKind, Tags, VertexMap,
+    Aim, CloneSelection, DEFAULT_PHONG_ANGLE, MapSource, MaterialTag, Placement, Projection, Protection, Tag, TagKind,
+    Tags, VertexMap,
 };
 pub use take::{ObjectOverrides, Override, OverrideGroup, Take, TakeId, Takes, overridable};
 pub use texture::{ColorSpace, Texture, TextureId, TextureSource, Textures};

@@ -2103,4 +2103,7 @@ lists, field objects, the effectors' Fields tab, `.g4d` v7's `field` kind;
 the four-layer budget target missed, see `performance.md`); 18.3a – b are
 done (2026-11-30: deformers weighted by field lists, the Picture field,
 Vertex Map tags as field-list layers) and 18.3c (Point Offsets, in the
-object's space). Next: 18.4 — the Cloner 2.
+object's space); 18.4 is done (2026-11-30: Along Spline, Honeycomb, the
+Surface distribution, per-clone UVs, weights and visibility, Clone
+Selection tags as effectors' field-list layers). Next: 18.5 — the
+effectors 2.

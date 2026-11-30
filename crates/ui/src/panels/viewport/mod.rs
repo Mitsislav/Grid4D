@@ -1,6 +1,7 @@
 //! The 3D viewport: header menus, navigation, picking (objects, or components
 //! of the active polygon object in a component mode), gizmo and the GPU view.
 
+mod clone_tools;
 mod cut_tools;
 mod deformer_tools;
 mod frame_time;
@@ -25,7 +26,7 @@ use grid4d_eval::EvaluatedScene;
 use grid4d_geom::{Component, selection, soft::SoftSelection};
 use grid4d_render::{
     ComponentHit, ComponentStyle, DisplayMode, DisplayStyle, FilterItem, FrameData, OrbitCamera, Projection,
-    ScreenView, ShadingMode, SnapCache, SnapHit, ViewEffects, ViewFilter, pick, pick_component, pick_curve,
+    ScreenView, ShadingMode, SnapCache, SnapHit, ViewEffects, ViewFilter, pick, pick_clone, pick_component, pick_curve,
 };
 use grid4d_scene::{
     Aabb, Components, Document, NodeData, NodeId, ObjectKind, ObjectKindTag, Scene, Tags, Transform, WalkItem,
@@ -987,6 +988,7 @@ impl ViewportPanel {
             self.paint_polygon_pen(painter, rect, editor);
             self.paint_deformer_handle(painter, rect, doc, editor);
             self.paint_render_region(painter, rect, doc);
+            self.paint_clone_selection(painter, rect, doc, editor);
         }
         overlay::view_label(painter, rect, &label);
         if editor.animation.autokey {
@@ -1572,6 +1574,16 @@ impl ViewportPanel {
             return;
         }
         let ray = self.camera.ray_from_ndc(to_ndc(pointer, rect), rect.aspect_ratio());
+        // A Clone Selection tag selected: its Cloner's clones, never objects.
+        if let Some(node) = self.clone_target(editor) {
+            let hit = pick_clone(&self.evaluated, ray, self.filter, node);
+            editor.commands.push(EditorCommand::SelectClones {
+                node,
+                hits: hit.into_iter().collect(),
+                mode: SelectMode::for_components(modifiers),
+            });
+            return;
+        }
         let mode = SelectMode::from_modifiers(modifiers);
         // A spline right under the pointer wins over the surface behind it.
         let near = pointer - rect.min;

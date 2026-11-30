@@ -328,7 +328,7 @@ impl Deformer {
 
 /// The curve of spline object `id` at `frame`, in its own space: a spline
 /// primitive's, a text's or an editable spline's; `None` for other objects.
-fn path_of(scene: &Scene, id: NodeId, frame: f64) -> Option<Polyline> {
+pub(crate) fn path_of(scene: &Scene, id: NodeId, frame: f64) -> Option<Polyline> {
     let data = &scene.get(id)?.data;
     match &*data.kind_at(frame) {
         ObjectKind::SplinePrimitive(primitive) => Some(primitive.polyline()),
@@ -579,6 +579,7 @@ impl Link {
                 count: u32::try_from(before.len()).unwrap_or(u32::MAX),
                 time: weighting.time,
                 frame: weighting.frame,
+                uvs: &[],
             };
             grid4d_geom::field::sample(
                 &weighting.layers,

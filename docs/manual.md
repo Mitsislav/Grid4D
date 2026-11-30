@@ -2246,7 +2246,8 @@ adds a copy.
 ## 15. The Cloner
 
 The **Cloner** repeats objects: put objects under it and it shows copies of
-them — **clones** — in a row, on a circle or in a grid. Change one value and
+them — **clones** — in a row, on a circle, in a grid, along a spline, over a
+surface or in a honeycomb. Change one value and
 every clone follows; edit a child and all its clones change with it.
 
 ![A ring of twelve clones alternating a cube and a sphere, and a 4 × 4 × 4 grid of spheres and cubes picked at random, each from a Cloner with two children](images/manual/mograph-cloner.png)
@@ -2279,7 +2280,26 @@ Choose the layout in the Object tab's **Mode**:
   point (**Vertex**) or on every polygon's centre (**Polygon Center**). With
   **Align Clone** on, each clone stands up along the surface — a cone's tip
   points outwards like a spike. The clones follow the object as it moves or
-  changes, even while it is hidden.
+  changes, even while it is hidden. The third distribution, **Surface**,
+  scatters **Count** clones over the surface by area — a large polygon gets
+  more of them than a small one — each standing on the surface; another
+  **Seed** gives another scattering, the same seed always the same one.
+- **Along Spline**: along a spline. Choose it in **Spline** (a spline
+  object, a Text, or a generator that makes a curve such as a Spline
+  Boolean), then the **Distribution**: **Count** clones at equal steps of the
+  spline's own parameter (closer where its points are closer), **Even**:
+  Count clones at equal distances along it, or **Step**: one every **Step**
+  centimetres. **Start** and **End** keep them to a part of the spline;
+  **Path Offset** slides them all along it (animatable: round a closed spline
+  they wrap, past an open one's end they disappear). With **Align** on each
+  clone's Z axis follows the spline and its Y axis points up.
+- **Honeycomb**: offset rows on the Cloner's floor plane, centred on it.
+  **Columns** × **Rows** cells over **Width** × **Height**; every other row
+  (or column, **Offset Direction**) is shifted by **Offset** of a cell (50 %:
+  a honeycomb, 0 %: a plain grid). **Form ▸ Circle** keeps only the cells
+  inside the ellipse of Width × Height.
+
+![Cubes evenly along a helix, a honeycomb of spheres in a circle whose ringed Clone Selection a Plain effector lifts and colours, and cones scattered over a plane by area](images/manual/mograph-cloner-2.png)
 
 ![Cones on every polygon of a sphere from a Cloner in Object mode, and a ring of ten small towers: a Linear Cloner of turning, shrinking cubes inside a Radial Cloner](images/manual/mograph-cloner-object.png)
 
@@ -2304,8 +2324,8 @@ Choose the layout in the Object tab's **Mode**:
   clones, and **H** / **O** frame them.
 - **Q** or the check mark switches the Cloner off: its children then show as
   they are.
-- Radius, Start / End Angle and Size have key buttons: animate them like other
-  parameters.
+- Radius, Start / End Angle, Size, Path Offset and a Honeycomb's Width and
+  Height have key buttons: animate them like other parameters.
 - **Make Editable** (C) turns the Cloner into a Null holding one polygon object
   per clone (`Cube.0`, `Cube.1`, …); **Current State to Object**
   ([§14.7](#147-current-state-to-object)) adds the same as a copy.
@@ -2333,6 +2353,13 @@ colour them — everywhere, or only near the effector.
    - **Color**: blends the clones towards the **Effector Color** (Random:
      towards a random colour each).
    - **Seed** (Random only): another set of random values.
+   - **Weight**: added to each clone's weight (0 – 100 %), as strongly as
+     the effector works there. Effectors coming later can read it.
+   - **Visibility**: **Hide** hides the clones it works on at more than
+     half strength (with a Sphere field, a hole opens in the clones where the
+     field is); **Show** shows them again; **Unchanged** leaves them.
+     Hidden clones are not drawn, picked, rendered, simulated or kept by Make
+     Editable.
 3. Where it works is its **Fields** tab (below): with no fields it works
    everywhere, fully. Move the effector to move its own fields — the clones
    near them react.
@@ -2411,8 +2438,10 @@ undo step.
 
 **Formulas.** A Formula field's value is an expression of:
 
-- `x`, `y`, `z` — the clone's place in the field's space (cm); `index` and
-  `count` — the clone's number and how many there are; `t` — the time in
+- `x`, `y`, `z` — the clone's place in the field's space (cm); `u`, `v` —
+  its place in the Cloner's layout, 0 to 1 (along a row or spline; across a
+  grid's or honeycomb's X and Z; round a circle; the surface's UVs in Object
+  mode); `index` and `count` — the clone's number and how many there are; `t` — the time in
   seconds; `frame`; `value` — the value of the layers below; `f` — the
   Frequency; `pi`;
 - numbers, `+ - * / %`, `^` (power), comparisons `< <= > >= == !=` and `&&`,
@@ -2427,6 +2456,27 @@ shown under the formula with its column ("Column 5: unknown name `tme`"),
 and the field gives 0 until it is fixed; a division by zero gives 0 for that
 clone. Fields that change by themselves (a Noise with a Speed, a formula of
 `t` or `frame`) are evaluated every frame, also in renders.
+
+### 15.6 Clone Selection
+
+A **Clone Selection** tag keeps a set of a Cloner's clones, picked by hand,
+so an effector can work on just those.
+
+1. Select the Cloner and choose **Tags ▸ Clone Selection**. The new tag is
+   selected (a second one is named `Clone Selection.1`, …).
+2. While the tag is selected, in Model mode, **click** a clone to select it,
+   or drag a **Rectangle Selection** frame around several: **Shift** adds,
+   **Ctrl** removes, a click in empty space clears. Each click or frame is
+   one undo step. The selected clones are marked with a ring.
+3. In an effector's **Fields** tab choose **Add Clone Selection**: a layer
+   that is 1 on the clones of the selection with that name (type the tag's
+   name) and 0 elsewhere. Alone in the list it limits the effector to those
+   clones; like any layer it blends with fields (Multiply it with a Sphere
+   field to limit that field to the selection).
+
+The tag's Object tab shows how many clones it holds; **Clear** empties it.
+A selection keeps its numbers when the Cloner's count shrinks, so the
+clones come back selected when it grows again.
 
 ## 16. Simulation
 

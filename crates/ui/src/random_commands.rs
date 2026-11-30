@@ -143,7 +143,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(59) {
+    match rng.below(60) {
         0..=2 => EditorCommand::CreateObject(tag(rng)),
         3 => EditorCommand::CreateObject(ObjectKindTag::Cube),
         4 => EditorCommand::CreateChild(tag(rng)),
@@ -508,6 +508,17 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                 EditorCommand::CreateObject(ObjectKindTag::FIELDS[rng.below(ObjectKindTag::FIELDS.len())])
             }
         }
+        // A Clone Selection tag added, or clones picked into it.
+        59 => match active {
+            Some(node) if rng.chance(2) => EditorCommand::SelectClones {
+                node,
+                hits: (0..rng.below(4))
+                    .map(|_| u32::try_from(rng.below(12)).unwrap_or(0))
+                    .collect(),
+                mode: mode(rng),
+            },
+            _ => EditorCommand::AddTag(TagKind::CloneSelection.default_tag()),
+        },
         // Mesh ▸ Vertex Map, or a Vertex Map tag added (the tag menu).
         58 => {
             if rng.chance(2) {

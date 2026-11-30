@@ -35,13 +35,14 @@ pub(crate) const VERSION: u32 = 6;
 const ADDED: &[Added] = &[
     // Step 18.2: effectors' field lists (a version 6 effector gets one from
     // its falloff, below).
+    // Step 18.4: their weight and visibility.
     Added {
         place: Place::Kind("plain_effector"),
-        fields: &["fields"],
+        fields: &["fields", "weight", "visibility"],
     },
     Added {
         place: Place::Kind("random_effector"),
-        fields: &["fields"],
+        fields: &["fields", "weight", "visibility"],
     },
     // Step 18.3: a deformer's field list (on the object).
     Added {
@@ -65,6 +66,24 @@ const NEW_VALUES: &[NewValue] = &[
     NewValue {
         field: "type",
         value: "point_offsets",
+    },
+    // Step 18.4: the Cloner's new layouts and scattering, the Clone
+    // Selection tag.
+    NewValue {
+        field: "mode",
+        value: "along_spline",
+    },
+    NewValue {
+        field: "mode",
+        value: "honeycomb",
+    },
+    NewValue {
+        field: "distribution",
+        value: "surface",
+    },
+    NewValue {
+        field: "type",
+        value: "clone_selection",
     },
 ];
 
@@ -190,6 +209,22 @@ mod tests {
         let mut field = effector(None);
         field["document"]["objects"][0]["kind"] = json!({ "type": "field", "field": { "type": "sphere" } });
         assert!(upgrade(field).is_err(), "field objects are version 7's");
+        // Step 18.4: an effector's weight and visibility are dropped; the new
+        // layouts are refused.
+        let mut weighted = effector(None);
+        weighted["document"]["objects"][0]["kind"]["weight"] = json!(0.5);
+        weighted["document"]["objects"][0]["kind"]["visibility"] = json!("hide");
+        let weighted = upgrade(weighted).unwrap();
+        let kind = &weighted["document"]["objects"][0]["kind"];
+        assert!(kind.get("weight").is_none() && kind.get("visibility").is_none());
+        for layout in [
+            json!({ "mode": "honeycomb", "columns": 2, "rows": 2, "width": 1.0, "height": 1.0, "offset": 0.5 }),
+            json!({ "mode": "object", "distribution": "surface", "align": true }),
+        ] {
+            let mut cloner = effector(None);
+            cloner["document"]["objects"][0]["kind"] = json!({ "type": "cloner", "layout": layout });
+            assert!(upgrade(cloner).is_err(), "{layout}");
+        }
     }
 
     #[test]

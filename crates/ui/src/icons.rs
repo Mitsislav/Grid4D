@@ -1162,6 +1162,17 @@ fn paint_tag(c: &Canvas<'_>, kind: TagKind, soft: Color32) {
             }
             c.fill_with(&[(0.1, 0.9), (0.9, 0.9), (0.9, 0.82), (0.1, 0.82)], soft);
         }
+        TagKind::CloneSelection => {
+            // Three small cubes in a row, the middle one picked (filled).
+            for (i, x) in [0.08f32, 0.38, 0.68].into_iter().enumerate() {
+                let square = [(x, 0.4), (x + 0.24, 0.4), (x + 0.24, 0.64), (x, 0.64)];
+                if i == 1 {
+                    c.fill_with(&square, soft);
+                }
+                c.polyline(&square, true);
+            }
+            c.polyline(&[(0.34, 0.24), (0.66, 0.24), (0.66, 0.8), (0.34, 0.8)], true);
+        }
         TagKind::Phong => {
             c.polyline(&[(0.1, 0.8), (0.3, 0.42), (0.7, 0.42), (0.9, 0.8)], false);
             let curve: Vec<P> = (0..=16)

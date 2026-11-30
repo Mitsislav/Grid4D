@@ -31,6 +31,13 @@ effectors, Matrix, Text Clones, Fracture, Trails).
 - **Point Offsets** — a deformer that keeps hand edits of a deformed shape:
   with it under an object, Points mode shows the deformed points, and
   moving them is kept as offsets while the other deformers stay live.
+- **Cloner** — new modes: **Along Spline** (by count, evenly or every so
+  many centimetres, slid along by an animatable offset), **Honeycomb**
+  (offset rows, in a rectangle or a circle) and, in Object mode, clones
+  scattered over a surface by area. A **Clone Selection** tag keeps clones
+  picked by hand in the view; an effector's Clone Selection layer limits it
+  to them. Effectors can add **weight** to clones and **hide** or show them;
+  a Formula field reads each clone's place in the layout (`u`, `v`).
 - **Files** — documents are saved in `.g4d` format version 7, which holds
   field objects and effectors' field lists; Grid4D 1.4's features add to it
   until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3

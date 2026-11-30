@@ -9,7 +9,7 @@
 
 use egui::{Button, DragValue, Grid, Margin, RichText, ScrollArea, Sense, TextEdit, Ui, Vec2};
 use grid4d_eval::GeneratorNote;
-use grid4d_geom::cloner::{CloneOrder, Cloner, Distribution, Layout, StepMode};
+use grid4d_geom::cloner::{CloneOrder, Cloner, Distribution, Form, Layout, OffsetDirection, Spread, StepMode};
 use grid4d_geom::deform::{Bend, BendOrigin, DeformerMode, Ffd, Shape};
 use grid4d_geom::deformers::{
     AxisDirection, Displace, DisplaceDirection, DisplaceMapping, DisplaceSource, Explode, FollowSpline, PathFit,
@@ -1719,6 +1719,7 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
             Tag::Material(tag) => material_tag_rows(ui, k, tag, scene, owner),
             Tag::Dynamics(body) => body_rows(ui, body),
             Tag::VertexMap(map) => vertex_map_rows(ui, map),
+            Tag::CloneSelection(selection) => clone_selection_rows(ui, selection),
         });
     // A map made by fields: its list.
     if let Tag::VertexMap(grid4d_scene::VertexMap {
@@ -1740,6 +1741,9 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
         }
         Tag::VertexMap(_) => key(
             "A weight per point: deformers with a Vertex Map layer of this name act only as much as it says (Mesh › Vertex Map for its commands)",
+        ),
+        Tag::CloneSelection(_) => key(
+            "A set of the Cloner's clones: while the tag is selected, clicks and Rectangle Selection pick clones (Shift adds, Ctrl removes); effectors with a Clone Selection layer of this name act only on them",
         ),
         Tag::Material(_) => key(
             "The object and its children without a Material tag of their own show this material; later Material tags lie over earlier ones. Drag a material onto an object to assign it (Shift: as a new layer)",
@@ -2671,7 +2675,7 @@ fn cloner_rows(
         .selected_text(tr(cloner.layout.label()))
         .show_ui(ui, |ui| {
             for (i, label) in Layout::LABELS.into_iter().enumerate() {
-                ui.selectable_value(&mut index, i, label);
+                ui.selectable_value(&mut index, i, tr(label));
             }
         });
     ui.end_row();
@@ -2749,7 +2753,51 @@ fn cloner_rows(
                     }
                 });
             ui.end_row();
+            if surface.distribution == Distribution::Surface {
+                bounded_count_row(ui, "Count", &mut surface.count, 0, max);
+                bounded_count_row(ui, "Seed", &mut surface.seed, 0, 9_999_999);
+            }
             check_row(ui, "Align Clone", &mut surface.align);
+        }
+        Layout::AlongSpline(along) => {
+            if let Some((scene, owner)) = links {
+                object_row(ui, "Spline", object, scene, owner);
+            }
+            choice_row(ui, "Distribution", &mut along.spread, &Spread::ALL, |s| tr(s.label()));
+            match along.spread {
+                Spread::Count | Spread::Even => bounded_count_row(ui, "Count", &mut along.count, 0, max),
+                Spread::Step => {
+                    attr_label(ui, "Step", LABEL_WIDTH);
+                    let field = ui.add_sized(
+                        [FIELD_WIDTH, 19.0],
+                        widgets::length(ui, &mut along.step)
+                            .speed(0.5)
+                            .range(0.01..=1.0e6)
+                            .max_decimals(2),
+                    );
+                    name_field(ui, &field, "Step");
+                    ui.end_row();
+                }
+            }
+            unbounded_key_percent_row(ui, k, "Path Offset", &mut along.offset);
+            fraction_row(ui, "Start", &mut along.start);
+            fraction_row(ui, "End", &mut along.end);
+            check_row(ui, "Align", &mut along.align);
+        }
+        Layout::Honeycomb(honeycomb) => {
+            choice_row(ui, "Form", &mut honeycomb.form, &Form::ALL, |f| tr(f.label()));
+            bounded_count_row(ui, "Columns", &mut honeycomb.columns, 1, max);
+            bounded_count_row(ui, "Rows", &mut honeycomb.rows, 1, max);
+            length_row(ui, k, "Width", &mut honeycomb.width);
+            length_row(ui, k, "Height", &mut honeycomb.height);
+            choice_row(
+                ui,
+                "Offset Direction",
+                &mut honeycomb.direction,
+                &OffsetDirection::ALL,
+                |d| tr(d.label()),
+            );
+            fraction_row(ui, "Offset", &mut honeycomb.offset);
         }
     }
     ui.label("");
@@ -2907,6 +2955,14 @@ fn effector_rows(ui: &mut Ui, k: &mut KeyRows, effector: &mut Effector, random: 
         widgets::colour_button(ui, &mut effector.color);
         ui.end_row();
     }
+    signed_percent_row(ui, "Weight", &mut effector.weight);
+    choice_row(
+        ui,
+        "Visibility",
+        &mut effector.visibility,
+        &grid4d_geom::effector::Visibility::ALL,
+        |v| tr(v.label()),
+    );
     hint_row(ui, "Where it works: its Fields tab (empty: everywhere)");
     ui.label("");
     ui.label(RichText::new(tr("Add it to a Cloner's Effectors")).color(p().text_dim));
@@ -3159,13 +3215,30 @@ fn vertex_map_rows(ui: &mut Ui, map: &mut grid4d_scene::VertexMap) {
     }
 }
 
+/// A Clone Selection tag's rows: its name and how many clones it holds.
+fn clone_selection_rows(ui: &mut Ui, selection: &mut grid4d_scene::CloneSelection) {
+    attr_label(ui, "Name", LABEL_WIDTH);
+    let field = ui.add_sized([FIELD_WIDTH * 1.5, 19.0], TextEdit::singleline(&mut selection.name));
+    name_field(ui, &field, "Name");
+    ui.end_row();
+    attr_label(ui, "Clones", LABEL_WIDTH);
+    ui.horizontal(|ui| {
+        ui.label(trf("{0} selected", &[&selection.clones.len()]));
+        if !selection.clones.is_empty() && ui.small_button(tr("Clear")).clicked() {
+            selection.clones = std::sync::Arc::new(grid4d_geom::BitSet::new());
+        }
+    });
+    ui.end_row();
+}
+
 /// The name a layer shows in its list: its field object's, or its field's or
-/// modifier's (translated).
-fn layer_name(layer: &grid4d_scene::FieldLayer, scene: &Scene) -> String {
+/// modifier's (translated); a map layer is an effector's Clone Selection.
+fn layer_name(layer: &grid4d_scene::FieldLayer, scene: &Scene, effector: bool) -> String {
     match &layer.source {
         LayerSource::Object(id) => scene
             .get(*id)
             .map_or_else(|| tr("Missing object").to_owned(), |n| n.data.name.clone()),
+        LayerSource::Map(name) if effector => trf("Clone Selection “{0}”", &[name]),
         LayerSource::Map(name) => trf("Vertex Map “{0}”", &[name]),
         LayerSource::Inline(_) | LayerSource::Modifier(_) => tr(layer.label().unwrap_or("Layer")).to_owned(),
     }
@@ -3184,6 +3257,8 @@ fn field_list_rows(
     mut show_values: Option<(NodeId, Option<NodeId>, &mut CommandQueue)>,
 ) {
     let mut selected = *selected_out;
+    // An effector's map layers name its Cloner's Clone Selections.
+    let effector = show_values.is_some();
     if list.layers.is_empty() {
         wide_hint_row(ui, "No fields: it works everywhere, fully");
     }
@@ -3197,7 +3272,7 @@ fn field_list_rows(
                 let Some(layer) = list.layers.get_mut(index) else {
                     continue;
                 };
-                let name = layer_name(layer, scene);
+                let name = layer_name(layer, scene, effector);
                 let on = ui.checkbox(&mut layer.enabled, "");
                 name_field(ui, &on, "Enabled");
                 let row = ui.selectable_label(selected == index, &name);
@@ -3298,16 +3373,23 @@ fn field_list_rows(
                 ui.label(RichText::new(tr("None in the scene (Create › Field)")).color(p().text_dim));
             }
         });
-        if ui
-            .button(tr("Add Vertex Map"))
-            .on_hover_text(tr("A layer of the deformed object's Vertex Map, by its name"))
-            .clicked()
-        {
+        let (add, tip, name) = if effector {
+            (
+                key("Add Clone Selection"),
+                key("A layer of the Cloner's Clone Selection, by its name: 1 on its clones, 0 elsewhere"),
+                grid4d_scene::CloneSelection::DEFAULT_NAME,
+            )
+        } else {
+            (
+                key("Add Vertex Map"),
+                key("A layer of the deformed object's Vertex Map, by its name"),
+                grid4d_scene::VertexMap::DEFAULT_NAME,
+            )
+        };
+        if ui.button(tr(add)).on_hover_text(tr(tip)).clicked() {
             let blend = list.next_blend();
-            list.layers.push(grid4d_scene::FieldLayer::new(
-                LayerSource::Map(grid4d_scene::VertexMap::DEFAULT_NAME.to_owned()),
-                blend,
-            ));
+            list.layers
+                .push(grid4d_scene::FieldLayer::new(LayerSource::Map(name.to_owned()), blend));
             selected = list.layers.len() - 1;
         }
         ui.menu_button(tr("Add Modifier"), |ui| {
@@ -3357,6 +3439,16 @@ fn field_list_rows(
                     field_rows(ui, k, field, false);
                 }
                 LayerSource::Modifier(modifier) => modifier_rows(ui, modifier),
+                LayerSource::Map(name) if effector => {
+                    attr_label(ui, "Clone Selection", LABEL_WIDTH);
+                    let field = ui.add_sized([FIELD_WIDTH * 1.5, 19.0], TextEdit::singleline(name));
+                    name_field(ui, &field, "Clone Selection");
+                    ui.end_row();
+                    hint_row(
+                        ui,
+                        "The Cloner's Clone Selection of this name; without one: every clone",
+                    );
+                }
                 LayerSource::Map(name) => {
                     attr_label(ui, "Vertex Map", LABEL_WIDTH);
                     let field = ui.add_sized([FIELD_WIDTH * 1.5, 19.0], TextEdit::singleline(name));
