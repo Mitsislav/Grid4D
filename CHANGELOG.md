@@ -49,6 +49,9 @@ effectors, Matrix, Text Clones, Fracture, Trails).
   in Object mode or a Copy From effector uses its places.
 - **Text Clones** — extruded text whose letters, words or lines are clones
   that effectors move one by one.
+- **Fracture** — the objects under it become pieces that effectors push
+  and Dynamics drop: their separate parts, or a shatter into Voronoi cells
+  cut exactly, every piece closed, the inside faces in their own material.
 - **Files** — documents are saved in `.g4d` format version 7, which holds
   field objects and effectors' field lists; Grid4D 1.4's features add to it
   until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3

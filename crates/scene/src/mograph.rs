@@ -79,3 +79,78 @@ impl Default for TextClones {
         }
     }
 }
+
+/// What a Fracture's pieces are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FractureMode {
+    /// Each child (with what is below it) is a piece.
+    Children,
+    /// Each part of the children's meshes no edge joins.
+    #[default]
+    ConnectedParts,
+    /// Voronoi cells cut from the children.
+    Cells,
+}
+
+impl FractureMode {
+    pub const ALL: [Self; 3] = [Self::Children, Self::ConnectedParts, Self::Cells];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Children => "Children",
+            Self::ConnectedParts => "Connected Parts",
+            Self::Cells => "Cells",
+        }
+    }
+}
+
+/// Where a Fracture's cells' centres come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CellPoints {
+    /// Count points at random in the children's bounds.
+    #[default]
+    Random,
+    /// The points of the Source object.
+    ObjectPoints,
+}
+
+impl CellPoints {
+    pub const ALL: [Self; 2] = [Self::Random, Self::ObjectPoints];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Random => "Random",
+            Self::ObjectPoints => "Object's Points",
+        }
+    }
+}
+
+/// A Fracture's settings (`docs/reference/mograph-fracture.md`); its links
+/// are the object's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fracture {
+    pub mode: FractureMode,
+    pub points: CellPoints,
+    /// Random: how many cells (1 – [`grid4d_geom::fracture::MAX_CELLS`]).
+    pub count: u32,
+    pub seed: u32,
+    /// Cells shrunk towards their centre by this much (cm).
+    pub gap: f32,
+    /// Make Editable keeps the inner faces selected.
+    pub select_inner: bool,
+}
+
+impl Default for Fracture {
+    fn default() -> Self {
+        Self {
+            mode: FractureMode::ConnectedParts,
+            points: CellPoints::Random,
+            count: 20,
+            seed: 1_234_567,
+            gap: 0.0,
+            select_inner: true,
+        }
+    }
+}

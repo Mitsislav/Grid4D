@@ -236,6 +236,7 @@ pub fn gltf_document(objects: &Objects, buffer_uri: Option<&str>) -> Result<(Vec
             | ObjectKind::Cloner { .. }
             | ObjectKind::Matrix { .. }
             | ObjectKind::TextClones { .. }
+            | ObjectKind::Fracture { .. }
             | ObjectKind::PlainEffector { .. }
             | ObjectKind::RandomEffector { .. }
             | ObjectKind::Effector { .. }

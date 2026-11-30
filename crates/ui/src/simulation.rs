@@ -252,12 +252,18 @@ fn subtree(scene: &Scene, id: NodeId) -> Vec<NodeData> {
     found
 }
 
-/// A Cloner's effectors (and the field objects their field lists name) and
-/// Object mode object: where each is at `start` and its data; nothing for
+/// A Cloner's (Matrix's, Text Clones', Fracture's) effectors (and the field
+/// objects their field lists name) and linked object: where each is at `start` and its data; nothing for
 /// other objects.
 fn links(scene: &Scene, data: &NodeData, start: i32) -> Vec<(Mat4, NodeData)> {
-    let grid4d_scene::ObjectKind::Cloner { object, effectors, .. } = &data.kind else {
+    use grid4d_scene::ObjectKind;
+    let Some(effectors) = data.kind.effector_list() else {
         return Vec::new();
+    };
+    let object = match &data.kind {
+        ObjectKind::Cloner { object, .. } | ObjectKind::Matrix { object, .. } => *object,
+        ObjectKind::Fracture { source, .. } => *source,
+        _ => None,
     };
     let fields = effectors
         .iter()

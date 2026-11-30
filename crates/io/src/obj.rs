@@ -616,6 +616,7 @@ fn texts(
             | ObjectKind::Cloner { .. }
             | ObjectKind::Matrix { .. }
             | ObjectKind::TextClones { .. }
+            | ObjectKind::Fracture { .. }
             | ObjectKind::PlainEffector { .. }
             | ObjectKind::RandomEffector { .. }
             | ObjectKind::Effector { .. }

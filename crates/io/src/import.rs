@@ -157,6 +157,10 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
         ObjectKind::TextClones { effectors, .. } => {
             effectors.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
         }
+        ObjectKind::Fracture { source, effectors, .. } => {
+            *source = source.and_then(&map);
+            effectors.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
+        }
         ObjectKind::Light { linking, .. } => {
             linking.objects.retain_mut(|id| map(*id).map(|new| *id = new).is_some());
         }
@@ -205,6 +209,7 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
             object.is_some() || !effectors.is_empty()
         }
         ObjectKind::TextClones { effectors, .. } => !effectors.is_empty(),
+        ObjectKind::Fracture { source, effectors, .. } => source.is_some() || !effectors.is_empty(),
         ObjectKind::Light { linking, .. } => !linking.objects.is_empty(),
         ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
             fields.objects().next().is_some()
@@ -242,6 +247,9 @@ pub fn remap_materials(data: &mut NodeData, map: impl Fn(MaterialId) -> Option<M
         if let Tag::Material(tag) = tag {
             tag.material = tag.material.and_then(&map);
         }
+    }
+    if let ObjectKind::Fracture { inner, .. } = &mut data.kind {
+        *inner = inner.and_then(&map);
     }
 }
 

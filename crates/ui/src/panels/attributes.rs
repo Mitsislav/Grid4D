@@ -1158,6 +1158,17 @@ fn object_tab(
                     effector_list_rows(ui, effectors, scene);
                 }
             }
+            ObjectKind::Fracture {
+                fracture,
+                source,
+                inner,
+                effectors,
+            } => {
+                fracture_rows(ui, fracture, source, inner, links);
+                if let Some((scene, _)) = links {
+                    effector_list_rows(ui, effectors, scene);
+                }
+            }
             ObjectKind::TextClones { clones, effectors } => {
                 text_rows(ui, k, &mut clones.text);
                 choice_row(ui, "Clones", &mut clones.pieces, &grid4d_scene::TextPieces::ALL, |p| {
@@ -2963,6 +2974,57 @@ fn group_row(ui: &mut Ui, group: &mut String) {
 
 /// A Plain or Random effector: Strength, the changes it makes, its colour
 /// (where it works is its Fields tab).
+/// A Fracture's rows (step 18.7): what its pieces are, the cells' centres,
+/// the inner faces' material and selection, the gap.
+fn fracture_rows(
+    ui: &mut Ui,
+    fracture: &mut grid4d_scene::Fracture,
+    source: &mut Option<NodeId>,
+    inner: &mut Option<MaterialId>,
+    links: Option<(&Scene, NodeId)>,
+) {
+    use grid4d_scene::{CellPoints, FractureMode};
+    choice_row(ui, "Mode", &mut fracture.mode, &FractureMode::ALL, |m| tr(m.label()));
+    if fracture.mode == FractureMode::Cells {
+        choice_row(ui, "Points", &mut fracture.points, &CellPoints::ALL, |p| tr(p.label()));
+        match fracture.points {
+            CellPoints::Random => {
+                let max = u32::try_from(grid4d_geom::fracture::MAX_CELLS).unwrap_or(u32::MAX);
+                bounded_count_row(ui, "Count", &mut fracture.count, 1, max);
+                bounded_count_row(ui, "Seed", &mut fracture.seed, 0, 9_999_999);
+            }
+            CellPoints::ObjectPoints => {
+                if let Some((scene, owner)) = links {
+                    object_row(ui, "Source", source, scene, owner);
+                }
+            }
+        }
+        plain_length_row(ui, "Gap", &mut fracture.gap, 0.0);
+        if let Some((scene, _)) = links {
+            attr_label(ui, "Inner Material", LABEL_WIDTH);
+            let materials = scene.materials();
+            let name = inner
+                .and_then(|id| materials.get(id))
+                .map_or(tr("None"), |m| m.name.as_str());
+            let combo = egui::ComboBox::from_id_salt("grid4d.attr.fracture.inner")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(inner, None, tr("None"));
+                    for (id, material) in materials.iter() {
+                        ui.selectable_value(inner, Some(id), &material.name);
+                    }
+                });
+            name_field(ui, &combo.response, "Inner Material");
+            ui.end_row();
+        }
+        check_row(ui, "Select Inner Faces", &mut fracture.select_inner);
+    }
+    hint_row(
+        ui,
+        "Its children become pieces: each child, each part no edge joins, or Voronoi cells cut from them; effectors move the pieces",
+    );
+}
+
 /// Whether an effector of step 18.5 moves, turns and scales clones by its
 /// Position, Scale and Rotation (Look At, Spacing, Along Spline and Copy
 /// From place them their own way).

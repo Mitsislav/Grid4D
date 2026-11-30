@@ -339,8 +339,12 @@ fn gather(
         if !body.enabled {
             continue;
         }
-        // A Cloner's tag makes each of its clones a body.
-        if matches!(data.kind, ObjectKind::Cloner { .. }) {
+        // A Cloner's (Text Clones', Fracture's) tag makes each of its clones
+        // a body.
+        if matches!(
+            data.kind,
+            ObjectKind::Cloner { .. } | ObjectKind::TextClones { .. } | ObjectKind::Fracture { .. }
+        ) {
             clone_bodies(scene, evaluated, node.id, &body, frame, world, bodies, cache);
             continue;
         }

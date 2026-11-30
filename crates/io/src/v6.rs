@@ -85,6 +85,11 @@ const NEW_VALUES: &[NewValue] = &[
         field: "type",
         value: "clone_selection",
     },
+    // Step 18.7: the Fracture.
+    NewValue {
+        field: "type",
+        value: "fracture",
+    },
     // Step 18.6: the Matrix and Text Clones.
     NewValue {
         field: "type",

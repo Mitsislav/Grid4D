@@ -67,7 +67,10 @@ fn version_4_kinds() -> Vec<ObjectKindTag> {
             ) && !ObjectKindTag::FIELDS.contains(t)
                 // Step 18.5's effectors: version 7's (the first two are 1.0's).
                 && !ObjectKindTag::EFFECTORS[2..].contains(t)
-                && !matches!(t, ObjectKindTag::Matrix | ObjectKindTag::TextClones)
+                && !matches!(
+                    t,
+                    ObjectKindTag::Matrix | ObjectKindTag::TextClones | ObjectKindTag::Fracture
+                )
         })
         .collect()
 }
@@ -671,6 +674,50 @@ proptest! {
         prop_assert_eq!(bent.layers.len(), list.layers.len());
         let _ = effector;
         // Labelled version 6: field objects are refused.
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
+    }
+
+    /// Step 18.7: a Fracture with random settings, source, inner material and
+    /// effector round-trips exactly; a version 6 file refuses it.
+    #[test]
+    fn fractures_round_trip_and_a_version_6_file_refuses_them(
+        choice in 0usize..3,
+        numbers in (1u32..2_000, 0u32..9_999_999, 0.0f32..50.0),
+        switches in (any::<bool>(), any::<bool>(), any::<bool>()),
+    ) {
+        use grid4d_scene::{CellPoints, Fracture, FractureMode, Material};
+        let mut doc = Document::new("fracture");
+        let stone = doc.scene.materials_mut().insert(Material::new("Stone"));
+        let effector = doc.scene.insert(Node::new("Plain", ObjectKindTag::PlainEffector.default_kind()));
+        let source = doc.scene.insert(Node::new("Points", ObjectKindTag::Sphere.default_kind()));
+        let fracture = Fracture {
+            mode: FractureMode::ALL[choice],
+            points: CellPoints::ALL[usize::from(switches.0)],
+            count: numbers.0,
+            seed: numbers.1,
+            gap: numbers.2,
+            select_inner: switches.1,
+        };
+        let kind = ObjectKind::Fracture {
+            fracture,
+            source: switches.0.then_some(source),
+            inner: switches.2.then_some(stone),
+            effectors: vec![effector],
+        };
+        doc.scene.insert(Node::new("Fracture", kind));
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
+        let roots = loaded.scene.roots();
+        let ObjectKind::Fracture { fracture: back, source: back_source, inner, effectors } =
+            &loaded.scene.get(roots[2]).unwrap().data.kind
+        else {
+            panic!("a Fracture");
+        };
+        prop_assert_eq!(*back, fracture);
+        prop_assert_eq!(*back_source, switches.0.then_some(roots[1]));
+        prop_assert_eq!(inner.is_some(), switches.2);
+        prop_assert_eq!(effectors, &vec![roots[0]]);
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
     }
 

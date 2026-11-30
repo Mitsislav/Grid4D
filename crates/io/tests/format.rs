@@ -137,7 +137,7 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
 ];
 
 /// The kinds of object version 7 adds ([`full_document`] has them).
-const VERSION_7_KINDS: [ObjectKindTag; 23] = [
+const VERSION_7_KINDS: [ObjectKindTag; 24] = [
     ObjectKindTag::LinearField,
     ObjectKindTag::SphereField,
     ObjectKindTag::BoxField,
@@ -152,6 +152,7 @@ const VERSION_7_KINDS: [ObjectKindTag; 23] = [
     ObjectKindTag::PointOffsets,
     ObjectKindTag::Matrix,
     ObjectKindTag::TextClones,
+    ObjectKindTag::Fracture,
     ObjectKindTag::PictureEffector,
     ObjectKindTag::FormulaEffector,
     ObjectKindTag::StepEffector,
@@ -173,7 +174,8 @@ const VERSION_7_KINDS: [ObjectKindTag; 23] = [
 /// Cloner with every setting changed, a Clone Selection, an effector's
 /// weight and visibility (18.4); the nine new effectors, linked (18.5); a
 /// Matrix that a Cloner and an effector use and Text Clones, every setting
-/// changed (18.6).
+/// changed (18.6); a Fracture of cells with every setting changed, its
+/// source, inner material and effector (18.7).
 fn full_document() -> (Document, SimulationCache) {
     use glam::Vec2;
     use grid4d_geom::field::{
@@ -514,6 +516,26 @@ fn full_document() -> (Document, SimulationCache) {
         clones.extrusion.subdivision = 3;
         clones.extrusion.end_cap = false;
         clones.pieces = grid4d_scene::TextPieces::Words;
+        let inner = doc.scene.materials().ids().first().copied();
+        let fracture = doc.scene.insert(Node::new(
+            ObjectKindTag::Fracture.label(),
+            ObjectKind::Fracture {
+                fracture: grid4d_scene::Fracture {
+                    mode: grid4d_scene::FractureMode::Cells,
+                    points: grid4d_scene::CellPoints::ObjectPoints,
+                    count: 7,
+                    seed: 99,
+                    gap: 1.5,
+                    select_inner: false,
+                },
+                source: Some(path),
+                inner,
+                effectors: vec![effector],
+            },
+        ));
+        doc.scene
+            .insert_child(fracture, Node::new("Shard", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
         doc.scene.insert(Node::new(
             ObjectKindTag::TextClones.label(),
             ObjectKind::TextClones {

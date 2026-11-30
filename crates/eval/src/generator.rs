@@ -625,6 +625,31 @@ fn gather_solids(
     Some(colour)
 }
 
+/// A Fracture's inputs (step 18.7): each child with its visible, enabled
+/// descendants that have a surface, apart (the child's number is the
+/// operand), in the Fracture's space. `None` if `id` is not in the scene.
+pub(crate) fn gather_fracture(
+    scene: &Scene,
+    id: NodeId,
+    (purpose, frame, pictures): (Purpose, f64, &Pictures),
+    inputs: &mut Vec<Input>,
+) -> Option<[f32; 3]> {
+    gather_solids(scene, id, purpose, frame, pictures, Operands::Each, 0, inputs)
+}
+
+/// The meshes of `inputs`, one per operand in order (an operand with no
+/// surface gives an empty mesh).
+pub(crate) fn merged_operands(inputs: &[Input]) -> Vec<PolyMesh> {
+    let count = inputs.iter().map(|i| i.operand as usize + 1).max().unwrap_or(0);
+    let mut merged: Vec<Merged> = (0..count).map(|_| Merged::default()).collect();
+    for input in inputs {
+        if let Some(target) = merged.get_mut(input.operand as usize) {
+            add_surface(target, input);
+        }
+    }
+    merged.into_iter().map(Merged::finish).collect()
+}
+
 /// Adds a mesh input (a polygon object, a primitive, another generator's
 /// result) to `merged`; curves add nothing.
 fn add_surface(merged: &mut Merged, input: &Input) {

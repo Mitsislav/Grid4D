@@ -431,6 +431,7 @@ impl ObjectKind {
                 P::Curvature,
             ],
             Self::TextClones { .. } => &[P::Height],
+            Self::Fracture { .. } => &[],
             Self::Cloner { cloner, .. } | Self::Matrix { cloner, .. } => match cloner.layout {
                 Layout::Linear(_) | Layout::Object(_) => &[],
                 Layout::Radial(_) => &[P::Radius, P::StartAngle, P::EndAngle],

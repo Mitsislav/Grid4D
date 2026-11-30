@@ -85,6 +85,7 @@ pub(crate) fn bake(
                         | ObjectKind::Instance { .. }
                         | ObjectKind::Matrix { .. }
                         | ObjectKind::TextClones { .. }
+                        | ObjectKind::Fracture { .. }
                 )
             {
                 baked.extend(
@@ -126,6 +127,47 @@ pub(crate) fn clone_objects(eval: &EvaluatedScene, scene: &Scene, cloner: NodeId
             })
             .collect();
     }
+    // A Fracture's piece and its inner faces are one object, the inner faces
+    // selected (with Select Inner Faces).
+    if let Some(node) = scene.get(cloner)
+        && let ObjectKind::Fracture { fracture, .. } = &node.data.kind
+    {
+        let clones: Vec<_> = eval.instances().iter().filter(|c| c.owner == cloner).collect();
+        let mut out = Vec::new();
+        let mut start = 0;
+        while let Some(first) = clones.get(start) {
+            let end = start + clones[start..].iter().take_while(|c| c.index == first.index).count();
+            let meshes: Vec<&grid4d_geom::PolyMesh> = clones[start..end]
+                .iter()
+                .filter_map(|c| match c.drawable.map(|d| d.key) {
+                    Some(MeshKey::Polygon(id)) => eval.mesh(id).map(MeshHandle::mesh),
+                    _ => None,
+                })
+                .collect();
+            start = end;
+            let Some((piece, inner_from)) = joined(&meshes) else {
+                continue;
+            };
+            let mut components = Components::default();
+            if fracture.select_inner {
+                components
+                    .make_mut()
+                    .selected
+                    .polygons
+                    .insert_range(inner_from..piece.face_count());
+            }
+            let mut data = NodeData::new(format!("{}.{}", node.data.name, first.index), ObjectKind::Null);
+            data.display_color = node.data.display_color;
+            data.tags = node.data.tags.clone();
+            data.transform = Transform::from_matrix(&(inverse * first.world));
+            data.kind = ObjectKind::Polygon {
+                mesh: MeshHandle::new(piece),
+                components,
+            };
+            out.push(data);
+        }
+        return out;
+    }
     eval.instances()
         .iter()
         .filter(|clone| clone.owner == cloner)
@@ -146,6 +188,36 @@ pub(crate) fn clone_objects(eval: &EvaluatedScene, scene: &Scene, cloner: NodeId
             Some(data)
         })
         .collect()
+}
+
+/// `meshes` as one, in order, and where the last one's faces begin (a
+/// Fracture's piece, then its inner faces); UVs kept when all have them.
+fn joined(meshes: &[&grid4d_geom::PolyMesh]) -> Option<(grid4d_geom::PolyMesh, usize)> {
+    let first = meshes.first()?;
+    let mut points = Vec::new();
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    let mut uvs = Vec::new();
+    let mut last_from = 0;
+    for mesh in meshes {
+        last_from = faces.len();
+        let offset = u32::try_from(points.len()).ok()?;
+        points.extend_from_slice(mesh.points());
+        faces.extend(mesh.faces().map(|f| f.iter().map(|&p| p + offset).collect()));
+        uvs.extend_from_slice(mesh.uvs().unwrap_or_default());
+    }
+    let mut out = grid4d_geom::PolyMesh::from_faces(points, faces).ok()?;
+    if uvs.len() == out.corner_count() {
+        let _ = out.set_uvs(Some(uvs));
+    }
+    // A single mesh: no inner faces.
+    Some((
+        out,
+        if meshes.len() > 1 {
+            last_from
+        } else {
+            first.face_count()
+        },
+    ))
 }
 
 /// `true` if an ancestor of `id` is selected too (it goes with that one).

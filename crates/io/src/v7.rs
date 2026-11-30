@@ -64,9 +64,9 @@ use grid4d_scene::{
     SimulationSettings, SplineHandle, Tag, Take, TakeId, Takes, Tangents, TimeSettings, Track, Transform,
 };
 use grid4d_scene::{
-    Channel, CloneSelection, ColorSpace, EffectorType, FieldLayer, FieldList, MapSource, MaterialTag, MatrixShow,
-    PictureChannel, Placement, Projection, TextClones, TextPieces, Texture, TextureId, TextureSlot, TextureSource,
-    VertexMap,
+    CellPoints, Channel, CloneSelection, ColorSpace, EffectorType, FieldLayer, FieldList, Fracture, FractureMode,
+    MapSource, MaterialTag, MatrixShow, PictureChannel, Placement, Projection, TextClones, TextPieces, Texture,
+    TextureId, TextureSlot, TextureSource, VertexMap,
 };
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
@@ -400,8 +400,13 @@ impl OverridesDto {
         if let Some(kind) = self.parameters {
             let texture = kind.texture_index();
             let linked = kind.linked_objects();
+            let inner = match &kind {
+                KindDto::Fracture { inner, .. } => *inner,
+                _ => None,
+            };
             let mut kind = kind.into_kind(meshes, "take")?;
             link_texture(&mut kind, texture, textures);
+            link_material(&mut kind, inner, materials);
             link_objects(&mut kind, &linked, ids);
             values.push(Override::Parameters(kind));
         }
@@ -2646,6 +2651,27 @@ enum KindDto {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         effectors: Vec<usize>,
     },
+    /// A Fracture (version 7, step 18.7): its settings; `source` (cells'
+    /// centres) and `effectors` by index in `objects`, `inner` by index in
+    /// `materials`.
+    Fracture {
+        #[serde(default, skip_serializing_if = "FractureModeDto::is_connected_parts")]
+        mode: FractureModeDto,
+        #[serde(default, skip_serializing_if = "CellPointsDto::is_random")]
+        points: CellPointsDto,
+        count: u32,
+        seed: u32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        gap: f32,
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        select_inner: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inner: Option<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        effectors: Vec<usize>,
+    },
     /// A Plain effector (added in step 10.8).
     PlainEffector(EffectorDto),
     /// A Random effector (added in step 10.8).
@@ -3353,6 +3379,8 @@ macro_rules! closed_set {
 
 closed_set!(PictureMappingDto, Uv, is_uv, [Flat]);
 closed_set!(MatrixShowDto, Axes, is_axes, [Points, None]);
+closed_set!(FractureModeDto, ConnectedParts, is_connected_parts, [Children, Cells]);
+closed_set!(CellPointsDto, Random, is_random, [ObjectPoints]);
 closed_set!(TextPiecesDto, Letters, is_letters, [Words, Lines, All]);
 closed_set!(EffectorChannelDto, Luminance, is_luminance, [Red, Green, Blue, Alpha]);
 closed_set!(LookUpDto, Y, is_y, [Z]);
@@ -4965,6 +4993,13 @@ impl LensDto {
 
 /// Links an Environment `kind` read from a file to the texture at `index`
 /// of `textures` (none for an index the file lacks).
+/// A Fracture's inner material, by its index in `materials`.
+fn link_material(kind: &mut ObjectKind, index: Option<usize>, materials: &[MaterialId]) {
+    if let ObjectKind::Fracture { inner, .. } = kind {
+        *inner = index.and_then(|i| materials.get(i).copied());
+    }
+}
+
 fn link_texture(kind: &mut ObjectKind, index: Option<usize>, textures: &[TextureId]) {
     match kind {
         ObjectKind::Environment(environment) => environment.texture = index.and_then(|i| textures.get(i).copied()),
@@ -6118,6 +6153,7 @@ impl File {
         let object_layers: Vec<Option<usize>> = objects.iter().map(|o| o.layer).collect();
         let mut tags: Vec<Vec<TagDto>> = Vec::with_capacity(objects.len());
         let mut links: Vec<(Option<usize>, Vec<usize>)> = Vec::with_capacity(objects.len());
+        let mut inner_materials: Vec<Option<usize>> = Vec::with_capacity(objects.len());
         let mut light_links: Vec<Vec<usize>> = Vec::with_capacity(objects.len());
         let mut field_links: Vec<Vec<usize>> = Vec::with_capacity(objects.len());
         let objects = objects
@@ -6131,7 +6167,12 @@ impl File {
                         (*object, effectors.clone())
                     }
                     KindDto::TextClones { effectors, .. } => (None, effectors.clone()),
+                    KindDto::Fracture { source, effectors, .. } => (*source, effectors.clone()),
                     _ => (None, Vec::new()),
+                });
+                inner_materials.push(match &object.kind {
+                    KindDto::Fracture { inner, .. } => *inner,
+                    _ => None,
                 });
                 let parent = object.parent;
                 let texture = object.kind.texture_index();
@@ -6161,6 +6202,14 @@ impl File {
             .into_iter()
             .map(|layer| doc.scene.layers_mut().insert(layer))
             .collect();
+        // A Fracture's inner material (an index that names none: none).
+        for (&id, inner) in ids.iter().zip(inner_materials) {
+            if let Some(index) = inner
+                && let Some(node) = doc.scene.get_mut(id)
+            {
+                link_material(&mut node.data.kind, Some(index), &material_ids);
+            }
+        }
         // An index that names no layer leaves the object on none.
         for (&id, layer) in ids.iter().zip(object_layers) {
             if let Some(index) = layer
@@ -6189,7 +6238,9 @@ impl File {
                 && let Some(node) = doc.scene.get_mut(id)
             {
                 match &mut node.data.kind {
-                    ObjectKind::Cloner { object, .. } | ObjectKind::Matrix { object, .. } => {
+                    ObjectKind::Cloner { object, .. }
+                    | ObjectKind::Matrix { object, .. }
+                    | ObjectKind::Fracture { source: object, .. } => {
                         *object = link.and_then(|index| ids.get(index).copied());
                     }
                     _ => {}
@@ -6248,6 +6299,24 @@ impl ObjectDto {
                         effectors.extend(links.iter().filter_map(|id| refs.objects.get(id).copied()));
                     }
                     (KindDto::TextClones { effectors, .. }, ObjectKind::TextClones { effectors: links, .. }) => {
+                        effectors.extend(links.iter().filter_map(|id| refs.objects.get(id).copied()));
+                    }
+                    (
+                        KindDto::Fracture {
+                            source,
+                            inner,
+                            effectors,
+                            ..
+                        },
+                        ObjectKind::Fracture {
+                            source: target,
+                            inner: material,
+                            effectors: links,
+                            ..
+                        },
+                    ) => {
+                        *source = target.and_then(|id| refs.objects.get(&id).copied());
+                        *inner = material.and_then(|m| refs.materials.get(&m).copied());
                         effectors.extend(links.iter().filter_map(|id| refs.objects.get(id).copied()));
                     }
                     _ => {}
@@ -6808,6 +6877,24 @@ impl KindDto {
                     TextPieces::Lines => TextPiecesDto::Lines,
                     TextPieces::All => TextPiecesDto::All,
                 },
+                effectors: Vec::new(),
+            },
+            ObjectKind::Fracture { fracture, .. } => Self::Fracture {
+                mode: match fracture.mode {
+                    FractureMode::Children => FractureModeDto::Children,
+                    FractureMode::ConnectedParts => FractureModeDto::ConnectedParts,
+                    FractureMode::Cells => FractureModeDto::Cells,
+                },
+                points: match fracture.points {
+                    CellPoints::Random => CellPointsDto::Random,
+                    CellPoints::ObjectPoints => CellPointsDto::ObjectPoints,
+                },
+                count: fracture.count,
+                seed: fracture.seed,
+                gap: fracture.gap,
+                select_inner: fracture.select_inner,
+                source: None,
+                inner: None,
                 effectors: Vec::new(),
             },
             ObjectKind::Cloner { cloner, .. } => Self::Cloner {
@@ -7436,6 +7523,35 @@ impl KindDto {
                 },
             ),
             Self::Field { field, .. } => ObjectKind::field(field.into_field()),
+            // Links and the material are resolved once everything exists.
+            Self::Fracture {
+                mode,
+                points,
+                count,
+                seed,
+                gap,
+                select_inner,
+                ..
+            } => ObjectKind::Fracture {
+                fracture: Fracture {
+                    mode: match mode {
+                        FractureModeDto::Children => FractureMode::Children,
+                        FractureModeDto::ConnectedParts => FractureMode::ConnectedParts,
+                        FractureModeDto::Cells => FractureMode::Cells,
+                    },
+                    points: match points {
+                        CellPointsDto::Random => CellPoints::Random,
+                        CellPointsDto::ObjectPoints => CellPoints::ObjectPoints,
+                    },
+                    count: count.clamp(1, u32::try_from(grid4d_geom::fracture::MAX_CELLS).unwrap_or(u32::MAX)),
+                    seed,
+                    gap: gap.max(0.0),
+                    select_inner,
+                },
+                source: None,
+                inner: None,
+                effectors: Vec::new(),
+            },
             Self::Matrix {
                 layout,
                 clones,
@@ -7824,6 +7940,7 @@ impl KindDto {
             }
             Self::Cloner { ref layout, .. } => layout.parameters(),
             Self::Matrix { ref layout, size, .. } => [layout.parameters(), vec![size]].concat(),
+            Self::Fracture { gap, .. } => vec![gap],
             Self::TextClones {
                 ref text, ref extrude, ..
             } => [text.parameters(), extrude.parameters()].concat(),

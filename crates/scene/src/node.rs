@@ -175,6 +175,15 @@ pub enum ObjectKind {
         clones: crate::TextClones,
         effectors: Vec<NodeId>,
     },
+    /// Its children split into pieces that are clones (step 18.7,
+    /// `docs/reference/mograph-fracture.md`): `source` gives cells' centres
+    /// (Object's Points), `inner` the material of the faces cells make.
+    Fracture {
+        fracture: crate::Fracture,
+        source: Option<NodeId>,
+        inner: Option<crate::MaterialId>,
+        effectors: Vec<NodeId>,
+    },
     /// Moves, turns, scales and colours a Cloner's clones by fixed amounts
     /// (`docs/reference/mograph-effectors.md`), as much as its field list
     /// says where each clone is (`docs/reference/field-basics.md`).
@@ -296,6 +305,7 @@ pub enum ObjectKindTag {
     Cloner,
     Matrix,
     TextClones,
+    Fracture,
     PlainEffector,
     RandomEffector,
     PictureEffector,
@@ -345,7 +355,7 @@ pub enum ObjectKindTag {
 }
 
 impl ObjectKindTag {
-    pub const ALL: [Self; 71] = [
+    pub const ALL: [Self; 72] = [
         Self::Null,
         Self::Cube,
         Self::Sphere,
@@ -374,6 +384,7 @@ impl ObjectKindTag {
         Self::Cloner,
         Self::Matrix,
         Self::TextClones,
+        Self::Fracture,
         Self::PlainEffector,
         Self::RandomEffector,
         Self::PictureEffector,
@@ -433,7 +444,7 @@ impl ObjectKindTag {
 
     /// Generators: objects that build their geometry from their children (the
     /// Cloner repeats them).
-    pub const GENERATORS: [Self; 14] = [
+    pub const GENERATORS: [Self; 15] = [
         Self::SubdivisionSurface,
         Self::Extrude,
         Self::Lathe,
@@ -448,6 +459,7 @@ impl ObjectKindTag {
         Self::Cloner,
         Self::Matrix,
         Self::TextClones,
+        Self::Fracture,
     ];
 
     /// Effectors: objects that change a Cloner's clones (the "Create ▸ Effector"
@@ -540,6 +552,7 @@ impl ObjectKindTag {
             Self::Cloner => "Cloner",
             Self::Matrix => "Matrix",
             Self::TextClones => "Text Clones",
+            Self::Fracture => "Fracture",
             Self::PlainEffector => "Plain",
             Self::RandomEffector => "Random",
             Self::PictureEffector => "Picture",
@@ -691,6 +704,13 @@ impl ObjectKindTag {
             },
             Self::TextClones => ObjectKind::TextClones {
                 clones: crate::TextClones::default(),
+                effectors: Vec::new(),
+            },
+            // docs/reference/mograph-fracture.md: our defaults.
+            Self::Fracture => ObjectKind::Fracture {
+                fracture: crate::Fracture::default(),
+                source: None,
+                inner: None,
                 effectors: Vec::new(),
             },
             // docs/reference/mograph-effectors.md: the clones lifted 100 cm / moved up to 50 cm.
@@ -961,6 +981,7 @@ impl ObjectKind {
             Self::Cloner { .. } => ObjectKindTag::Cloner,
             Self::Matrix { .. } => ObjectKindTag::Matrix,
             Self::TextClones { .. } => ObjectKindTag::TextClones,
+            Self::Fracture { .. } => ObjectKindTag::Fracture,
             Self::PlainEffector { .. } => ObjectKindTag::PlainEffector,
             Self::RandomEffector { .. } => ObjectKindTag::RandomEffector,
             Self::Effector { effect, .. } => match effect {
@@ -1015,6 +1036,7 @@ impl ObjectKind {
         match self {
             Self::Loft(_)
             | Self::Cloner { .. }
+            | Self::Fracture { .. }
             | Self::Symmetry(_)
             | Self::Join(_)
             | Self::SplineBoolean(_)
@@ -1105,9 +1127,10 @@ impl ObjectKind {
     #[must_use]
     pub const fn effector_list(&self) -> Option<&Vec<NodeId>> {
         match self {
-            Self::Cloner { effectors, .. } | Self::Matrix { effectors, .. } | Self::TextClones { effectors, .. } => {
-                Some(effectors)
-            }
+            Self::Cloner { effectors, .. }
+            | Self::Matrix { effectors, .. }
+            | Self::TextClones { effectors, .. }
+            | Self::Fracture { effectors, .. } => Some(effectors),
             _ => None,
         }
     }
@@ -1115,9 +1138,10 @@ impl ObjectKind {
     /// [`ObjectKind::effector_list`], to change.
     pub const fn effector_list_mut(&mut self) -> Option<&mut Vec<NodeId>> {
         match self {
-            Self::Cloner { effectors, .. } | Self::Matrix { effectors, .. } | Self::TextClones { effectors, .. } => {
-                Some(effectors)
-            }
+            Self::Cloner { effectors, .. }
+            | Self::Matrix { effectors, .. }
+            | Self::TextClones { effectors, .. }
+            | Self::Fracture { effectors, .. } => Some(effectors),
             _ => None,
         }
     }
@@ -1287,6 +1311,7 @@ impl ObjectKind {
             | Self::Cloner { .. }
             | Self::Matrix { .. }
             | Self::TextClones { .. }
+            | Self::Fracture { .. }
             // A plugin's mesh: evaluation knows its extent.
             | Self::Plugin(_)
             // At infinity: no extent.

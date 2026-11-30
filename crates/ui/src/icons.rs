@@ -791,6 +791,18 @@ fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
             c.fill_with(&l, soft);
             c.polyline(&l, true);
         }
+        ObjectKindTag::Fracture => {
+            // A square broken into three shards, drifting apart.
+            let shards: [&[(f32, f32)]; 3] = [
+                &[(0.1, 0.1), (0.55, 0.1), (0.4, 0.45), (0.1, 0.55)],
+                &[(0.62, 0.14), (0.9, 0.14), (0.9, 0.6), (0.48, 0.5)],
+                &[(0.08, 0.64), (0.44, 0.54), (0.88, 0.68), (0.88, 0.9), (0.08, 0.9)],
+            ];
+            for shard in shards {
+                c.fill_with(shard, soft);
+                c.polyline(shard, true);
+            }
+        }
         ObjectKindTag::Cloner => {
             // Three squares in a rising row: one shape, repeated.
             for i in 0..3 {

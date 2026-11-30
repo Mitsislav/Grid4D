@@ -2907,6 +2907,7 @@ fn make_editable_edits(
                 | ObjectKind::Instance { .. }
                 | ObjectKind::Matrix { .. }
                 | ObjectKind::TextClones { .. }
+                | ObjectKind::Fracture { .. }
         ) {
             if !node.data.enabled {
                 continue;
@@ -3165,7 +3166,8 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         | ObjectKindTag::Reduce
         | ObjectKindTag::Cloner
         | ObjectKindTag::Matrix
-        | ObjectKindTag::TextClones => {}
+        | ObjectKindTag::TextClones
+        | ObjectKindTag::Fracture => {}
     }
     data
 }
@@ -3223,7 +3225,8 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::Reduce
         | ObjectKindTag::Cloner
         | ObjectKindTag::Matrix
-        | ObjectKindTag::TextClones => palette().icon_generator,
+        | ObjectKindTag::TextClones
+        | ObjectKindTag::Fracture => palette().icon_generator,
         ObjectKindTag::Circle
         | ObjectKindTag::Rectangle
         | ObjectKindTag::Arc
@@ -5630,6 +5633,47 @@ mod tests {
         ));
         assert!(doc.scene.children(matrix).is_empty(), "one undo step");
         assert_eq!(editor.history.state_id(), steps, "back where it was");
+    }
+
+    #[test]
+    fn make_editable_on_a_fracture_gives_its_pieces_with_inner_faces_selected() {
+        let (mut doc, mut editor, mut vp) = demo();
+        let cube = id_of(&doc, "Cube");
+        editor.selection.set_single(cube);
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[EditorCommand::WrapInGenerator(ObjectKindTag::Fracture)],
+        );
+        let fracture = editor.selection.active().unwrap();
+        let mut data = doc.scene.get(fracture).unwrap().data.clone();
+        if let ObjectKind::Fracture { fracture, .. } = &mut data.kind {
+            fracture.mode = grid4d_scene::FractureMode::Cells;
+            fracture.count = 4;
+        }
+        doc.scene.get_mut(fracture).unwrap().data = data;
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::MakeEditable]);
+        assert_eq!(doc.scene.get(fracture).unwrap().data.kind.tag(), ObjectKindTag::Null);
+        assert!(!doc.scene.contains(cube), "the child goes with it");
+        let pieces = doc.scene.children(fracture).to_vec();
+        assert_eq!(pieces.len(), 4, "a polygon object per cell");
+        for piece in pieces {
+            let ObjectKind::Polygon { mesh, components } = &doc.scene.get(piece).unwrap().data.kind else {
+                panic!("a polygon piece");
+            };
+            let selected = components.selected().polygons.len();
+            assert!(
+                selected > 0 && selected < mesh.mesh().face_count(),
+                "its inner faces selected"
+            );
+        }
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert!(matches!(
+            doc.scene.get(fracture).unwrap().data.kind,
+            ObjectKind::Fracture { .. }
+        ));
+        assert_eq!(doc.scene.get(cube).unwrap().parent(), Some(fracture));
     }
 
     #[test]

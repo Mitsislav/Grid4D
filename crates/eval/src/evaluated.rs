@@ -12,8 +12,9 @@ use grid4d_geom::{
     spline::Polyline,
 };
 use grid4d_scene::{
-    Aabb, Components, EffectorType, LIGHT_MARKER_RADIUS, LayerId, LightDetails, LightShadow, LightType, MaterialId,
-    MeshHandle, MeshId, NodeId, ObjectKind, ObjectKindTag, Scene, SplineHandle, TagKind, Tags, WalkItem,
+    Aabb, CellPoints, Components, EffectorType, FractureMode, LIGHT_MARKER_RADIUS, LayerId, LightDetails, LightShadow,
+    LightType, MaterialId, MeshHandle, MeshId, NodeId, ObjectKind, ObjectKindTag, Scene, SplineHandle, TagKind, Tags,
+    WalkItem,
 };
 
 use crate::{
@@ -635,13 +636,58 @@ impl EvaluatedScene {
                 });
                 surface = Some(mesh);
             }
-            // A Text Clones' pieces: its clones (made with the Cloners'),
-            // its bounds theirs.
-            if let ObjectKind::TextClones { clones, .. } = &*kind
-                && data.enabled
-            {
-                let entry = crate::text_clones::text_meshes(text_meshes, id, clones, revision);
+            // A Text Clones' or a Fracture's pieces: its clones (made with
+            // the Cloners'), its bounds theirs; a Fracture's children are
+            // its pieces, not shown themselves.
+            let entry = match &*kind {
+                ObjectKind::TextClones { clones, .. } if data.enabled => {
+                    Some(crate::text_clones::text_meshes(text_meshes, id, clones, revision))
+                }
+                ObjectKind::Fracture {
+                    fracture,
+                    source,
+                    inner,
+                    ..
+                } if data.enabled && switches.generators => {
+                    pending_cages.extend(scene.children(id).iter().map(|&c| (c, false)));
+                    let mut gathered = Vec::new();
+                    generator::gather_fracture(scene, id, (purpose, frame, pictures), &mut gathered).map(|_| {
+                        let centres = match (fracture.mode, fracture.points, source) {
+                            (FractureMode::Cells, CellPoints::ObjectPoints, Some(source)) => {
+                                cell_centres(scene, *source, world.inverse(), frame)
+                            }
+                            _ => Vec::new(),
+                        };
+                        let key = crate::text_clones::PieceKey::Fracture(*fracture, gathered, centres);
+                        let entry = crate::text_clones::piece_meshes(text_meshes, id, key, revision, |key| match key {
+                            crate::text_clones::PieceKey::Fracture(settings, inputs, centres) => {
+                                crate::fracture::pieces(settings, inputs, centres)
+                            }
+                            crate::text_clones::PieceKey::Text(_) => (Vec::new(), Vec::new()),
+                        });
+                        let inner_material = inner.and_then(|m| materials.get(m));
+                        // The key is each piece's own, as for the template.
+                        entry.inner_template = entry.pieces.first().map(|(first, _)| Drawable {
+                            key: MeshKey::Polygon(first.id()),
+                            shading: Shading::of(data.tags.smoothing()),
+                            scale: Vec3::ONE,
+                            color: inner_material.or(own_material).map_or(data.display_color, |m| m.color),
+                            surface: inner_material
+                                .or(own_material)
+                                .map_or_else(Surface::default, Surface::of),
+                            unlit: false,
+                            marker: false,
+                        });
+                        entry
+                    })
+                }
+                _ => None,
+            };
+            if let Some(entry) = entry {
                 let mut all: Option<Aabb> = None;
+                for mesh in entry.inner.iter().flatten() {
+                    meshes.insert(mesh.id(), mesh.clone());
+                }
                 for (mesh, pivot) in &entry.pieces {
                     meshes.insert(mesh.id(), mesh.clone());
                     if let Some(b) = mesh.bounds() {
@@ -1146,6 +1192,32 @@ enum Act {
     Nothing,
 }
 
+/// A Fracture's cells' centres from object `source`: its points (a polygon
+/// object's, a primitive's), taken into the Fracture's space by `inverse`.
+fn cell_centres(scene: &Scene, source: NodeId, inverse: Mat4, frame: f64) -> Vec<Vec3> {
+    let Some(node) = scene.get(source) else {
+        return Vec::new();
+    };
+    let into = inverse * scene.world_matrix_at(source, frame);
+    let kind = node.data.kind_at(frame);
+    let made;
+    let points = match &*kind {
+        ObjectKind::Polygon { mesh, .. } => mesh.mesh().points(),
+        kind => match crate::editable_mesh(kind) {
+            Some(mesh) => {
+                made = mesh;
+                made.points()
+            }
+            None => return Vec::new(),
+        },
+    };
+    points
+        .iter()
+        .take(grid4d_geom::fracture::MAX_CELLS)
+        .map(|&p| into.transform_point3(p))
+        .collect()
+}
+
 /// Whether `point` (world space) lies inside the closed mesh `mesh` placed by
 /// the inverse `to_mesh`: an odd number of crossings along a ray.
 fn inside(mesh: &MeshHandle, to_mesh: Mat4, point: Vec3) -> bool {
@@ -1290,7 +1362,7 @@ fn build_instances(
     for (index, node) in nodes.iter().enumerate() {
         if matches!(
             node.kind,
-            ObjectKindTag::Cloner | ObjectKindTag::Matrix | ObjectKindTag::TextClones
+            ObjectKindTag::Cloner | ObjectKindTag::Matrix | ObjectKindTag::TextClones | ObjectKindTag::Fracture
         ) && scene.get(node.id).is_some_and(|n| n.data.enabled)
             && scene.layer_switches(node.id).generators
         {
@@ -1333,7 +1405,9 @@ fn build_instances(
                 effectors,
                 ..
             } => (*cloner, *object, effectors, None),
-            ObjectKind::TextClones { effectors, .. } => (cloner::Cloner::default(), None, effectors, texts.get(&owner)),
+            ObjectKind::TextClones { effectors, .. } | ObjectKind::Fracture { effectors, .. } => {
+                (cloner::Cloner::default(), None, effectors, texts.get(&owner))
+            }
             _ => continue,
         };
         let matrix = matches!(&*kind, ObjectKind::Matrix { .. });
@@ -1482,7 +1556,7 @@ fn build_instances(
                     uvs.push(Vec2::new(if n > 1 { i as f32 / (n - 1) as f32 } else { 0.0 }, 0.0));
                 }
             }
-            None if matches!(&*kind, ObjectKind::TextClones { .. }) => {
+            None if matches!(&*kind, ObjectKind::TextClones { .. } | ObjectKind::Fracture { .. }) => {
                 placements.clear();
                 uvs.clear();
             }
@@ -1692,33 +1766,44 @@ fn build_instances(
         let mut bounds: Option<Aabb> = None;
         if matrix || text.is_some() {
             if let Some(entry) = text {
-                let materials = nodes[at].materials;
+                let (materials, kind) = (nodes[at].materials, nodes[at].kind);
                 for (index, ((mesh, _), clone)) in entry.pieces.iter().zip(clones.iter()).enumerate() {
                     let (Some(template), true) = (entry.template, visible[index]) else {
                         continue;
                     };
-                    let colour = [0, 1, 2].map(|i| template.color[i] * keep[index] + tint[index][i]);
-                    let instance = EvaluatedInstance {
-                        owner,
-                        index: u32::try_from(index).unwrap_or(u32::MAX),
-                        source: owner,
-                        kind: ObjectKindTag::TextClones,
-                        world: *clone,
-                        bounds: mesh.bounds(),
-                        drawable: Some(Drawable {
-                            key: MeshKey::Polygon(mesh.id()),
-                            color: shown.get(index).map_or(colour, |&v| value_colour(v)),
-                            ..template
-                        }),
-                        pick: PickShape::Mesh(mesh.id()),
-                        materials,
-                        unlit: 0,
-                    };
-                    if let Some(b) = instance.bounds.filter(|b| !b.is_empty()) {
-                        let b = b.transformed(&(inverse * instance.world));
-                        bounds = Some(bounds.map_or(b, |all| all.union(b)));
+                    // The piece, then its inner faces (a Fracture's cell).
+                    let inner = entry.inner.get(index).and_then(Option::as_ref);
+                    let parts = std::iter::once((mesh, template, materials)).chain(inner.map(|inner| {
+                        (
+                            inner,
+                            entry.inner_template.unwrap_or(template),
+                            MaterialLayers::default(),
+                        )
+                    }));
+                    for (part, look, materials) in parts {
+                        let colour = [0, 1, 2].map(|i| look.color[i] * keep[index] + tint[index][i]);
+                        let instance = EvaluatedInstance {
+                            owner,
+                            index: u32::try_from(index).unwrap_or(u32::MAX),
+                            source: owner,
+                            kind,
+                            world: *clone,
+                            bounds: part.bounds(),
+                            drawable: Some(Drawable {
+                                key: MeshKey::Polygon(part.id()),
+                                color: shown.get(index).map_or(colour, |&v| value_colour(v)),
+                                ..look
+                            }),
+                            pick: PickShape::Mesh(part.id()),
+                            materials,
+                            unlit: 0,
+                        };
+                        if let Some(b) = instance.bounds.filter(|b| !b.is_empty()) {
+                            let b = b.transformed(&(inverse * instance.world));
+                            bounds = Some(bounds.map_or(b, |all| all.union(b)));
+                        }
+                        instances.push(instance);
                     }
-                    instances.push(instance);
                 }
             } else {
                 // A Matrix: its shown placements' extent.
@@ -2426,7 +2511,7 @@ fn pick_shape(kind: &ObjectKind) -> PickShape {
         | ObjectKind::Spline { .. }
         // A plugin's mesh is set during evaluation.
         | ObjectKind::Plugin(_) => PickShape::None,
-        ObjectKind::Cloner { .. } | ObjectKind::TextClones { .. } => PickShape::Clones,
+        ObjectKind::Cloner { .. } | ObjectKind::TextClones { .. } | ObjectKind::Fracture { .. } => PickShape::Clones,
         // Picked in the Object Manager (its placements are drawn over the view).
         ObjectKind::Matrix { .. } => PickShape::None,
         // Picked by its lines (set during evaluation).
@@ -3905,6 +3990,7 @@ mod tests {
                 | K::Cloner
                 | K::Matrix
                 | K::TextClones
+                | K::Fracture
                 | K::PlainEffector
                 | K::RandomEffector
                 | K::PictureEffector
@@ -5062,6 +5148,98 @@ mod tests {
         }
         eval.update(&doc.scene);
         assert_eq!(eval.instances().len(), 2, "two words");
+    }
+
+    #[test]
+    fn a_fracture_makes_its_childrens_parts_and_cells_clones() {
+        use grid4d_scene::{Fracture, FractureMode, Material};
+        // Three cubes in one polygon object, under a Fracture of its parts.
+        let mut doc = Document::new("fracture");
+        let cube = grid4d_geom::primitives::cube(Vec3::splat(100.0), [1, 1, 1]);
+        let mut points = Vec::new();
+        let mut faces: Vec<Vec<u32>> = Vec::new();
+        for k in 0..3u32 {
+            let offset = u32::try_from(points.len()).unwrap();
+            points.extend(cube.points().iter().map(|&p| p + Vec3::X * 300.0 * k as f32));
+            faces.extend(cube.faces().map(|f| f.iter().map(|&p| p + offset).collect::<Vec<_>>()));
+        }
+        let three = grid4d_geom::PolyMesh::from_faces(points, faces).unwrap();
+        let effector = doc
+            .scene
+            .insert(Node::new("Plain", ObjectKindTag::PlainEffector.default_kind()));
+        let fracture = doc.scene.insert(Node::new(
+            "Fracture",
+            ObjectKind::Fracture {
+                fracture: Fracture::default(),
+                source: None,
+                inner: None,
+                effectors: vec![effector],
+            },
+        ));
+        let blocks = doc
+            .scene
+            .insert_child(
+                fracture,
+                Node::new("Blocks", ObjectKind::polygon(MeshHandle::new(three))),
+            )
+            .unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let pieces: Vec<Vec3> = eval
+            .instances()
+            .iter()
+            .filter(|c| c.owner == fracture)
+            .map(|c| c.world.w_axis.truncate())
+            .collect();
+        assert_eq!(pieces.len(), 3, "three connected parts");
+        for (k, p) in pieces.iter().enumerate() {
+            let want = Vec3::new(300.0 * k as f32, 100.0, 0.0);
+            assert!(p.abs_diff_eq(want, 1e-3), "{p}: centred and lifted by the effector");
+        }
+        assert!(
+            node(&eval, blocks).drawable.is_none(),
+            "the child shows through its pieces"
+        );
+        assert_eq!(node(&eval, fracture).pick, PickShape::Clones);
+
+        // Cells of a cube: closed pieces whose inner faces wear the Inner
+        // Material.
+        let mut doc = Document::new("cells");
+        let mut stone = Material::new("Stone");
+        stone.color = [0.2, 0.9, 0.1];
+        let stone = doc.scene.materials_mut().insert(stone);
+        let fracture = doc.scene.insert(Node::new(
+            "Fracture",
+            ObjectKind::Fracture {
+                fracture: Fracture {
+                    mode: FractureMode::Cells,
+                    count: 8,
+                    ..Fracture::default()
+                },
+                source: None,
+                inner: Some(stone),
+                effectors: Vec::new(),
+            },
+        ));
+        doc.scene
+            .insert_child(fracture, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let clones: Vec<_> = eval.instances().iter().filter(|c| c.owner == fracture).collect();
+        let pieces = clones.iter().map(|c| c.index).max().map_or(0, |i| i + 1);
+        assert!((6..=8).contains(&pieces), "{pieces} cells reach the cube");
+        let inner = clones
+            .iter()
+            .filter(|c| c.drawable.is_some_and(|d| d.color == [0.2, 0.9, 0.1]))
+            .count();
+        assert_eq!(inner as u32, pieces, "each piece has its inner faces");
+        // Unchanged inputs: the same meshes.
+        let keys: Vec<_> = clones.iter().map(|c| c.drawable.map(|d| d.key)).collect();
+        doc.scene.get_mut(fracture).unwrap().data.transform.position = Vec3::X;
+        eval.update(&doc.scene);
+        let again: Vec<_> = eval.instances().iter().map(|c| c.drawable.map(|d| d.key)).collect();
+        assert_eq!(keys, again, "moving the Fracture cuts nothing again");
     }
 
     #[test]

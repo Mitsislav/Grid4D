@@ -144,6 +144,7 @@ The `kind` of an object, by its `type`:
 | `along_spline_effector` | Version 7: `effector`; `mode`: `by_index` (default), `by_value`; `start` (0), `end` (1); `align`; `spline` (by index) |
 | `copy_from_effector` | Version 7: `effector`; `mode`: `placement` (default), `placement_and_color`; `offset` (clones, 0); `source` (a Cloner or Matrix by index) |
 | `matrix` | Version 7: a `cloner`'s fields but `reset_coordinates` (`layout`, `object`, `effectors`, `clones`, `seed`); `show`: `axes` (default), `points`, `none`; `size` (cm) |
+| `fracture` | Version 7: `mode`: `connected_parts` (default), `children`, `cells`; `points`: `random` (default), `object_points`; `count`, `seed`, `gap` (0, cm), `select_inner` (true); `source` (by object index), `inner` (by material index), `effectors` |
 | `text_clones` | Version 7: `text` (a `text` kind), `extrude` (an `extrude` kind; `hierarchical` unused), `pieces`: `letters` (default), `words`, `lines`, `all`; `effectors` (by index) |
 | `field` | Version 7: `field` — a field (see *Version 7 and version 6*); `texture` (a Picture field's, by index into `textures`; none when absent) |
 | `bend` | `size`, `strength`, `angle` (0), `keep_length` (false), `origin`: `bottom` (default), `center_c`, `center_s`, `top`; `mode` |
@@ -364,6 +365,7 @@ its meaning — and only adds to it. What it adds (Grid4D 1.4, Phase 18):
 | the Cloner layout `mode`s `along_spline` and `honeycomb`, the `object` layout's distribution `surface` (with `count`, `seed`); the tag `clone_selection`; the effectors' `weight` and `visibility` (an effector's field layer `map` names a Clone Selection) | step 18.4 |
 | the kinds `picture_effector`, `formula_effector`, `step_effector`, `time_effector`, `look_at_effector`, `spacing_effector`, `volume_effector`, `along_spline_effector`, `copy_from_effector` | step 18.5 |
 | the kinds `matrix`, `text_clones` | step 18.6 |
+| the kind `fracture` | step 18.7 |
 
 A version 6 file is read as a version 7 file with the version number
 changed, minus any field this table lists; a `type` or other value version 7

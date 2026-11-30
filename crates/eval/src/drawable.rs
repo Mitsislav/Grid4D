@@ -278,6 +278,7 @@ pub fn drawable(kind: &ObjectKind, color: [f32; 3]) -> Option<Drawable> {
         | ObjectKind::Cloner { .. }
         | ObjectKind::Matrix { .. }
         | ObjectKind::TextClones { .. }
+        | ObjectKind::Fracture { .. }
         // An effector draws its marker and inline shapes, a field its
         // outline, as lines sampled during evaluation.
         | ObjectKind::PlainEffector { .. }
@@ -348,6 +349,7 @@ pub fn editable_mesh(kind: &ObjectKind) -> Option<PolyMesh> {
         | ObjectKind::Cloner { .. }
         | ObjectKind::Matrix { .. }
         | ObjectKind::TextClones { .. }
+        | ObjectKind::Fracture { .. }
         | ObjectKind::PlainEffector { .. }
         | ObjectKind::RandomEffector { .. }
         | ObjectKind::Effector { .. }
@@ -420,6 +422,7 @@ mod tests {
                     | ObjectKindTag::Cloner
                     | ObjectKindTag::Matrix
                     | ObjectKindTag::TextClones
+                    | ObjectKindTag::Fracture
                     | ObjectKindTag::PlainEffector
                     | ObjectKindTag::RandomEffector
                     | ObjectKindTag::PictureEffector

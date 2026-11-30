@@ -13,15 +13,63 @@ use grid4d_scene::{MeshHandle, NodeId, TextClones, TextPieces};
 
 use crate::Drawable;
 
-/// One object's pieces, kept while its settings stay the same.
+/// What an object's pieces were made from: they are made again when it
+/// changes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PieceKey {
+    Text(TextClones),
+    /// A Fracture's settings, its gathered children and its cells' centres.
+    Fracture(grid4d_scene::Fracture, Vec<crate::generator::Input>, Vec<Vec3>),
+}
+
+/// One object's pieces (a Text Clones', a Fracture's), kept while what they
+/// were made from stays the same.
 #[derive(Clone, Debug)]
 pub(crate) struct TextMeshes {
-    clones: TextClones,
-    /// Each piece's mesh (about its pivot) and pivot, in the text's order.
+    key: PieceKey,
+    /// Each piece's mesh (about its pivot) and pivot, in order.
     pub(crate) pieces: Vec<(MeshHandle, Vec3)>,
-    /// How the pieces are drawn (the key filled in per piece).
+    /// A Fracture's cell pieces' inner faces (about the same pivot), by piece.
+    pub(crate) inner: Vec<Option<MeshHandle>>,
+    /// How the pieces are drawn (the key filled in per piece), and their
+    /// inner faces.
     pub(crate) template: Option<Drawable>,
+    pub(crate) inner_template: Option<Drawable>,
     pub(crate) seen: u64,
+}
+
+/// `id`'s pieces for `key`, made by `make` only when the key changed.
+pub(crate) fn piece_meshes(
+    cache: &mut std::collections::HashMap<NodeId, TextMeshes>,
+    id: NodeId,
+    key: PieceKey,
+    revision: u64,
+    make: impl FnOnce(&PieceKey) -> (Vec<(MeshHandle, Vec3)>, Vec<Option<MeshHandle>>),
+) -> &mut TextMeshes {
+    use std::collections::hash_map::Entry;
+    let entry = match cache.entry(id) {
+        Entry::Occupied(occupied) => {
+            let entry = occupied.into_mut();
+            if entry.key != key {
+                (entry.pieces, entry.inner) = make(&key);
+                entry.key = key;
+            }
+            entry
+        }
+        Entry::Vacant(vacant) => {
+            let (pieces, inner) = make(&key);
+            vacant.insert(TextMeshes {
+                key,
+                pieces,
+                inner,
+                template: None,
+                inner_template: None,
+                seen: revision,
+            })
+        }
+    };
+    entry.seen = revision;
+    entry
 }
 
 /// `id`'s pieces for `clones`, made again only when the settings changed.
@@ -31,18 +79,10 @@ pub(crate) fn text_meshes<'a>(
     clones: &TextClones,
     revision: u64,
 ) -> &'a mut TextMeshes {
-    let entry = cache.entry(id).or_insert_with(|| TextMeshes {
-        clones: clones.clone(),
-        pieces: pieces(clones),
-        template: None,
-        seen: revision,
-    });
-    if entry.clones != *clones {
-        entry.clones = clones.clone();
-        entry.pieces = pieces(clones);
-    }
-    entry.seen = revision;
-    entry
+    piece_meshes(cache, id, PieceKey::Text(clones.clone()), revision, |key| match key {
+        PieceKey::Text(clones) => (pieces(clones), Vec::new()),
+        PieceKey::Fracture(..) => (Vec::new(), Vec::new()),
+    })
 }
 
 /// The contours `range` of `spline` as a spline of their own.

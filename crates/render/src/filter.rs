@@ -74,6 +74,7 @@ impl FilterItem {
             | ObjectKindTag::Cloner
             | ObjectKindTag::Matrix
             | ObjectKindTag::TextClones
+            | ObjectKindTag::Fracture
             // Plugin objects are parametric too.
             | ObjectKindTag::Plugin => Some(Self::Generator),
             ObjectKindTag::Camera => Some(Self::Camera),

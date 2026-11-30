@@ -2531,6 +2531,39 @@ Linear field sweeping across makes them jump in turn. Spaces make no
 piece. **Make Editable** gives a Null with one polygon object per piece
 (`Text Clones.0`, …).
 
+### 15.9 Fracture
+
+A **Fracture** turns the objects under it into **pieces** that are clones,
+so effectors can push the pieces of a wall apart and Dynamics can let them
+fall.
+
+1. Select an object and hold **Alt** while you choose **Create ▸ Generator ▸
+   Fracture**: the object goes under a new Fracture. Its children are no
+   longer drawn themselves — their pieces are.
+2. Choose the **Mode**:
+   - **Children**: each child (with what is below it) is one piece;
+   - **Connected Parts** (the default): each part of the children's meshes
+     that no edge joins to the rest is a piece — a model of separate stones
+     becomes one piece per stone;
+   - **Cells**: the children are cut into Voronoi cells — a shatter. Every
+     piece of a closed object is closed. **Points** says where the cells'
+     centres are: **Random** (**Count** centres in the children's box, another
+     **Seed** for another shatter) or **Object's Points** (the points of the
+     **Source** object, where they are). **Gap** shrinks each cell towards
+     its centre for visible cracks. The faces the cuts make get the **Inner
+     Material** (its colour and surface in the view and in renders).
+3. Add effectors to its **Effectors** list (or create one with the Fracture
+   selected): each piece moves, turns and scales about its centre. A Sphere
+   field on a Plain effector pushes the pieces near it out of the wall.
+4. Add a **Rigid Body** tag to the Fracture to make every piece a body that
+   falls and collides.
+
+Cutting many cells takes a moment; the pieces are cut again only when the
+children, the centres or the settings change — moving the Fracture or its
+effectors does not cut anything. **Make Editable** gives a Null with one
+polygon object per piece (`Fracture.0`, …), the inner faces selected when
+**Select Inner Faces** is on.
+
 ## 16. Simulation
 
 Objects can fall, collide, bounce and come to rest. Give an object a **Rigid

@@ -25,6 +25,7 @@ mod curve;
 mod deform;
 mod drawable;
 mod evaluated;
+mod fracture;
 mod generator;
 mod key;
 mod material_layer;

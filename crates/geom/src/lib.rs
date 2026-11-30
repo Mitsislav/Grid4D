@@ -31,6 +31,7 @@ pub mod effector;
 mod exact;
 pub mod field;
 pub mod formula;
+pub mod fracture;
 pub mod loops;
 mod mesh;
 pub mod noise;

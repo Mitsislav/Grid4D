@@ -13,9 +13,9 @@ solved them. Newest steps at the bottom of each phase.
 | | |
 |-|-|
 | Current phase | 18 — Fields and motion graphics 2 (v1.4): started 2026-11-29 |
-| Last step done | 18.6 — Matrix and Text Clones (2026-11-30) |
-| Next step | 18.7 — Fracture |
-| Tests | 1108 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Last step done | 18.7 — Fracture (2026-11-30) |
+| Next step | 18.8 — the history cache, Delay and Trails |
+| Tests | 1115 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
 
@@ -3581,6 +3581,7 @@ risks R5 – R8 go with it.
 | 18.4 | The Cloner 2. `grid4d_geom::cloner`: **Along Spline** (Count by the curve's parameter, Even by length, Step every so many cm; Start / End, an animatable Path Offset wrapping round closed curves, Align with Y up and the frame carried where the curve runs vertically), **Honeycomb** (columns × rows over width × height, every other row or column shifted, Circle form), Object mode's **Surface** distribution (Count points by area, by seed); `placements` gives every clone a UV (its place in the layout; the surface's UVs in Object mode). Evaluation keeps per-clone UVs, weights and visibility in reused buffers; the spline comes from the evaluated curve cache; effectors gain **Weight** and **Visibility** (Hide / Show past 50 %), hidden clones make no instances (so nothing draws, picks, renders, bakes or simulates them); a Formula field reads `u`, `v`. The **Clone Selection** tag (named, several per Cloner): selected in Model mode, clicks and Rectangle Selection pick clones (`grid4d_render::pick_clone`, one `SelectClones` step each), rings mark them; an effector's map layer is a Clone Selection layer (1 on its clones). `.g4d` v7 layouts, distribution, tag, effector fields (v6: refused / dropped); golden fixtures, a property test, random-command case, 20 Greek texts, the manual's §15.1, §15.4 and new §15.6 (with a picture in §15.1) | 1098 |
 | 18.5 | The effectors 2. One new kind, `ObjectKind::Effector { effector, fields, effect: EffectorType }`, for nine effectors with the Plain effector's shared settings: **Picture** (a texture's channel at each clone's UV or flat under the effector scales the change; its colours colour the clones — `GreyPicture` now keeps colours), **Formula** (a formula layer multiplying the field list), **Step** (a curve from the first clone to the last), **Time** (the change times the seconds; keeps the scene animated), **Look At** (turns clones' Z towards a target or the effector, Y up, blended by the amount), **Spacing** (`grid4d_geom::spacing`: push apart in passes, shrink, or hide, over a neighbour grid of cells sorted by key — no allocation once grown, deterministic), **Volume** (inside or outside a linked mesh by ray parity), **Along Spline** (by index or by the field value, aligned), **Copy From** (another Cloner's final clones, offset and wrapping, placement and colour; Cloners now built deepest first, then in Object Manager order). Their rows, icons, toolbar buttons and tooltips; `.g4d` v7 kinds `*_effector` (links by index before their field objects; refused in v6); golden fixtures, a property test, a hand-computed evaluation test, random-command case, 34 Greek texts, the manual's §15.7 | 1102 |
 | 18.6 | Matrix and Text Clones. `ObjectKind::Matrix` (a Cloner's layout and effector list without shapes; Show Axes / Points / None, Size) built before Cloners each evaluation; its placements (with colour, UV, visibility) serve a Cloner's Object mode (`cloner::Input::Placements`) and Copy From, drawn over the view (`paint_matrices`), framed by their extent. `ObjectKind::TextClones` (a Text's and an Extrude's settings, Clones are Letters / Words / Lines / All): `grid4d_text::text_letters` gives each letter's contours, word and line; the pieces are extruded about the bottom centre of their outline, cached per object until the settings change, drawn and picked as its clones under its effectors. Make Editable / Current State: a Null of Nulls (Matrix), a Null of polygon pieces (Text Clones). `.g4d` v7 kinds `matrix`, `text_clones` (refused in v6); golden fixtures, a property test, evaluation and Make Editable tests, random-command case, 9 Greek texts, the manual's §15.8 | 1108 |
+| 18.7 | Fracture. `grid4d_geom::fracture`: connected parts (faces sharing a point), random centres, Voronoi cells (a box clipped by every bisector, shrunk by the gap, welded closed), `cut` through the exact Boolean's Intersect with the face origins splitting outer and inner faces (inner faces box-mapped), `volume`. `ObjectKind::Fracture` (Children / Connected Parts / Cells; Random or Object's Points centres; Gap; Inner Material; Select Inner Faces; effectors): its children gathered apart and hidden, the pieces cut once per inputs and kept with the Text Clones' pieces, drawn as clones (outer part, inner part in the inner material's colour and surface), under effectors, bodies with a Rigid Body tag. Make Editable: one polygon object per piece, inner faces selected. `.g4d` v7 kind `fracture` (refused in v6); golden fixtures, property test, the slab's 100 cells keep its volume to 0.01 %, garbage never panics, evaluation and Make Editable tests, random-command case, 10 Greek texts, the manual's §15.9 | 1115 |
 
 **18.1 — Specs, the format version 7, the motion-graphics budget**
 
@@ -3799,6 +3800,28 @@ risks R5 – R8 go with it.
   reusing those kinds' reading, checks and defaults.
 - **Kept for later:** picking a Matrix by its axes in the view; naming
   baked pieces by their letters.
+
+**18.7 — Fracture**
+
+*Problems and solutions:*
+- **Cells without a geometry library.** A cell is a box clipped by the
+  bisector plane of its centre and every other centre (polygons clipped,
+  the cut's points closed into a cap sorted round their centre), its points
+  welded so the Boolean sees a closed solid; a gap moves every bisector
+  back by half of it.
+- **Which faces are inside.** The exact Boolean already records where each
+  face of its result came from; faces from the cell are the inner ones, so
+  a piece splits into outer and inner meshes with no geometric test.
+- **One cache for two kinds of pieces.** The Text Clones' cache became a
+  piece cache keyed by what the pieces came from (a text's settings, or a
+  Fracture's settings, gathered children and centres), so moving a Fracture
+  or animating its effectors never cuts again.
+- **A material for the inside.** Pieces are drawn as clones; a piece's inner
+  faces are a second part of the same clone drawn in the Inner Material's
+  colour and surface. Make Editable joins the two and selects the inner
+  faces.
+- **Kept for later:** R9's fallback while cutting, the inner faces' pictures
+  and their material after Make Editable, an end-to-end Dynamics test.
 
 ---
 

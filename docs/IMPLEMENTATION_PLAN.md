@@ -2109,4 +2109,6 @@ Selection tags as effectors' field-list layers); 18.5 is done (2026-11-30:
 nine effectors as one `ObjectKind::Effector` with an `EffectorType`, the
 Spacing grid, links resolved in evaluation, `.g4d` v7 kinds); 18.6 is done
 (2026-11-30: the Matrix as placements for Cloners and Copy From, Text
-Clones of letters, words or lines). Next: 18.7 — Fracture.
+Clones of letters, words or lines); 18.7 is done (2026-11-30: Fracture of
+children, connected parts or Voronoi cells cut by the exact Boolean, inner
+faces apart). Next: 18.8 — the history cache, Delay and Trails.

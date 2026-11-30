@@ -143,7 +143,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(62) {
+    match rng.below(63) {
         0..=2 => EditorCommand::CreateObject(tag(rng)),
         3 => EditorCommand::CreateObject(ObjectKindTag::Cube),
         4 => EditorCommand::CreateChild(tag(rng)),
@@ -508,6 +508,20 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                 EditorCommand::CreateObject(ObjectKindTag::FIELDS[rng.below(ObjectKindTag::FIELDS.len())])
             }
         }
+        // Step 18.7: a Fracture around the selection, its mode changed.
+        62 => match active.and_then(|id| Some((id, doc.scene.get(id)?.data.clone()))) {
+            Some((id, mut data)) if matches!(data.kind, ObjectKind::Fracture { .. }) => {
+                if let ObjectKind::Fracture { fracture, .. } = &mut data.kind {
+                    fracture.mode = grid4d_scene::FractureMode::ALL[rng.below(3)];
+                    fracture.count = 2 + u32::try_from(rng.below(4)).unwrap_or(0);
+                }
+                EditorCommand::Edit {
+                    edit: SceneEdit::SetData { id, data },
+                    label: "Mode",
+                }
+            }
+            _ => EditorCommand::WrapInGenerator(ObjectKindTag::Fracture),
+        },
         // Step 18.6: a Matrix or Text Clones created, or the active Cloner
         // put onto a Matrix (or any object).
         61 => match active.and_then(|id| Some((id, doc.scene.get(id)?.data.clone()))) {
