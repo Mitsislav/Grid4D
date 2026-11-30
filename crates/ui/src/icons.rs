@@ -638,6 +638,117 @@ fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
             c.polyline(&hill[..5], false);
             c.disc((0.7, 0.34), 0.07);
         }
+        // Step 18.5's effectors.
+        ObjectKindTag::PictureEffector => {
+            // A framed picture of a hill under a sun.
+            let frame = [(0.1, 0.18), (0.9, 0.18), (0.9, 0.82), (0.1, 0.82)];
+            c.polyline(&frame, true);
+            let hill = [
+                (0.1, 0.82),
+                (0.38, 0.45),
+                (0.58, 0.66),
+                (0.72, 0.52),
+                (0.9, 0.72),
+                (0.9, 0.82),
+            ];
+            c.fill_with(&hill, soft);
+            c.polyline(&hill, false);
+            c.disc((0.7, 0.34), 0.07);
+        }
+        ObjectKindTag::FormulaEffector => {
+            // A wave over an axis.
+            c.line((0.08, 0.5), (0.92, 0.5));
+            let wave: Vec<P> = (0..=24)
+                .map(|i| {
+                    let t = i as f32 / 24.0;
+                    (0.08 + 0.84 * t, 0.5 - 0.3 * (t * TAU).sin())
+                })
+                .collect();
+            c.polyline(&wave, false);
+        }
+        ObjectKindTag::StepEffector => {
+            // Stairs rising to the right.
+            let stairs = [
+                (0.1, 0.88),
+                (0.1, 0.7),
+                (0.3, 0.7),
+                (0.3, 0.5),
+                (0.5, 0.5),
+                (0.5, 0.3),
+                (0.7, 0.3),
+                (0.7, 0.12),
+                (0.9, 0.12),
+                (0.9, 0.88),
+            ];
+            c.fill_with(&stairs, soft);
+            c.polyline(&stairs, true);
+        }
+        ObjectKindTag::TimeEffector => {
+            // A clock.
+            c.disc_with((0.5, 0.5), 0.4, soft);
+            c.circle((0.5, 0.5), 0.4);
+            c.line((0.5, 0.5), (0.5, 0.22));
+            c.line((0.5, 0.5), (0.7, 0.6));
+        }
+        ObjectKindTag::LookAtEffector => {
+            // An eye.
+            c.fill_with(
+                &[(0.08, 0.5), (0.3, 0.3), (0.7, 0.3), (0.92, 0.5), (0.7, 0.7), (0.3, 0.7)],
+                soft,
+            );
+            c.polyline(
+                &[(0.08, 0.5), (0.3, 0.3), (0.7, 0.3), (0.92, 0.5), (0.7, 0.7), (0.3, 0.7)],
+                true,
+            );
+            c.disc((0.5, 0.5), 0.13);
+        }
+        ObjectKindTag::SpacingEffector => {
+            // Two balls pushed apart.
+            c.disc_with((0.28, 0.5), 0.17, soft);
+            c.circle((0.28, 0.5), 0.17);
+            c.disc_with((0.72, 0.5), 0.17, soft);
+            c.circle((0.72, 0.5), 0.17);
+            c.polyline(&[(0.16, 0.16), (0.04, 0.22), (0.16, 0.28)], false);
+            c.polyline(&[(0.84, 0.72), (0.96, 0.78), (0.84, 0.84)], false);
+        }
+        ObjectKindTag::VolumeEffector => {
+            // A box with a dot inside.
+            c.fill_with(&[(0.5, 0.1), (0.88, 0.3), (0.5, 0.5), (0.12, 0.3)], soft);
+            c.polyline(
+                &[
+                    (0.5, 0.1),
+                    (0.88, 0.3),
+                    (0.88, 0.7),
+                    (0.5, 0.9),
+                    (0.12, 0.7),
+                    (0.12, 0.3),
+                ],
+                true,
+            );
+            c.line((0.5, 0.5), (0.5, 0.9));
+            c.disc((0.5, 0.62), 0.08);
+        }
+        ObjectKindTag::AlongSplineEffector => {
+            // Dots along a curve.
+            let curve: Vec<P> = (0..=20)
+                .map(|i| {
+                    let t = i as f32 / 20.0;
+                    (0.08 + 0.84 * t, 0.5 + 0.28 * (t * PI * 2.0).sin())
+                })
+                .collect();
+            c.polyline(&curve, false);
+            for i in [2usize, 7, 13, 18] {
+                c.disc(curve[i], 0.07);
+            }
+        }
+        ObjectKindTag::CopyFromEffector => {
+            // A square and its copy.
+            let back = [(0.1, 0.1), (0.6, 0.1), (0.6, 0.6), (0.1, 0.6)];
+            c.polyline(&back, true);
+            let front = [(0.4, 0.4), (0.9, 0.4), (0.9, 0.9), (0.4, 0.9)];
+            c.fill_with(&front, soft);
+            c.polyline(&front, true);
+        }
         ObjectKindTag::RandomEffector => {
             // A die: five dots.
             let face = [(0.14, 0.14), (0.86, 0.14), (0.86, 0.86), (0.14, 0.86)];

@@ -23,6 +23,7 @@ mod bounds;
 mod document;
 mod dynamics;
 mod edit;
+mod effector;
 mod join;
 mod layer;
 mod lens;
@@ -54,6 +55,11 @@ pub use bounds::Aabb;
 pub use document::Document;
 pub use dynamics::{Body, CachedBody, CollisionShape, Inherit, MassMode, Motion, SimulationCache, SimulationSettings};
 pub use edit::SceneEdit;
+pub use effector::EffectorType;
+
+/// The formula a new Formula effector shows (ours): a wave running round the
+/// clones.
+pub const FORMULA_EFFECTOR: &str = "0.5 + 0.5 * sin(index / count * 2 * pi + t * 2)";
 pub use join::Join;
 pub use layer::{Layer, LayerId, LayerSwitches, Layers};
 pub use lens::{Lens, ShutterPosition};

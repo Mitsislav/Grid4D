@@ -2478,6 +2478,30 @@ The tag's Object tab shows how many clones it holds; **Clear** empties it.
 A selection keeps its numbers when the Cloner's count shrinks, so the
 clones come back selected when it grows again.
 
+### 15.7 More effectors
+
+**Create ▸ Effector** has nine more effectors besides Plain and Random. Each
+has the same **Strength**, **Fields** tab (and Clone Selection layers),
+**Color**, **Weight** and **Visibility** as the Plain effector
+([§15.4](#154-effectors)); what sets them apart:
+
+| Effector | What it does | Its own settings |
+|----------|--------------|------------------|
+| **Picture** | A picture says how much each clone changes: its **Channel** (brightness, red, green, blue or alpha) where the clone lies on it. With **Picture Color** on (and Color on), the clones take the picture's colours | **Texture** (from the Texture Manager); **Mapping**: **UV** (each clone's place in the Cloner's layout — a grid's columns and rows across the picture) or **Flat** (straight down the effector's Z, **Width** × **Height**) |
+| **Formula** | A formula of the clone says how much it changes — the field language of [§15.5](#155-fields) (`x y z` in the effector's space, `u v`, `index`, `count`, `t`, …) | **Formula**, **Frequency** |
+| **Step** | Nothing on the first clone, the whole change on the last, growing in between | **Curve** (Linear, Smooth, Ease In, Ease Out), **Reverse** |
+| **Time** | The change applies again every second: Rotation H 90° keeps the clones turning a quarter turn a second, without keys | — |
+| **Look At** | Turns each clone so its Z points at the **Target** object (none: at the effector itself), its Y kept up | **Up** (Y or Z), **Reverse** (point the −Z) |
+| **Spacing** | Clones closer than twice the **Radius**: **Push** moves them apart (**Iterations** passes), **Scale** shrinks them until they would touch, **Hide** hides the later of each pair | **Mode**, **Radius**, **Iterations** |
+| **Volume** | Changes only the clones inside the **Object**'s surface (**Outside**: only those outside). The object should be closed | **Object**, **Outside** |
+| **Along Spline** | Moves the clones onto the **Spline**: **By Index** spreads them from **Start** to **End**; **By Value** puts each where its Fields' value says (0: Start, 1: End). **Align** turns them along it | **Spline**, **Mode**, **Start**, **End**, **Align** |
+| **Copy From** | Gives each clone the placement of another Cloner's clone (**Offset** further along, wrapping); **Placement and Color** takes its colour too. The **Source** Cloner must come before this one in the Object Manager | **Source**, **Mode**, **Offset** |
+
+Strength blends: at 50 % a Look At turns the clones halfway, an Along Spline
+moves them halfway to the spline. Effectors that move clones by their own
+rule (Look At, Spacing, Along Spline, Copy From) have no Position, Scale or
+Rotation rows.
+
 ## 16. Simulation
 
 Objects can fall, collide, bounce and come to rest. Give an object a **Rigid

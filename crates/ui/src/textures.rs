@@ -539,6 +539,13 @@ fn displaced_textures(scene: &Scene, out: &mut Vec<TextureId>) {
                     },
                 texture: Some(texture),
             } => Some(*texture),
+            ObjectKind::Effector {
+                effect:
+                    grid4d_scene::EffectorType::Picture {
+                        texture: Some(texture), ..
+                    },
+                ..
+            } => Some(*texture),
             _ => None,
         };
         if let Some(texture) = used
@@ -559,18 +566,21 @@ fn grey_of(picture: &Picture) -> GreyPicture {
         u32::try_from(scaled as u64).unwrap_or(side).clamp(1, side.max(1))
     };
     let (w, h) = (to(width), to(height));
-    let mut values = Vec::with_capacity(usize::try_from(u64::from(w) * u64::from(h)).unwrap_or(0));
+    let size = usize::try_from(u64::from(w) * u64::from(h)).unwrap_or(0);
+    let (mut values, mut colours) = (Vec::with_capacity(size), Vec::with_capacity(size));
     for y in 0..h {
         for x in 0..w {
             let uv = glam::Vec2::new((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
             let texel = picture.sample(uv);
             values.push(0.2126 * texel.x + 0.7152 * texel.y + 0.0722 * texel.z);
+            colours.push(texel.to_array());
         }
     }
     GreyPicture {
         width: w,
         height: h,
         values: values.into(),
+        colours: colours.into(),
     }
 }
 

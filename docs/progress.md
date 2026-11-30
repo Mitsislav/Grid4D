@@ -13,9 +13,9 @@ solved them. Newest steps at the bottom of each phase.
 | | |
 |-|-|
 | Current phase | 18 — Fields and motion graphics 2 (v1.4): started 2026-11-29 |
-| Last step done | 18.4 — the Cloner 2: Along Spline, Honeycomb, scattering by area, clone data, Clone Selection (2026-11-30) |
-| Next step | 18.5 — the effectors 2: Picture, Formula, Step, Time, Look At, Spacing, Volume, Along Spline, Copy From |
-| Tests | 1098 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Last step done | 18.5 — the effectors 2: Picture, Formula, Step, Time, Look At, Spacing, Volume, Along Spline, Copy From (2026-11-30) |
+| Next step | 18.6 — Matrix and Text Clones |
+| Tests | 1102 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
 
@@ -3579,6 +3579,7 @@ risks R5 – R8 go with it.
 | 18.3a – b | Fields on deformers and Vertex Maps. A deformer's field list on its node (`NodeData::fields`; the Fields tab for deformers, Create ▸ Field adding to selected deformers): each `Link` mixes its points `p + (deformed − p) × value`, sampled before that deformer; resolved lists kept while unchanged (`deform::Weightings`); fields that read the time keep the scene animated (the frame rate now travels in `grid4d_eval::Pictures`). The **Picture** field (Flat, Cylindrical, Spherical; size, tiling, offset; its texture on the field object, `ObjectKind::Field { field, texture }`; grey pictures shared with the Displace deformer's). The **Vertex Map** tag (stored weights or made by fields; several per object, by name; `TagKind::repeats`): a `Map` layer in a field list takes the deformed object's map (`Weighting::with_maps`; a field-made map as a nested list in the object's space; missing: 1); weights carried through rebuilding operations; Mesh ▸ Vertex Map (Select by Weight, Weights from Selection, Invert, Clear). `.g4d` v7: an object's `fields`, the field type `picture` and a field's `texture`, the tag `vertex_map`, the layer `map` (`Place::Object` in the upgrade); golden fixtures, property test, random-command cases, 22 Greek texts | 1088 |
 | 18.3c | Point Offsets: `ObjectKind::PointOffsets` (strength, an offset per point in the object's space), applied by its link where it stands in the chain; under one, component modes show and pick the deformed mesh (`EvaluatedScene::polygon`); the gizmo and Tweak write the moves as offsets of the deformer (`PointEdit::offsets`, `written`: the undo step is the deformer's), the mesh untouched; its Object tab (Strength, Moved Points, Reset Offsets); `.g4d` v7 kind `point_offsets`; golden fixtures, 6 Greek texts | 1090 |
 | 18.4 | The Cloner 2. `grid4d_geom::cloner`: **Along Spline** (Count by the curve's parameter, Even by length, Step every so many cm; Start / End, an animatable Path Offset wrapping round closed curves, Align with Y up and the frame carried where the curve runs vertically), **Honeycomb** (columns × rows over width × height, every other row or column shifted, Circle form), Object mode's **Surface** distribution (Count points by area, by seed); `placements` gives every clone a UV (its place in the layout; the surface's UVs in Object mode). Evaluation keeps per-clone UVs, weights and visibility in reused buffers; the spline comes from the evaluated curve cache; effectors gain **Weight** and **Visibility** (Hide / Show past 50 %), hidden clones make no instances (so nothing draws, picks, renders, bakes or simulates them); a Formula field reads `u`, `v`. The **Clone Selection** tag (named, several per Cloner): selected in Model mode, clicks and Rectangle Selection pick clones (`grid4d_render::pick_clone`, one `SelectClones` step each), rings mark them; an effector's map layer is a Clone Selection layer (1 on its clones). `.g4d` v7 layouts, distribution, tag, effector fields (v6: refused / dropped); golden fixtures, a property test, random-command case, 20 Greek texts, the manual's §15.1, §15.4 and new §15.6 (with a picture in §15.1) | 1098 |
+| 18.5 | The effectors 2. One new kind, `ObjectKind::Effector { effector, fields, effect: EffectorType }`, for nine effectors with the Plain effector's shared settings: **Picture** (a texture's channel at each clone's UV or flat under the effector scales the change; its colours colour the clones — `GreyPicture` now keeps colours), **Formula** (a formula layer multiplying the field list), **Step** (a curve from the first clone to the last), **Time** (the change times the seconds; keeps the scene animated), **Look At** (turns clones' Z towards a target or the effector, Y up, blended by the amount), **Spacing** (`grid4d_geom::spacing`: push apart in passes, shrink, or hide, over a neighbour grid of cells sorted by key — no allocation once grown, deterministic), **Volume** (inside or outside a linked mesh by ray parity), **Along Spline** (by index or by the field value, aligned), **Copy From** (another Cloner's final clones, offset and wrapping, placement and colour; Cloners now built deepest first, then in Object Manager order). Their rows, icons, toolbar buttons and tooltips; `.g4d` v7 kinds `*_effector` (links by index before their field objects; refused in v6); golden fixtures, a property test, a hand-computed evaluation test, random-command case, 34 Greek texts, the manual's §15.7 | 1102 |
 
 **18.1 — Specs, the format version 7, the motion-graphics budget**
 
@@ -3747,6 +3748,35 @@ risks R5 – R8 go with it.
   18.5 (Copy From, the Picture effector); the Picture field still projects
   by position; Count follows the sampled curve's points, not the spline's
   exact parameter.
+
+**18.5 — The effectors 2**
+
+*Problems and solutions:*
+- **Nine kinds without nine times the matches.** One object kind holds an
+  `EffectorType` (its own settings and link), so every place that treats
+  effectors alike needed one more pattern; nine `ObjectKindTag`s keep menus,
+  icons and the file's types apart. Plain and Random stayed as they were.
+- **A formula without new sampling code.** The Formula effector adds its
+  formula as one more layer of its own field list (Multiply; alone, the
+  value), so it reads the same variables as a Formula field.
+- **Neighbours without a hash map.** Spacing sorts the clones' numbers by
+  cell key once per pass and finds the 27 cells round a clone by binary
+  search: nothing is allocated once the buffers have grown, and the order —
+  so the result — depends only on the input.
+- **Copying from a Cloner not built yet.** Cloners were built deepest first
+  in an unspecified order; they now go deepest first, then in the Object
+  Manager's order, and each one's final clones are kept for Copy From
+  effectors of the Cloners after it.
+- **A link in a file before its field objects.** An effector's link and its
+  field objects are both objects by index; the link (when there is one) is
+  written first, and a null id marks it while the file is read until the
+  objects exist.
+- **Picture colours.** The grey pictures the editor makes for Displace and
+  the Picture field now keep the colours beside the brightness (same size),
+  so the Picture effector colours clones without another picture cache.
+- **Kept for later:** Look At's line to its target and the links' outlines;
+  the budget with the new effectors; Look At with no target looks at the
+  effector, as evaluation knows no camera.
 
 ---
 

@@ -85,6 +85,43 @@ const NEW_VALUES: &[NewValue] = &[
         field: "type",
         value: "clone_selection",
     },
+    // Step 18.5: the nine new effectors.
+    NewValue {
+        field: "type",
+        value: "picture_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "formula_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "step_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "time_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "look_at_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "spacing_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "volume_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "along_spline_effector",
+    },
+    NewValue {
+        field: "type",
+        value: "copy_from_effector",
+    },
 ];
 
 /// A version 6 `document.json`, already parsed, as version 7 (see the module
@@ -225,6 +262,11 @@ mod tests {
             cloner["document"]["objects"][0]["kind"] = json!({ "type": "cloner", "layout": layout });
             assert!(upgrade(cloner).is_err(), "{layout}");
         }
+        // Step 18.5: the new effectors are refused.
+        let mut time = effector(None);
+        time["document"]["objects"][0]["kind"] =
+            json!({ "type": "time_effector", "effector": { "strength": 1.0, "seed": 1 } });
+        assert!(upgrade(time).is_err());
     }
 
     #[test]

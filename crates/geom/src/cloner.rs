@@ -785,6 +785,71 @@ fn spline_placements(
     }
 }
 
+/// The running lengths along the curve through `points` (closed: the last
+/// joined to the first) into `lengths` (one more than its edges, from 0);
+/// its whole length.
+pub fn curve_lengths(points: &[Vec3], closed: bool, lengths: &mut Vec<f32>) -> f32 {
+    lengths.clear();
+    let n = points.len();
+    if n < 2 {
+        return 0.0;
+    }
+    let edges = if closed { n } else { n - 1 };
+    lengths.push(0.0);
+    let mut total = 0.0f32;
+    for e in 0..edges {
+        total += (points[(e + 1) % n] - points[e]).length();
+        lengths.push(total);
+    }
+    total
+}
+
+/// The point at `share` (0 – 1) of the curve's length and the direction
+/// there, from [`curve_lengths`]' `lengths`; `None` for a curve of no
+/// length.
+#[must_use]
+pub fn curve_point(points: &[Vec3], lengths: &[f32], share: f32) -> Option<(Vec3, Vec3)> {
+    let n = points.len();
+    let total = *lengths.last()?;
+    if n < 2 || lengths.len() < 2 || !(total.is_finite() && total > 0.0) {
+        return None;
+    }
+    let edges = lengths.len() - 1;
+    let length = share.clamp(0.0, 1.0) * total;
+    let edge = lengths
+        .partition_point(|&l| l <= length)
+        .saturating_sub(1)
+        .min(edges - 1);
+    let size = lengths[edge + 1] - lengths[edge];
+    let fraction = if size > 0.0 {
+        (length - lengths[edge]) / size
+    } else {
+        0.0
+    };
+    let (a, b) = (points[edge], points[(edge + 1) % n]);
+    Some((a.lerp(b, fraction), (b - a).normalize_or_zero()))
+}
+
+/// The turn of a clone aligned to a curve running along `tangent`: its Z
+/// along it, its Y towards +Y (`up`, the last Y, where the curve runs along
+/// Y; then any square one); `up` becomes its Y.
+pub fn along_frame(tangent: Vec3, up: &mut Vec3) -> Quat {
+    let z = tangent.normalize_or_zero();
+    if z == Vec3::ZERO {
+        return Quat::IDENTITY;
+    }
+    let flat = |v: Vec3| (v - z * v.dot(z)).normalize_or_zero();
+    let mut y = flat(Vec3::Y);
+    if y.length_squared() < 0.5 {
+        y = flat(*up);
+    }
+    if y.length_squared() < 0.5 {
+        y = z.any_orthonormal_vector();
+    }
+    *up = y;
+    Quat::from_mat3(&Mat3::from_cols(y.cross(z), y, z))
+}
+
 /// Honeycomb: cells row by row from −X −Z, every other row (or column)
 /// shifted; Circle keeps the cells inside the ellipse.
 fn honeycomb_placements(layout: Honeycomb, out: &mut Vec<Mat4>, uvs: &mut Vec<Vec2>) {

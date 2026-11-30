@@ -616,6 +616,7 @@ fn texts(
             | ObjectKind::Cloner { .. }
             | ObjectKind::PlainEffector { .. }
             | ObjectKind::RandomEffector { .. }
+            | ObjectKind::Effector { .. }
             | ObjectKind::Field { .. }
             | ObjectKind::Bend(_)
             | ObjectKind::Twist(_)

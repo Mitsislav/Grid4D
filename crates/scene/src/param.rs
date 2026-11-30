@@ -437,7 +437,7 @@ impl ObjectKind {
                 Layout::AlongSpline(_) => &[P::PathOffset],
                 Layout::Honeycomb(_) => &[P::Width, P::Height],
             },
-            Self::PlainEffector { .. } | Self::RandomEffector { .. } | Self::Field { .. } => &[
+            Self::PlainEffector { .. } | Self::RandomEffector { .. } | Self::Effector { .. } | Self::Field { .. } => &[
                 P::Amount,
                 P::Size(Axis::X),
                 P::Size(Axis::Y),
@@ -569,7 +569,10 @@ impl ObjectKind {
         }
         // An effector's strength, and the size of its first inline shape
         // (where a 1.3 falloff's animated size went) while it has one.
-        if let Self::PlainEffector { effector, fields } | Self::RandomEffector { effector, fields } = self {
+        if let Self::PlainEffector { effector, fields }
+        | Self::RandomEffector { effector, fields }
+        | Self::Effector { effector, fields, .. } = self
+        {
             return match param {
                 P::Amount => Some(&mut effector.strength),
                 P::Size(axis) => fields.first_shape_mut().map(|shape| &mut shape.size[axis.index()]),

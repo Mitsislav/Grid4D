@@ -1553,6 +1553,7 @@ mod tests {
             width: 2,
             height: 1,
             values: Arc::from([0.0f32, 1.0]),
+            colours: Arc::from([]),
         };
         let mut picture = PictureField::default();
         assert_eq!(picture.value(Vec3::ZERO), 0.0, "no picture: nothing");

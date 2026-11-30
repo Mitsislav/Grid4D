@@ -35,7 +35,11 @@ use grid4d_geom::{
         AxisDirection, Displace, DisplaceDirection, DisplaceMapping, DisplaceSource, Explode, FollowSpline, PathFit,
         ProjectMode, ProjectToSurface, Smooth, Wrap, WrapShape,
     },
-    effector::{Effector, Visibility},
+    effector::{
+        AlongMode, AlongSplineEffector, CopyFrom, CopyMode, Effector, LookAt, LookUp,
+        PictureChannel as EffectorChannel, PictureEffector, PictureMapping, Spacing, SpacingMode, StepEffector,
+        Visibility, Volume,
+    },
     field::{
         Blend, Contour, Field, FieldKind, FormulaField, Interpolation as FieldInterpolation, LayerSource, Modifier,
         NoiseField, NoiseSpace, NoiseType, PictureField, PictureProjection, RandomField, Remap, Shape as FieldShape,
@@ -60,8 +64,8 @@ use grid4d_scene::{
     SimulationSettings, SplineHandle, Tag, Take, TakeId, Takes, Tangents, TimeSettings, Track, Transform,
 };
 use grid4d_scene::{
-    Channel, CloneSelection, ColorSpace, FieldLayer, FieldList, MapSource, MaterialTag, PictureChannel, Placement,
-    Projection, Texture, TextureId, TextureSlot, TextureSource, VertexMap,
+    Channel, CloneSelection, ColorSpace, EffectorType, FieldLayer, FieldList, MapSource, MaterialTag, PictureChannel,
+    Placement, Projection, Texture, TextureId, TextureSlot, TextureSource, VertexMap,
 };
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
@@ -2620,6 +2624,79 @@ enum KindDto {
     PlainEffector(EffectorDto),
     /// A Random effector (added in step 10.8).
     RandomEffector(EffectorDto),
+    /// The effectors of version 7, step 18.5: the shared settings in
+    /// `effector`, their own beside them; links by index in `objects`, a
+    /// picture by index in `textures`.
+    PictureEffector {
+        effector: EffectorDto,
+        #[serde(default, skip_serializing_if = "PictureMappingDto::is_uv")]
+        mapping: PictureMappingDto,
+        #[serde(default, skip_serializing_if = "EffectorChannelDto::is_luminance")]
+        channel: EffectorChannelDto,
+        size: [f32; 2],
+        picture_color: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        texture: Option<usize>,
+    },
+    FormulaEffector {
+        effector: EffectorDto,
+        formula: String,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        frequency: f32,
+    },
+    StepEffector {
+        effector: EffectorDto,
+        curve: FieldInterpolationDto,
+        #[serde(default, skip_serializing_if = "is_false")]
+        reverse: bool,
+    },
+    TimeEffector {
+        effector: EffectorDto,
+    },
+    LookAtEffector {
+        effector: EffectorDto,
+        #[serde(default, skip_serializing_if = "LookUpDto::is_y")]
+        up: LookUpDto,
+        #[serde(default, skip_serializing_if = "is_false")]
+        reverse: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<usize>,
+    },
+    SpacingEffector {
+        effector: EffectorDto,
+        #[serde(default, skip_serializing_if = "SpacingModeDto::is_push")]
+        mode: SpacingModeDto,
+        radius: f32,
+        iterations: u32,
+    },
+    VolumeEffector {
+        effector: EffectorDto,
+        #[serde(default, skip_serializing_if = "is_false")]
+        outside: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        object: Option<usize>,
+    },
+    AlongSplineEffector {
+        effector: EffectorDto,
+        #[serde(default, skip_serializing_if = "AlongModeDto::is_by_index")]
+        mode: AlongModeDto,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        start: f32,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        end: f32,
+        align: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spline: Option<usize>,
+    },
+    CopyFromEffector {
+        effector: EffectorDto,
+        #[serde(default, skip_serializing_if = "CopyModeDto::is_placement")]
+        mode: CopyModeDto,
+        #[serde(default, skip_serializing_if = "is_zero_offset")]
+        offset: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<usize>,
+    },
     /// A field object (version 7, step 18.2); a Picture field's texture by
     /// index in `textures` (step 18.3).
     Field {
@@ -3024,6 +3101,22 @@ impl EffectorDto {
     fn linked_objects(&self) -> Vec<usize> {
         self.fields.iter().filter_map(|l| l.object).collect()
     }
+
+    /// Writes the field objects of `fields` (its own list) by their index in
+    /// `objects`; a layer naming a deleted one is left out.
+    fn keep_linked_fields(&mut self, fields: &FieldList, objects: &HashMap<NodeId, usize>) {
+        let mut kept = Vec::with_capacity(self.fields.len());
+        for (mut layer, own) in self.fields.drain(..).zip(&fields.layers) {
+            if let LayerSource::Object(id) = own.source {
+                match objects.get(&id) {
+                    Some(&index) => layer.object = Some(index),
+                    None => continue,
+                }
+            }
+            kept.push(layer);
+        }
+        self.fields = kept;
+    }
 }
 
 /// One layer of a field list (version 7, step 18.2): a field object by
@@ -3211,6 +3304,140 @@ enum FieldInterpolationDto {
     Smooth,
     EaseIn,
     EaseOut,
+}
+
+macro_rules! closed_set {
+    ($name:ident, $default:ident, $is:ident, [$($variant:ident),+]) => {
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum $name {
+            #[default]
+            $default,
+            $($variant),+
+        }
+
+        impl $name {
+            // serde's skip_serializing_if passes a reference.
+            fn $is(&self) -> bool {
+                *self == Self::$default
+            }
+        }
+    };
+}
+
+closed_set!(PictureMappingDto, Uv, is_uv, [Flat]);
+closed_set!(EffectorChannelDto, Luminance, is_luminance, [Red, Green, Blue, Alpha]);
+closed_set!(LookUpDto, Y, is_y, [Z]);
+closed_set!(SpacingModeDto, Push, is_push, [Scale, Hide]);
+closed_set!(AlongModeDto, ByIndex, is_by_index, [ByValue]);
+closed_set!(CopyModeDto, Placement, is_placement, [PlacementAndColor]);
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_zero_offset(value: &i32) -> bool {
+    *value == 0
+}
+
+impl FieldInterpolationDto {
+    const fn new(interpolation: FieldInterpolation) -> Self {
+        match interpolation {
+            FieldInterpolation::Linear => Self::Linear,
+            FieldInterpolation::Smooth => Self::Smooth,
+            FieldInterpolation::EaseIn => Self::EaseIn,
+            FieldInterpolation::EaseOut => Self::EaseOut,
+        }
+    }
+
+    const fn get(self) -> FieldInterpolation {
+        match self {
+            Self::Linear => FieldInterpolation::Linear,
+            Self::Smooth => FieldInterpolation::Smooth,
+            Self::EaseIn => FieldInterpolation::EaseIn,
+            Self::EaseOut => FieldInterpolation::EaseOut,
+        }
+    }
+}
+
+/// A step 18.5 effector's kind for the file (the effect link and texture
+/// written afterwards, like a Cloner's object).
+fn effect_dto(effector: &Effector, fields: &FieldList, effect: &EffectorType) -> KindDto {
+    let effector = EffectorDto::new(effector, fields);
+    match effect {
+        EffectorType::Picture { picture, .. } => KindDto::PictureEffector {
+            effector,
+            mapping: match picture.mapping {
+                PictureMapping::Uv => PictureMappingDto::Uv,
+                PictureMapping::Flat => PictureMappingDto::Flat,
+            },
+            channel: match picture.channel {
+                EffectorChannel::Luminance => EffectorChannelDto::Luminance,
+                EffectorChannel::Red => EffectorChannelDto::Red,
+                EffectorChannel::Green => EffectorChannelDto::Green,
+                EffectorChannel::Blue => EffectorChannelDto::Blue,
+                EffectorChannel::Alpha => EffectorChannelDto::Alpha,
+            },
+            size: picture.size.to_array(),
+            picture_color: picture.use_picture_color,
+            texture: None,
+        },
+        EffectorType::Formula(formula) => KindDto::FormulaEffector {
+            effector,
+            formula: formula.formula.source().to_owned(),
+            frequency: formula.frequency,
+        },
+        EffectorType::Step(step) => KindDto::StepEffector {
+            effector,
+            curve: FieldInterpolationDto::new(step.curve),
+            reverse: step.reverse,
+        },
+        EffectorType::Time => KindDto::TimeEffector { effector },
+        EffectorType::LookAt { look, .. } => KindDto::LookAtEffector {
+            effector,
+            up: match look.up {
+                LookUp::Y => LookUpDto::Y,
+                LookUp::Z => LookUpDto::Z,
+            },
+            reverse: look.reverse,
+            target: None,
+        },
+        EffectorType::Spacing(spacing) => KindDto::SpacingEffector {
+            effector,
+            mode: match spacing.mode {
+                SpacingMode::Push => SpacingModeDto::Push,
+                SpacingMode::Scale => SpacingModeDto::Scale,
+                SpacingMode::Hide => SpacingModeDto::Hide,
+            },
+            radius: spacing.radius,
+            iterations: spacing.iterations,
+        },
+        EffectorType::Volume { volume, .. } => KindDto::VolumeEffector {
+            effector,
+            outside: volume.outside,
+            object: None,
+        },
+        EffectorType::AlongSpline { along, .. } => KindDto::AlongSplineEffector {
+            effector,
+            mode: match along.mode {
+                AlongMode::ByIndex => AlongModeDto::ByIndex,
+                AlongMode::ByValue => AlongModeDto::ByValue,
+            },
+            start: along.start,
+            end: along.end,
+            align: along.align,
+            spline: None,
+        },
+        EffectorType::CopyFrom { copy, .. } => KindDto::CopyFromEffector {
+            effector,
+            mode: match copy.mode {
+                CopyMode::Placement => CopyModeDto::Placement,
+                CopyMode::PlacementAndColor => CopyModeDto::PlacementAndColor,
+            },
+            offset: copy.offset,
+            source: None,
+        },
+    }
 }
 
 /// A field (version 7, step 18.2): its type and the settings that type has
@@ -4622,7 +4849,26 @@ fn link_objects(kind: &mut ObjectKind, indices: &[usize], ids: &[NodeId]) {
         ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
             link_field_objects(fields, indices, ids);
         }
+        ObjectKind::Effector { fields, effect, .. } => {
+            let mut rest = indices;
+            if let Some(link) = effect.link_mut().filter(|link| link.is_some()) {
+                *link = indices.first().and_then(|&i| ids.get(i).copied());
+                rest = indices.get(1..).unwrap_or(&[]);
+            }
+            link_field_objects(fields, rest, ids);
+        }
         _ => {}
+    }
+}
+
+/// A step 18.5 effector read from a file, its shared settings starting
+/// from its type's defaults.
+fn effect_kind(effector: EffectorDto, effect: EffectorType) -> ObjectKind {
+    let (effector, fields) = effector.into_parts(effect.default_effector());
+    ObjectKind::Effector {
+        effector,
+        fields,
+        effect,
     }
 }
 
@@ -4694,7 +4940,12 @@ impl LensDto {
 fn link_texture(kind: &mut ObjectKind, index: Option<usize>, textures: &[TextureId]) {
     match kind {
         ObjectKind::Environment(environment) => environment.texture = index.and_then(|i| textures.get(i).copied()),
-        ObjectKind::Displace { texture, .. } | ObjectKind::Field { texture, .. } => {
+        ObjectKind::Displace { texture, .. }
+        | ObjectKind::Field { texture, .. }
+        | ObjectKind::Effector {
+            effect: EffectorType::Picture { texture, .. },
+            ..
+        } => {
             *texture = index.and_then(|i| textures.get(i).copied());
         }
         _ => {}
@@ -6043,6 +6294,25 @@ impl KindDto {
                 link.iter().copied().collect()
             }
             Self::PlainEffector(dto) | Self::RandomEffector(dto) => dto.linked_objects(),
+            // The effect's link first (when the file names one), then the
+            // field objects.
+            Self::LookAtEffector {
+                effector, target: link, ..
+            }
+            | Self::VolumeEffector {
+                effector, object: link, ..
+            }
+            | Self::AlongSplineEffector {
+                effector, spline: link, ..
+            }
+            | Self::CopyFromEffector {
+                effector, source: link, ..
+            } => link.iter().copied().chain(effector.linked_objects()).collect(),
+            Self::PictureEffector { effector, .. }
+            | Self::FormulaEffector { effector, .. }
+            | Self::StepEffector { effector, .. }
+            | Self::TimeEffector { effector }
+            | Self::SpacingEffector { effector, .. } => effector.linked_objects(),
             _ => Vec::new(),
         }
     }
@@ -6066,20 +6336,35 @@ impl KindDto {
             | (Self::ProjectToSurface { target: dto, .. }, ObjectKind::ProjectToSurface { target: reference, .. }) => {
                 *dto = reference.and_then(|id| objects.get(&id).copied());
             }
-            // Field objects by index; a layer naming a deleted one is left out.
+            // Field objects by index; a layer naming a deleted one is left
+            // out; a step 18.5 effector's link too.
+            (
+                this @ (Self::PictureEffector { .. }
+                | Self::FormulaEffector { .. }
+                | Self::StepEffector { .. }
+                | Self::TimeEffector { .. }
+                | Self::LookAtEffector { .. }
+                | Self::SpacingEffector { .. }
+                | Self::VolumeEffector { .. }
+                | Self::AlongSplineEffector { .. }
+                | Self::CopyFromEffector { .. }),
+                ObjectKind::Effector { effect, fields, .. },
+            ) => {
+                let index = effect.link().and_then(|id| objects.get(&id).copied());
+                match this {
+                    Self::LookAtEffector { target: link, .. }
+                    | Self::VolumeEffector { object: link, .. }
+                    | Self::AlongSplineEffector { spline: link, .. }
+                    | Self::CopyFromEffector { source: link, .. } => *link = index,
+                    _ => {}
+                }
+                if let Some(dto) = this.effector_dto_mut() {
+                    dto.keep_linked_fields(fields, objects);
+                }
+            }
             (Self::PlainEffector(dto) | Self::RandomEffector(dto), kind) => {
                 let Some(fields) = kind.fields() else { return };
-                let mut kept = Vec::with_capacity(dto.fields.len());
-                for (mut layer, own) in dto.fields.drain(..).zip(&fields.layers) {
-                    if let LayerSource::Object(id) = own.source {
-                        match objects.get(&id) {
-                            Some(&index) => layer.object = Some(index),
-                            None => continue,
-                        }
-                    }
-                    kept.push(layer);
-                }
-                dto.fields = kept;
+                dto.keep_linked_fields(fields, objects);
             }
             _ => {}
         }
@@ -6088,9 +6373,10 @@ impl KindDto {
     /// An Environment's texture index, as the file has it.
     const fn texture_index(&self) -> Option<usize> {
         match self {
-            Self::Environment { texture, .. } | Self::Displace { texture, .. } | Self::Field { texture, .. } => {
-                *texture
-            }
+            Self::Environment { texture, .. }
+            | Self::Displace { texture, .. }
+            | Self::Field { texture, .. }
+            | Self::PictureEffector { texture, .. } => *texture,
             _ => None,
         }
     }
@@ -6102,10 +6388,33 @@ impl KindDto {
                 *texture = environment.texture.and_then(|id| textures.get(&id).copied());
             }
             (Self::Displace { texture: dto, .. }, ObjectKind::Displace { texture, .. })
-            | (Self::Field { texture: dto, .. }, ObjectKind::Field { texture, .. }) => {
+            | (Self::Field { texture: dto, .. }, ObjectKind::Field { texture, .. })
+            | (
+                Self::PictureEffector { texture: dto, .. },
+                ObjectKind::Effector {
+                    effect: EffectorType::Picture { texture, .. },
+                    ..
+                },
+            ) => {
                 *dto = texture.and_then(|id| textures.get(&id).copied());
             }
             _ => {}
+        }
+    }
+
+    /// A step 18.5 effector's shared settings.
+    const fn effector_dto_mut(&mut self) -> Option<&mut EffectorDto> {
+        match self {
+            Self::PictureEffector { effector, .. }
+            | Self::FormulaEffector { effector, .. }
+            | Self::StepEffector { effector, .. }
+            | Self::TimeEffector { effector }
+            | Self::LookAtEffector { effector, .. }
+            | Self::SpacingEffector { effector, .. }
+            | Self::VolumeEffector { effector, .. }
+            | Self::AlongSplineEffector { effector, .. }
+            | Self::CopyFromEffector { effector, .. } => Some(effector),
+            _ => None,
         }
     }
 
@@ -6438,6 +6747,11 @@ impl KindDto {
                 ref effector,
                 ref fields,
             } => Self::RandomEffector(EffectorDto::new(effector, fields)),
+            ObjectKind::Effector {
+                ref effector,
+                ref fields,
+                ref effect,
+            } => effect_dto(effector, fields, effect),
             ObjectKind::Field { ref field, .. } => Self::Field {
                 field: FieldDto::new(field),
                 texture: None,
@@ -6902,6 +7216,143 @@ impl KindDto {
                 let (effector, fields) = dto.into_parts(Effector::random());
                 ObjectKind::RandomEffector { effector, fields }
             }
+            // A link the file names is resolved afterwards (`link_objects`):
+            // a null id marks it until then.
+            Self::PictureEffector {
+                effector,
+                mapping,
+                channel,
+                size,
+                picture_color,
+                texture: _,
+            } => effect_kind(
+                effector,
+                EffectorType::Picture {
+                    picture: PictureEffector {
+                        mapping: match mapping {
+                            PictureMappingDto::Uv => PictureMapping::Uv,
+                            PictureMappingDto::Flat => PictureMapping::Flat,
+                        },
+                        channel: match channel {
+                            EffectorChannelDto::Luminance => EffectorChannel::Luminance,
+                            EffectorChannelDto::Red => EffectorChannel::Red,
+                            EffectorChannelDto::Green => EffectorChannel::Green,
+                            EffectorChannelDto::Blue => EffectorChannel::Blue,
+                            EffectorChannelDto::Alpha => EffectorChannel::Alpha,
+                        },
+                        size: Vec2::from_array(size),
+                        use_picture_color: picture_color,
+                    },
+                    texture: None,
+                },
+            ),
+            Self::FormulaEffector {
+                effector,
+                formula,
+                frequency,
+            } => {
+                let mut field = FormulaField::new(&formula);
+                field.frequency = frequency;
+                effect_kind(effector, EffectorType::Formula(field))
+            }
+            Self::StepEffector {
+                effector,
+                curve,
+                reverse,
+            } => effect_kind(
+                effector,
+                EffectorType::Step(StepEffector {
+                    curve: curve.get(),
+                    reverse,
+                }),
+            ),
+            Self::TimeEffector { effector } => effect_kind(effector, EffectorType::Time),
+            Self::LookAtEffector {
+                effector,
+                up,
+                reverse,
+                target,
+            } => effect_kind(
+                effector,
+                EffectorType::LookAt {
+                    look: LookAt {
+                        up: match up {
+                            LookUpDto::Y => LookUp::Y,
+                            LookUpDto::Z => LookUp::Z,
+                        },
+                        reverse,
+                    },
+                    target: target.map(|_| NodeId::default()),
+                },
+            ),
+            Self::SpacingEffector {
+                effector,
+                mode,
+                radius,
+                iterations,
+            } => effect_kind(
+                effector,
+                EffectorType::Spacing(Spacing {
+                    mode: match mode {
+                        SpacingModeDto::Push => SpacingMode::Push,
+                        SpacingModeDto::Scale => SpacingMode::Scale,
+                        SpacingModeDto::Hide => SpacingMode::Hide,
+                    },
+                    radius,
+                    iterations: iterations.min(Spacing::MAX_ITERATIONS),
+                }),
+            ),
+            Self::VolumeEffector {
+                effector,
+                outside,
+                object,
+            } => effect_kind(
+                effector,
+                EffectorType::Volume {
+                    volume: Volume { outside },
+                    object: object.map(|_| NodeId::default()),
+                },
+            ),
+            Self::AlongSplineEffector {
+                effector,
+                mode,
+                start,
+                end,
+                align,
+                spline,
+            } => effect_kind(
+                effector,
+                EffectorType::AlongSpline {
+                    along: AlongSplineEffector {
+                        mode: match mode {
+                            AlongModeDto::ByIndex => AlongMode::ByIndex,
+                            AlongModeDto::ByValue => AlongMode::ByValue,
+                        },
+                        start,
+                        end,
+                        align,
+                    },
+                    spline: spline.map(|_| NodeId::default()),
+                },
+            ),
+            Self::CopyFromEffector {
+                effector,
+                mode,
+                offset,
+                source,
+            } => effect_kind(
+                effector,
+                EffectorType::CopyFrom {
+                    copy: CopyFrom {
+                        mode: match mode {
+                            CopyModeDto::Placement => CopyMode::Placement,
+                            CopyModeDto::PlacementAndColor => CopyMode::PlacementAndColor,
+                        },
+                        offset,
+                    },
+                    source: source.map(|_| NodeId::default()),
+                },
+            ),
             Self::Field { field, .. } => ObjectKind::field(field.into_field()),
             Self::Cloner {
                 layout,
@@ -7240,6 +7691,26 @@ impl KindDto {
             }
             Self::Cloner { ref layout, .. } => layout.parameters(),
             Self::PlainEffector(ref dto) | Self::RandomEffector(ref dto) => dto.parameters(),
+            Self::PictureEffector { ref effector, size, .. } => [effector.parameters(), size.to_vec()].concat(),
+            Self::FormulaEffector {
+                ref effector,
+                frequency,
+                ..
+            } => [effector.parameters(), vec![frequency]].concat(),
+            Self::StepEffector { ref effector, .. }
+            | Self::TimeEffector { ref effector }
+            | Self::LookAtEffector { ref effector, .. }
+            | Self::VolumeEffector { ref effector, .. }
+            | Self::CopyFromEffector { ref effector, .. } => effector.parameters(),
+            Self::SpacingEffector {
+                ref effector, radius, ..
+            } => [effector.parameters(), vec![radius]].concat(),
+            Self::AlongSplineEffector {
+                ref effector,
+                start,
+                end,
+                ..
+            } => [effector.parameters(), vec![start, end]].concat(),
             Self::Field { ref field, .. } => field.parameters(),
             Self::Extrude { offset, movement, .. } => vec![offset, movement[0], movement[1], movement[2]],
             Self::Lathe {

@@ -65,6 +65,8 @@ fn version_4_kinds() -> Vec<ObjectKindTag> {
                     | ObjectKindTag::Explode
                     | ObjectKindTag::PointOffsets
             ) && !ObjectKindTag::FIELDS.contains(t)
+                // Step 18.5's effectors: version 7's (the first two are 1.0's).
+                && !ObjectKindTag::EFFECTORS[2..].contains(t)
         })
         .collect()
 }
@@ -668,6 +670,96 @@ proptest! {
         prop_assert_eq!(bent.layers.len(), list.layers.len());
         let _ = effector;
         // Labelled version 6: field objects are refused.
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
+    }
+
+    /// Step 18.5: every new effector, its settings random and linked or not,
+    /// round-trips exactly; a version 6 file refuses it.
+    #[test]
+    fn effectors_2_round_trip_and_a_version_6_file_refuses_them(
+        which in 0usize..9,
+        choice in 0usize..5,
+        numbers in (0.0f32..=1.0, 0.0f32..=1.0, 0.1f32..500.0, -2.0f32..2.0),
+        switches in (any::<bool>(), any::<bool>()),
+        counts in (0u32..100, -50i32..50),
+    ) {
+        use grid4d_geom::effector as e;
+        use grid4d_scene::EffectorType;
+        let mut doc = Document::new("effectors 2");
+        let linked = doc.scene.insert(Node::new("Linked", ObjectKindTag::Circle.default_kind()));
+        let link = switches.1.then_some(linked);
+        let effect = match which {
+            0 => EffectorType::Picture {
+                picture: e::PictureEffector {
+                    mapping: e::PictureMapping::ALL[choice % 2],
+                    channel: e::PictureChannel::ALL[choice],
+                    size: glam::Vec2::new(numbers.2, numbers.2 * 0.5),
+                    use_picture_color: switches.0,
+                },
+                texture: None,
+            },
+            1 => EffectorType::Formula({
+                let mut formula = grid4d_geom::field::FormulaField::new("x + y * index");
+                formula.frequency = numbers.3;
+                formula
+            }),
+            2 => EffectorType::Step(e::StepEffector {
+                curve: grid4d_geom::field::Interpolation::ALL[choice % 4],
+                reverse: switches.0,
+            }),
+            3 => EffectorType::Time,
+            4 => EffectorType::LookAt {
+                look: e::LookAt {
+                    up: e::LookUp::ALL[choice % 2],
+                    reverse: switches.0,
+                },
+                target: link,
+            },
+            5 => EffectorType::Spacing(e::Spacing {
+                mode: e::SpacingMode::ALL[choice % 3],
+                radius: numbers.2,
+                iterations: counts.0,
+            }),
+            6 => EffectorType::Volume {
+                volume: e::Volume { outside: switches.0 },
+                object: link,
+            },
+            7 => EffectorType::AlongSpline {
+                along: e::AlongSplineEffector {
+                    mode: e::AlongMode::ALL[choice % 2],
+                    start: numbers.0,
+                    end: numbers.1,
+                    align: switches.0,
+                },
+                spline: link,
+            },
+            _ => EffectorType::CopyFrom {
+                copy: e::CopyFrom {
+                    mode: e::CopyMode::ALL[choice % 2],
+                    offset: counts.1,
+                },
+                source: link,
+            },
+        };
+        let mut kind = ObjectKind::new_effector(effect);
+        if let ObjectKind::Effector { effector, .. } = &mut kind {
+            effector.strength = numbers.3;
+            effector.weight = numbers.0;
+        }
+        doc.scene.insert(Node::new("Effector", kind.clone()));
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
+        let roots = loaded.scene.roots();
+        let back = &loaded.scene.get(roots[1]).unwrap().data.kind;
+        // The link names the loaded document's own object.
+        let mut want = kind;
+        if let ObjectKind::Effector { effect, .. } = &mut want
+            && let Some(slot) = effect.link_mut()
+        {
+            *slot = slot.map(|_| roots[0]);
+        }
+        prop_assert_eq!(back, &want);
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 6)).is_err());
     }
 

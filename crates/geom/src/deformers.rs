@@ -400,12 +400,15 @@ impl Default for Displace {
     }
 }
 
-/// A grey picture (0 – 1 per texel, rows top first) for Displace.
+/// A grey picture (0 – 1 per texel, rows top first) for Displace, the
+/// Picture field and the Picture effector; `colours`, when the picture has
+/// them (the same size), its linear RGBA texels for the Picture effector.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GreyPicture {
     pub width: u32,
     pub height: u32,
     pub values: Arc<[f32]>,
+    pub colours: Arc<[[f32; 4]]>,
 }
 
 impl GreyPicture {
@@ -428,6 +431,22 @@ impl GreyPicture {
         let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1.0, y0) * fx;
         let bottom = at(x0, y0 + 1.0) * (1.0 - fx) + at(x0 + 1.0, y0 + 1.0) * fx;
         top * (1.0 - fy) + bottom * fy
+    }
+
+    /// The colour at `uv` (repeating, nearest texel); the grey value as an
+    /// opaque grey when the picture keeps no colours.
+    #[must_use]
+    pub fn colour(&self, uv: Vec2) -> [f32; 4] {
+        if self.colours.len() != self.values.len() || self.width == 0 || self.height == 0 || !uv.is_finite() {
+            let v = self.sample(uv);
+            return [v, v, v, 1.0];
+        }
+        let x = ((uv.x.rem_euclid(1.0) * self.width as f32) as usize).min(self.width as usize - 1);
+        let y = ((uv.y.rem_euclid(1.0) * self.height as f32) as usize).min(self.height as usize - 1);
+        self.colours
+            .get(y * self.width as usize + x)
+            .copied()
+            .unwrap_or([0.0; 4])
     }
 }
 
@@ -792,6 +811,7 @@ mod tests {
             width: 1,
             height: 1,
             values: Arc::from(vec![0.75f32]),
+            colours: Arc::from([]),
         };
         let displace = Displace {
             source: DisplaceSource::Texture,

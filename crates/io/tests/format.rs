@@ -137,7 +137,7 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
 ];
 
 /// The kinds of object version 7 adds ([`full_document`] has them).
-const VERSION_7_KINDS: [ObjectKindTag; 12] = [
+const VERSION_7_KINDS: [ObjectKindTag; 21] = [
     ObjectKindTag::LinearField,
     ObjectKindTag::SphereField,
     ObjectKindTag::BoxField,
@@ -150,6 +150,15 @@ const VERSION_7_KINDS: [ObjectKindTag; 12] = [
     ObjectKindTag::FormulaField,
     ObjectKindTag::PictureField,
     ObjectKindTag::PointOffsets,
+    ObjectKindTag::PictureEffector,
+    ObjectKindTag::FormulaEffector,
+    ObjectKindTag::StepEffector,
+    ObjectKindTag::TimeEffector,
+    ObjectKindTag::LookAtEffector,
+    ObjectKindTag::SpacingEffector,
+    ObjectKindTag::VolumeEffector,
+    ObjectKindTag::AlongSplineEffector,
+    ObjectKindTag::CopyFromEffector,
 ];
 
 /// Everything a version 7 file can hold (see `docs/FILE_FORMAT.md`): version
@@ -373,6 +382,87 @@ fn full_document() -> (Document, SimulationCache) {
             seed: 7,
         });
         doc.scene.insert(Node::new("Scattered", cloner(scattered, Some(path))));
+    }
+    // Step 18.5: the nine new effectors, every setting changed, linked.
+    {
+        use glam::Vec2;
+        use grid4d_geom::effector as e;
+        use grid4d_scene::EffectorType;
+        let id = |name: &str| doc.scene.iter().find(|(_, n)| n.data.name == name).unwrap().0;
+        let (target, source, volume) = (id("Path"), id("Honeycomb"), id("Mapped"));
+        let texture = doc.scene.textures().ids().first().copied();
+        let effects = [
+            EffectorType::Picture {
+                picture: e::PictureEffector {
+                    mapping: e::PictureMapping::Flat,
+                    channel: e::PictureChannel::Green,
+                    size: Vec2::new(300.0, 150.0),
+                    use_picture_color: false,
+                },
+                texture,
+            },
+            EffectorType::Formula({
+                let mut formula = grid4d_geom::field::FormulaField::new("u * v + index");
+                formula.frequency = 2.5;
+                formula
+            }),
+            EffectorType::Step(e::StepEffector {
+                curve: Interpolation::EaseIn,
+                reverse: true,
+            }),
+            EffectorType::Time,
+            EffectorType::LookAt {
+                look: e::LookAt {
+                    up: e::LookUp::Z,
+                    reverse: true,
+                },
+                target: Some(target),
+            },
+            EffectorType::Spacing(e::Spacing {
+                mode: e::SpacingMode::Hide,
+                radius: 12.5,
+                iterations: 4,
+            }),
+            EffectorType::Volume {
+                volume: e::Volume { outside: true },
+                object: Some(volume),
+            },
+            EffectorType::AlongSpline {
+                along: e::AlongSplineEffector {
+                    mode: e::AlongMode::ByValue,
+                    start: 0.25,
+                    end: 0.75,
+                    align: false,
+                },
+                spline: Some(target),
+            },
+            EffectorType::CopyFrom {
+                copy: e::CopyFrom {
+                    mode: e::CopyMode::PlacementAndColor,
+                    offset: -3,
+                },
+                source: Some(source),
+            },
+        ];
+        let first = doc
+            .scene
+            .iter()
+            .find(|(_, n)| n.data.kind.is_field())
+            .map(|(id, _)| id)
+            .unwrap();
+        for (i, effect) in effects.into_iter().enumerate() {
+            let mut kind = ObjectKind::new_effector(effect);
+            if let ObjectKind::Effector { effector, fields, .. } = &mut kind {
+                effector.strength = 0.5 + i as f32 * 0.125;
+                effector.weight = 0.25;
+                // The field object layer after the link, to check their order.
+                fields
+                    .layers
+                    .push(FieldLayer::new(LayerSource::Object(first), Blend::Normal));
+            }
+            let name = ObjectKind::tag(&kind).label();
+            doc.scene.insert(Node::new(name, kind));
+        }
     }
     (doc, cache)
 }

@@ -171,6 +171,14 @@ pub enum ObjectKind {
         effector: grid4d_geom::effector::Effector,
         fields: crate::FieldList,
     },
+    /// One of the effectors of step 18.5
+    /// (`docs/reference/mograph-effectors-2.md`): the shared settings and
+    /// field list, and what it is (`effect`, with its own settings).
+    Effector {
+        effector: grid4d_geom::effector::Effector,
+        fields: crate::FieldList,
+        effect: crate::EffectorType,
+    },
     /// A field object: a value from 0 to 1 at every point, for the field
     /// lists that name it (`docs/reference/field-basics.md`,
     /// `field-sources.md`); a Picture field reads `texture`.
@@ -272,6 +280,15 @@ pub enum ObjectKindTag {
     Cloner,
     PlainEffector,
     RandomEffector,
+    PictureEffector,
+    FormulaEffector,
+    StepEffector,
+    TimeEffector,
+    LookAtEffector,
+    SpacingEffector,
+    VolumeEffector,
+    AlongSplineEffector,
+    CopyFromEffector,
     LinearField,
     SphereField,
     BoxField,
@@ -310,7 +327,7 @@ pub enum ObjectKindTag {
 }
 
 impl ObjectKindTag {
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 69] = [
         Self::Null,
         Self::Cube,
         Self::Sphere,
@@ -339,6 +356,15 @@ impl ObjectKindTag {
         Self::Cloner,
         Self::PlainEffector,
         Self::RandomEffector,
+        Self::PictureEffector,
+        Self::FormulaEffector,
+        Self::StepEffector,
+        Self::TimeEffector,
+        Self::LookAtEffector,
+        Self::SpacingEffector,
+        Self::VolumeEffector,
+        Self::AlongSplineEffector,
+        Self::CopyFromEffector,
         Self::LinearField,
         Self::SphereField,
         Self::BoxField,
@@ -404,7 +430,19 @@ impl ObjectKindTag {
 
     /// Effectors: objects that change a Cloner's clones (the "Create ▸ Effector"
     /// family).
-    pub const EFFECTORS: [Self; 2] = [Self::PlainEffector, Self::RandomEffector];
+    pub const EFFECTORS: [Self; 11] = [
+        Self::PlainEffector,
+        Self::RandomEffector,
+        Self::PictureEffector,
+        Self::FormulaEffector,
+        Self::StepEffector,
+        Self::TimeEffector,
+        Self::LookAtEffector,
+        Self::SpacingEffector,
+        Self::VolumeEffector,
+        Self::AlongSplineEffector,
+        Self::CopyFromEffector,
+    ];
 
     /// Field objects (the "Create ▸ Field" family): shapes, then sources.
     pub const FIELDS: [Self; 11] = [
@@ -480,6 +518,15 @@ impl ObjectKindTag {
             Self::Cloner => "Cloner",
             Self::PlainEffector => "Plain",
             Self::RandomEffector => "Random",
+            Self::PictureEffector => "Picture",
+            Self::FormulaEffector => "Formula",
+            Self::StepEffector => "Step",
+            Self::TimeEffector => "Time",
+            Self::LookAtEffector => "Look At",
+            Self::SpacingEffector => "Spacing",
+            Self::VolumeEffector => "Volume",
+            Self::AlongSplineEffector => "Along Spline",
+            Self::CopyFromEffector => "Copy From",
             Self::LinearField => "Linear Field",
             Self::SphereField => "Sphere Field",
             Self::BoxField => "Box Field",
@@ -620,6 +667,40 @@ impl ObjectKindTag {
                 effector: grid4d_geom::effector::Effector::random(),
                 fields: crate::FieldList::default(),
             },
+            // docs/reference/mograph-effectors-2.md: our defaults.
+            Self::PictureEffector => ObjectKind::new_effector(crate::EffectorType::Picture {
+                picture: grid4d_geom::effector::PictureEffector::default(),
+                texture: None,
+            }),
+            Self::FormulaEffector => ObjectKind::new_effector(crate::EffectorType::Formula(
+                grid4d_geom::field::FormulaField::new(crate::FORMULA_EFFECTOR),
+            )),
+            Self::StepEffector => {
+                ObjectKind::new_effector(crate::EffectorType::Step(grid4d_geom::effector::StepEffector {
+                    curve: grid4d_geom::field::Interpolation::Linear,
+                    reverse: false,
+                }))
+            }
+            Self::TimeEffector => ObjectKind::new_effector(crate::EffectorType::Time),
+            Self::LookAtEffector => ObjectKind::new_effector(crate::EffectorType::LookAt {
+                look: grid4d_geom::effector::LookAt::default(),
+                target: None,
+            }),
+            Self::SpacingEffector => {
+                ObjectKind::new_effector(crate::EffectorType::Spacing(grid4d_geom::effector::Spacing::default()))
+            }
+            Self::VolumeEffector => ObjectKind::new_effector(crate::EffectorType::Volume {
+                volume: grid4d_geom::effector::Volume::default(),
+                object: None,
+            }),
+            Self::AlongSplineEffector => ObjectKind::new_effector(crate::EffectorType::AlongSpline {
+                along: grid4d_geom::effector::AlongSplineEffector::default(),
+                spline: None,
+            }),
+            Self::CopyFromEffector => ObjectKind::new_effector(crate::EffectorType::CopyFrom {
+                copy: grid4d_geom::effector::CopyFrom::default(),
+                source: None,
+            }),
             // docs/reference/field-basics.md: 200 cm shapes fading from the
             // centre; field-sources.md for the sources.
             Self::LinearField
@@ -844,6 +925,17 @@ impl ObjectKind {
             Self::Cloner { .. } => ObjectKindTag::Cloner,
             Self::PlainEffector { .. } => ObjectKindTag::PlainEffector,
             Self::RandomEffector { .. } => ObjectKindTag::RandomEffector,
+            Self::Effector { effect, .. } => match effect {
+                crate::EffectorType::Picture { .. } => ObjectKindTag::PictureEffector,
+                crate::EffectorType::Formula(_) => ObjectKindTag::FormulaEffector,
+                crate::EffectorType::Step(_) => ObjectKindTag::StepEffector,
+                crate::EffectorType::Time => ObjectKindTag::TimeEffector,
+                crate::EffectorType::LookAt { .. } => ObjectKindTag::LookAtEffector,
+                crate::EffectorType::Spacing(_) => ObjectKindTag::SpacingEffector,
+                crate::EffectorType::Volume { .. } => ObjectKindTag::VolumeEffector,
+                crate::EffectorType::AlongSpline { .. } => ObjectKindTag::AlongSplineEffector,
+                crate::EffectorType::CopyFrom { .. } => ObjectKindTag::CopyFromEffector,
+            },
             Self::Field { field, .. } => field_tag(field),
             Self::Bend(_) => ObjectKindTag::Bend,
             Self::Twist(_) => ObjectKindTag::Twist,
@@ -924,6 +1016,7 @@ impl ObjectKind {
             | Self::PointOffsets(_)
             | Self::PlainEffector { .. }
             | Self::RandomEffector { .. }
+            | Self::Effector { .. }
             | Self::Field { .. }
             | Self::Plugin(_) => 0,
         }
@@ -969,15 +1062,34 @@ impl ObjectKind {
     /// Changes a Cloner's clones (see [`ObjectKindTag::EFFECTORS`]).
     #[must_use]
     pub const fn is_effector(&self) -> bool {
-        matches!(self, Self::PlainEffector { .. } | Self::RandomEffector { .. })
+        matches!(
+            self,
+            Self::PlainEffector { .. } | Self::RandomEffector { .. } | Self::Effector { .. }
+        )
     }
 
     /// An effector's settings; `None` for other objects.
     #[must_use]
     pub const fn effector(&self) -> Option<&grid4d_geom::effector::Effector> {
         match self {
-            Self::PlainEffector { effector, .. } | Self::RandomEffector { effector, .. } => Some(effector),
+            Self::PlainEffector { effector, .. }
+            | Self::RandomEffector { effector, .. }
+            | Self::Effector { effector, .. } => Some(effector),
             _ => None,
+        }
+    }
+
+    /// An effector of step 18.5 with its shared settings and `effect`, the
+    /// clones lifted or not as [`EffectorType::default_effector`] says, its
+    /// field list empty.
+    ///
+    /// [`EffectorType::default_effector`]: crate::EffectorType::default_effector
+    #[must_use]
+    pub fn new_effector(effect: crate::EffectorType) -> Self {
+        Self::Effector {
+            effector: effect.default_effector(),
+            fields: crate::FieldList::default(),
+            effect,
         }
     }
 
@@ -997,7 +1109,9 @@ impl ObjectKind {
     #[must_use]
     pub const fn fields(&self) -> Option<&crate::FieldList> {
         match self {
-            Self::PlainEffector { fields, .. } | Self::RandomEffector { fields, .. } => Some(fields),
+            Self::PlainEffector { fields, .. }
+            | Self::RandomEffector { fields, .. }
+            | Self::Effector { fields, .. } => Some(fields),
             _ => None,
         }
     }
@@ -1005,7 +1119,9 @@ impl ObjectKind {
     /// [`ObjectKind::fields`], to change.
     pub const fn fields_mut(&mut self) -> Option<&mut crate::FieldList> {
         match self {
-            Self::PlainEffector { fields, .. } | Self::RandomEffector { fields, .. } => Some(fields),
+            Self::PlainEffector { fields, .. }
+            | Self::RandomEffector { fields, .. }
+            | Self::Effector { fields, .. } => Some(fields),
             _ => None,
         }
     }
@@ -1160,7 +1276,9 @@ impl ObjectKind {
             | Self::Smooth(_)
             | Self::Explode(_) | Self::PointOffsets(_) => Vec3::splat(grid4d_geom::deformers::GUIDE_SIZE * 0.5),
             // Its marker, and the inline shapes drawn round it.
-            Self::PlainEffector { ref fields, .. } | Self::RandomEffector { ref fields, .. } => fields
+            Self::PlainEffector { ref fields, .. }
+            | Self::RandomEffector { ref fields, .. }
+            | Self::Effector { ref fields, .. } => fields
                 .layers
                 .iter()
                 .filter_map(|l| match &l.source {

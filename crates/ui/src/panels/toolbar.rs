@@ -319,6 +319,15 @@ const fn create_tooltip(tag: ObjectKindTag) -> &'static str {
         ObjectKindTag::Cloner => key("Add Cloner: repeats its children (Alt: around the selected object)"),
         ObjectKindTag::PlainEffector => key("Add Plain effector: moves, turns, scales the selected Cloner's clones"),
         ObjectKindTag::RandomEffector => key("Add Random effector: varies the selected Cloner's clones at random"),
+        ObjectKindTag::PictureEffector => key("Add Picture effector: a picture says how much each clone changes"),
+        ObjectKindTag::FormulaEffector => key("Add Formula effector: a formula says how much each clone changes"),
+        ObjectKindTag::StepEffector => key("Add Step effector: each clone changes more than the one before"),
+        ObjectKindTag::TimeEffector => key("Add Time effector: the clones keep changing as time runs"),
+        ObjectKindTag::LookAtEffector => key("Add Look At effector: turns the clones towards an object"),
+        ObjectKindTag::SpacingEffector => key("Add Spacing effector: keeps clones from crowding"),
+        ObjectKindTag::VolumeEffector => key("Add Volume effector: changes the clones inside an object"),
+        ObjectKindTag::AlongSplineEffector => key("Add Along Spline effector: moves the clones onto a spline"),
+        ObjectKindTag::CopyFromEffector => key("Add Copy From effector: gives the clones another Cloner's placements"),
         ObjectKindTag::LinearField
         | ObjectKindTag::SphereField
         | ObjectKindTag::BoxField

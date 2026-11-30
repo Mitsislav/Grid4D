@@ -143,7 +143,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(60) {
+    match rng.below(61) {
         0..=2 => EditorCommand::CreateObject(tag(rng)),
         3 => EditorCommand::CreateObject(ObjectKindTag::Cube),
         4 => EditorCommand::CreateChild(tag(rng)),
@@ -508,6 +508,22 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                 EditorCommand::CreateObject(ObjectKindTag::FIELDS[rng.below(ObjectKindTag::FIELDS.len())])
             }
         }
+        // Step 18.5's effectors: one created, or the active one linked to
+        // another object (its target, volume, spline or source).
+        60 => match active.and_then(|id| Some((id, doc.scene.get(id)?.data.clone()))) {
+            Some((id, mut data)) if rng.chance(2) => {
+                if let ObjectKind::Effector { effect, .. } = &mut data.kind
+                    && let Some(link) = effect.link_mut()
+                {
+                    *link = any(rng);
+                }
+                EditorCommand::Edit {
+                    edit: SceneEdit::SetData { id, data },
+                    label: "Link",
+                }
+            }
+            _ => EditorCommand::CreateObject(ObjectKindTag::EFFECTORS[2 + rng.below(9)]),
+        },
         // A Clone Selection tag added, or clones picked into it.
         59 => match active {
             Some(node) if rng.chance(2) => EditorCommand::SelectClones {

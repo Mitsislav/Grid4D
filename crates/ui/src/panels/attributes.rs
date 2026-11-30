@@ -30,10 +30,10 @@ use grid4d_geom::spline_boolean::{SplineBoolean, SplineBooleanMode};
 use grid4d_geom::surface::{CapType, ExtrudeDirection, Extrusion, Lathe, Loft, Sweep};
 use grid4d_geom::symmetry::{MirrorPlane, Symmetry};
 use grid4d_scene::{
-    AreaShape, Axis, Body, Boolean, BooleanMode, Channel, CollisionShape, Document, Environment, Falloff, Inherit,
-    Join, KeyState, Lens, LightDetails, LightShadow, LightType, LinkMode, Linking, MassMode, Material, MaterialId,
-    MaterialTag, Motion, NodeData, NodeId, ObjectKind, ObjectParam, Param, Placement, Projection, Reduce, Scene,
-    SceneEdit, ShutterPosition, SimulationSettings, Sky, SplineHandle, SunPlacement, Tag, TagKind, TextureSlot,
+    AreaShape, Axis, Body, Boolean, BooleanMode, Channel, CollisionShape, Document, EffectorType, Environment, Falloff,
+    Inherit, Join, KeyState, Lens, LightDetails, LightShadow, LightType, LinkMode, Linking, MassMode, Material,
+    MaterialId, MaterialTag, Motion, NodeData, NodeId, ObjectKind, ObjectParam, Param, Placement, Projection, Reduce,
+    Scene, SceneEdit, ShutterPosition, SimulationSettings, Sky, SplineHandle, SunPlacement, Tag, TagKind, TextureSlot,
     TimeSettings,
 };
 
@@ -1137,8 +1137,12 @@ fn object_tab(
                     effector_list_rows(ui, effectors, scene);
                 }
             }
-            ObjectKind::PlainEffector { effector, .. } => effector_rows(ui, k, effector, false),
-            ObjectKind::RandomEffector { effector, .. } => effector_rows(ui, k, effector, true),
+            ObjectKind::PlainEffector { effector, .. } => effector_rows(ui, k, effector, (false, true)),
+            ObjectKind::RandomEffector { effector, .. } => effector_rows(ui, k, effector, (true, true)),
+            ObjectKind::Effector { effector, effect, .. } => {
+                effect_rows(ui, effect, links);
+                effector_rows(ui, k, effector, (false, effect_moves(effect)));
+            }
             ObjectKind::Field { field, texture } => {
                 if let (FieldKind::Picture(_), Some((scene, _))) = (&field.kind, links) {
                     texture_row(
@@ -2920,11 +2924,147 @@ fn group_row(ui: &mut Ui, group: &mut String) {
 
 /// A Plain or Random effector: Strength, the changes it makes, its colour
 /// (where it works is its Fields tab).
-fn effector_rows(ui: &mut Ui, k: &mut KeyRows, effector: &mut Effector, random: bool) {
+/// Whether an effector of step 18.5 moves, turns and scales clones by its
+/// Position, Scale and Rotation (Look At, Spacing, Along Spline and Copy
+/// From place them their own way).
+const fn effect_moves(effect: &EffectorType) -> bool {
+    match effect {
+        EffectorType::Picture { .. }
+        | EffectorType::Formula(_)
+        | EffectorType::Step(_)
+        | EffectorType::Time
+        | EffectorType::Volume { .. } => true,
+        EffectorType::LookAt { .. }
+        | EffectorType::Spacing(_)
+        | EffectorType::AlongSpline { .. }
+        | EffectorType::CopyFrom { .. } => false,
+    }
+}
+
+/// A step 18.5 effector's own rows (before the shared ones); rows that link
+/// objects or textures only with `links`.
+fn effect_rows(ui: &mut Ui, effect: &mut EffectorType, links: Option<(&Scene, NodeId)>) {
+    use grid4d_geom::effector as e;
+    let link = |ui: &mut Ui, label: &str, value: &mut Option<NodeId>| {
+        if let Some((scene, owner)) = links {
+            object_row(ui, label, value, scene, owner);
+        }
+    };
+    match effect {
+        EffectorType::Picture { picture, texture } => {
+            if let Some((scene, _)) = links {
+                texture_row(ui, texture, scene, "The picture whose brightness scales the change");
+            }
+            choice_row(ui, "Mapping", &mut picture.mapping, &e::PictureMapping::ALL, |m| {
+                tr(m.label())
+            });
+            if picture.mapping == e::PictureMapping::Flat {
+                plain_length_row(ui, "Width", &mut picture.size.x, 0.0);
+                plain_length_row(ui, "Height", &mut picture.size.y, 0.0);
+            }
+            choice_row(ui, "Channel", &mut picture.channel, &e::PictureChannel::ALL, |c| {
+                tr(c.label())
+            });
+            check_row(ui, "Picture Color", &mut picture.use_picture_color);
+            hint_row(
+                ui,
+                "UV: each clone reads the picture at its place in the Cloner's layout; Flat: straight down the effector's Z",
+            );
+        }
+        EffectorType::Formula(formula) => {
+            formula_rows(ui, formula);
+            hint_row(
+                ui,
+                "The formula's value (0 – 1) scales the change; x, y, z are in the effector's space",
+            );
+        }
+        EffectorType::Step(step) => {
+            choice_row(
+                ui,
+                "Curve",
+                &mut step.curve,
+                &FieldInterpolation::ALL,
+                |c| tr(c.label()),
+            );
+            check_row(ui, "Reverse", &mut step.reverse);
+            hint_row(ui, "Nothing on the first clone, the full change on the last");
+        }
+        EffectorType::Time => hint_row(
+            ui,
+            "The change applies once per second of the animation: a rotation of 90° turns the clones a quarter each second",
+        ),
+        EffectorType::LookAt { look, target } => {
+            link(ui, "Target", target);
+            choice_row(ui, "Up", &mut look.up, &e::LookUp::ALL, |u| tr(u.label()));
+            check_row(ui, "Reverse", &mut look.reverse);
+            hint_row(
+                ui,
+                "Turns each clone's Z towards the target (none: the effector itself)",
+            );
+        }
+        EffectorType::Spacing(spacing) => {
+            choice_row(ui, "Mode", &mut spacing.mode, &e::SpacingMode::ALL, |m| tr(m.label()));
+            plain_length_row(ui, "Radius", &mut spacing.radius, 0.0);
+            if spacing.mode == e::SpacingMode::Push {
+                bounded_count_row(ui, "Iterations", &mut spacing.iterations, 1, e::Spacing::MAX_ITERATIONS);
+            }
+            hint_row(
+                ui,
+                "Clones closer than twice the radius are pushed apart, shrunk or hidden",
+            );
+        }
+        EffectorType::Volume { volume, object } => {
+            link(ui, "Object", object);
+            check_row(ui, "Outside", &mut volume.outside);
+            hint_row(
+                ui,
+                "Works on the clones inside the object's surface (it should be closed: holes let the outside in)",
+            );
+        }
+        EffectorType::AlongSpline { along, spline } => {
+            link(ui, "Spline", spline);
+            choice_row(ui, "Mode", &mut along.mode, &e::AlongMode::ALL, |m| tr(m.label()));
+            fraction_row(ui, "Start", &mut along.start);
+            fraction_row(ui, "End", &mut along.end);
+            check_row(ui, "Align", &mut along.align);
+            hint_row(
+                ui,
+                "By Index spreads the clones along the spline; By Value puts each where its fields' value says",
+            );
+        }
+        EffectorType::CopyFrom { copy, source } => {
+            link(ui, "Source", source);
+            choice_row(ui, "Mode", &mut copy.mode, &e::CopyMode::ALL, |m| tr(m.label()));
+            attr_label(ui, "Offset", LABEL_WIDTH);
+            let field = ui.add_sized(
+                [FIELD_WIDTH, 19.0],
+                DragValue::new(&mut copy.offset).speed(0.1).range(-10_000..=10_000),
+            );
+            name_field(ui, &field, "Offset");
+            ui.end_row();
+            hint_row(
+                ui,
+                "Clone i takes the source Cloner's clone i + Offset; the source must come before it in the Object Manager",
+            );
+        }
+    }
+}
+
+/// An effector's shared rows; `(random, moves)`: a Random effector's Seed,
+/// and the Position, Scale and Rotation rows of effectors that use them.
+fn effector_rows(ui: &mut Ui, k: &mut KeyRows, effector: &mut Effector, (random, moves): (bool, bool)) {
     strength_row(ui, k, &mut effector.strength);
     if random {
         bounded_count_row(ui, "Seed", &mut effector.seed, 0, 9_999_999);
     }
+    if moves {
+        effector_move_rows(ui, k, effector);
+    }
+    effector_colour_rows(ui, effector, random);
+}
+
+/// An effector's Position, Scale and Rotation.
+fn effector_move_rows(ui: &mut Ui, k: &mut KeyRows, effector: &mut Effector) {
     check_row(ui, "Position", &mut effector.use_position);
     if effector.use_position {
         for (axis, label) in ["P . X", "P . Y", "P . Z"].into_iter().enumerate() {
@@ -2949,6 +3089,10 @@ fn effector_rows(ui: &mut Ui, k: &mut KeyRows, effector: &mut Effector, random: 
             angle_row(ui, k, label, &mut effector.rotation[axis], -36_000.0..=36_000.0);
         }
     }
+}
+
+/// An effector's colour, weight and visibility, and where it works.
+fn effector_colour_rows(ui: &mut Ui, effector: &mut Effector, random: bool) {
     check_row(ui, "Color", &mut effector.use_color);
     if effector.use_color && !random {
         attr_label(ui, "Effector Color", LABEL_WIDTH);

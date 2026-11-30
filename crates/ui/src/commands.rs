@@ -3113,7 +3113,17 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
             data.display_color = [0.55, 0.4, 0.9];
         }
         // A light orange marker and falloff.
-        ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector => {
+        ObjectKindTag::PlainEffector
+        | ObjectKindTag::RandomEffector
+        | ObjectKindTag::PictureEffector
+        | ObjectKindTag::FormulaEffector
+        | ObjectKindTag::StepEffector
+        | ObjectKindTag::TimeEffector
+        | ObjectKindTag::LookAtEffector
+        | ObjectKindTag::SpacingEffector
+        | ObjectKindTag::VolumeEffector
+        | ObjectKindTag::AlongSplineEffector
+        | ObjectKindTag::CopyFromEffector => {
             data.display_color = [0.95, 0.6, 0.35];
         }
         // A pale yellow outline, apart from effectors and deformers.
@@ -3231,6 +3241,15 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::Ffd => palette().icon_deformer,
         ObjectKindTag::PlainEffector
         | ObjectKindTag::RandomEffector
+        | ObjectKindTag::PictureEffector
+        | ObjectKindTag::FormulaEffector
+        | ObjectKindTag::StepEffector
+        | ObjectKindTag::TimeEffector
+        | ObjectKindTag::LookAtEffector
+        | ObjectKindTag::SpacingEffector
+        | ObjectKindTag::VolumeEffector
+        | ObjectKindTag::AlongSplineEffector
+        | ObjectKindTag::CopyFromEffector
         | ObjectKindTag::LinearField
         | ObjectKindTag::SphereField
         | ObjectKindTag::BoxField

@@ -97,7 +97,8 @@ pub(crate) struct Target {
 #[derive(Clone, Debug, PartialEq)]
 enum TargetShape {
     Mesh(MeshHandle),
-    Primitive(ObjectKind),
+    // Boxed: an object kind is large beside the other deformers.
+    Primitive(Box<ObjectKind>),
 }
 
 /// A target placed in the deformer's space, for [`ProjectToSurface::apply`].
@@ -264,7 +265,8 @@ impl Deformer {
             (Self::Project(_, target), ObjectKind::ProjectToSurface { target: Some(node), .. }) => {
                 let shape = scene.get(*node).and_then(|n| match &*n.data.kind_at(frame) {
                     ObjectKind::Polygon { mesh, .. } => Some(TargetShape::Mesh(mesh.clone())),
-                    kind => crate::generator::editable_mesh_exists(kind).then(|| TargetShape::Primitive(kind.clone())),
+                    kind => crate::generator::editable_mesh_exists(kind)
+                        .then(|| TargetShape::Primitive(Box::new(kind.clone()))),
                 });
                 *target = shape.map(|shape| Target {
                     shape,

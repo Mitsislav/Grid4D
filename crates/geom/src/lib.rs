@@ -40,6 +40,7 @@ pub mod primitives;
 pub mod reduce;
 pub mod selection;
 pub mod soft;
+pub mod spacing;
 pub mod spline;
 pub mod spline_boolean;
 pub mod subdivision;

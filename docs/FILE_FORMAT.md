@@ -134,6 +134,15 @@ The `kind` of an object, by its `type`:
 | `boolean` | Version 6: `mode` (`union`, `subtract`, `intersect`, `without`; `subtract` when absent), `merge_faces`, `select_cut_edges` (true when absent), `weld` (cm, 0 – 100; 0.01 when absent). Its first two children are its inputs, each with its own children |
 | `cloner` | `layout` (below), `object` (index, Object mode's surface; none), `effectors` (indices; `[]`), `clones`: `iterate` (default), `random`; `seed`; `reset_coordinates` (true) |
 | `plain_effector`, `random_effector` | `strength` (fraction); `position`, `scale` (fraction), `rotation`, `color` (each optional: off when absent); `uniform_scale` (false); `seed`. Version 7: `fields` (a field list, below; empty when absent: it works everywhere); `weight` (0; added to the clones' weights), `visibility`: `unchanged` (default), `hide`, `show`. Up to version 6: `falloff` (default Infinite): `shape` (`infinite`, `sphere`, `box`, `linear`), `size`, `soft` — read from a version 6 file as `fields` (see *Version 7 and version 6*), never written |
+| `picture_effector` | Version 7: `effector` (the shared settings, as a `plain_effector`'s fields); `mapping`: `uv` (default), `flat`; `channel`: `luminance` (default), `red`, `green`, `blue`, `alpha`; `size` ([width, height] cm, Flat); `picture_color`; `texture` (by index into `textures`; none) |
+| `formula_effector` | Version 7: `effector`; `formula` (the field language's text); `frequency` (1) |
+| `step_effector` | Version 7: `effector`; `curve` (`linear`, `smooth`, `ease_in`, `ease_out`); `reverse` (false) |
+| `time_effector` | Version 7: `effector` |
+| `look_at_effector` | Version 7: `effector`; `up`: `y` (default), `z`; `reverse` (false); `target` (an object by index; none: the effector itself) |
+| `spacing_effector` | Version 7: `effector`; `mode`: `push` (default), `scale`, `hide`; `radius` (cm); `iterations` (at most 100) |
+| `volume_effector` | Version 7: `effector`; `outside` (false); `object` (by index) |
+| `along_spline_effector` | Version 7: `effector`; `mode`: `by_index` (default), `by_value`; `start` (0), `end` (1); `align`; `spline` (by index) |
+| `copy_from_effector` | Version 7: `effector`; `mode`: `placement` (default), `placement_and_color`; `offset` (clones, 0); `source` (a Cloner by index) |
 | `field` | Version 7: `field` — a field (see *Version 7 and version 6*); `texture` (a Picture field's, by index into `textures`; none when absent) |
 | `bend` | `size`, `strength`, `angle` (0), `keep_length` (false), `origin`: `bottom` (default), `center_c`, `center_s`, `top`; `mode` |
 | `twist` | `size`, `angle`, `mode` |
@@ -351,6 +360,7 @@ its meaning — and only adds to it. What it adds (Grid4D 1.4, Phase 18):
 | the kind `field` (a field object); the effectors' `fields` (a field list) in place of `falloff` | step 18.2 |
 | the kind `point_offsets` (`strength`; `offsets`, an [x, y, z] per point, cm; absent: none); the tag `vertex_map`; a field layer's `map` (a Vertex Map of the sampled object, by name); an object's `fields` (a deformer's field list); the field `type` `picture` (`projection`: `flat`, `cylindrical`, `spherical`; `extent` [width, height] cm; `tiling`, `offset` [U, V]) and a `field` object's `texture` (by index into `textures`) | step 18.3 |
 | the Cloner layout `mode`s `along_spline` and `honeycomb`, the `object` layout's distribution `surface` (with `count`, `seed`); the tag `clone_selection`; the effectors' `weight` and `visibility` (an effector's field layer `map` names a Clone Selection) | step 18.4 |
+| the kinds `picture_effector`, `formula_effector`, `step_effector`, `time_effector`, `look_at_effector`, `spacing_effector`, `volume_effector`, `along_spline_effector`, `copy_from_effector` | step 18.5 |
 
 A version 6 file is read as a version 7 file with the version number
 changed, minus any field this table lists; a `type` or other value version 7

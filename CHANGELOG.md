@@ -38,6 +38,13 @@ effectors, Matrix, Text Clones, Fracture, Trails).
   picked by hand in the view; an effector's Clone Selection layer limits it
   to them. Effectors can add **weight** to clones and **hide** or show them;
   a Formula field reads each clone's place in the layout (`u`, `v`).
+- **Effectors** — nine more: **Picture** (a texture says how much, and can
+  colour the clones), **Formula**, **Step** (more on each next clone),
+  **Time** (keeps turning or moving without keys), **Look At**, **Spacing**
+  (pushes crowded clones apart, shrinks or hides them), **Volume** (only
+  inside an object), **Along Spline** and **Copy From** (another Cloner's
+  placements). Each works through its fields and Clone Selections like the
+  Plain effector.
 - **Files** — documents are saved in `.g4d` format version 7, which holds
   field objects and effectors' field lists; Grid4D 1.4's features add to it
   until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3

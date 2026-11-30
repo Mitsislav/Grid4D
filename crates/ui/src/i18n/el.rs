@@ -107,6 +107,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Adaptive", "Προσαρμοστική"),
     ("Add", "Πρόσθεση"),
     ("Add All Takes", "Προσθήκη όλων των takes"),
+    (
+        "Add Along Spline effector: moves the clones onto a spline",
+        "Προσθήκη επιδραστή Κατά μήκος spline: μετακινεί τους κλώνους πάνω σε ένα spline",
+    ),
     ("Add Arc", "Προσθήκη Τόξου"),
     (
         "Add Bend (Shift: under the selected object, fitted to it)",
@@ -132,6 +136,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Προσθήκη Κλωνοποιητή: επαναλαμβάνει τα παιδιά του (Alt: γύρω από το επιλεγμένο αντικείμενο)",
     ),
     ("Add Cone", "Προσθήκη Κώνου"),
+    (
+        "Add Copy From effector: gives the clones another Cloner's placements",
+        "Προσθήκη επιδραστή Αντιγραφή από: δίνει στους κλώνους τις θέσεις ενός άλλου Κλωνοποιητή",
+    ),
     ("Add Cube", "Προσθήκη Κύβου"),
     ("Add Current Document", "Προσθήκη τρέχοντος εγγράφου"),
     ("Add Cylinder", "Προσθήκη Κυλίνδρου"),
@@ -164,6 +172,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Follow Spline: lays an object along a spline (Shift: under the selected object)",
         "Προσθήκη Ακολούθησης καμπύλης: απλώνει ένα αντικείμενο κατά μήκος μιας καμπύλης (Shift: κάτω από το επιλεγμένο αντικείμενο)",
     ),
+    (
+        "Add Formula effector: a formula says how much each clone changes",
+        "Προσθήκη επιδραστή Τύπος: ένας τύπος λέει πόσο αλλάζει κάθε κλώνος",
+    ),
     ("Add Helix", "Προσθήκη Έλικας"),
     (
         "Add Instance: shows the selected object again, without a copy",
@@ -183,8 +195,16 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Loft: a skin over its child splines (Alt: around the selected splines)",
         "Προσθήκη Loft: επιφάνεια πάνω από τις θυγατρικές καμπύλες (Alt: γύρω από τις επιλεγμένες καμπύλες)",
     ),
+    (
+        "Add Look At effector: turns the clones towards an object",
+        "Προσθήκη επιδραστή Στόχευση: στρέφει τους κλώνους προς ένα αντικείμενο",
+    ),
     ("Add Modifier", "Προσθήκη τροποποιητή"),
     ("Add Null", "Προσθήκη Κενού"),
+    (
+        "Add Picture effector: a picture says how much each clone changes",
+        "Προσθήκη επιδραστή Εικόνα: μια εικόνα λέει πόσο αλλάζει κάθε κλώνος",
+    ),
     (
         "Add Plain effector: moves, turns, scales the selected Cloner's clones",
         "Προσθήκη Απλού επιδραστή: μετακινεί, στρέφει, κλιμακώνει τους κλώνους του επιλεγμένου Κλωνοποιητή",
@@ -215,6 +235,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Smooth: evens out an object's points (Shift: under the selected object)",
         "Προσθήκη Εξομάλυνσης: εξισώνει τα σημεία ενός αντικειμένου (Shift: κάτω από το επιλεγμένο αντικείμενο)",
     ),
+    (
+        "Add Spacing effector: keeps clones from crowding",
+        "Προσθήκη επιδραστή Απόσταση: εμποδίζει τους κλώνους να στριμώχνονται",
+    ),
     ("Add Sphere", "Προσθήκη Σφαίρας"),
     ("Add Spline", "Προσθήκη Καμπύλης"),
     (
@@ -226,6 +250,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Προσθήκη Boolean καμπυλών: οι καμπύλες-παιδιά του συνδυασμένες ως επίπεδα σχήματα (Alt: γύρω από τις επιλεγμένες καμπύλες)",
     ),
     ("Add Star", "Προσθήκη Αστεριού"),
+    (
+        "Add Step effector: each clone changes more than the one before",
+        "Προσθήκη επιδραστή Βήμα: κάθε κλώνος αλλάζει περισσότερο από τον προηγούμενο",
+    ),
     (
         "Add Subdivision Surface (Alt: around the selected object)",
         "Προσθήκη Επιφάνειας υποδιαίρεσης (Alt: γύρω από το επιλεγμένο αντικείμενο)",
@@ -245,6 +273,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Add Text", "Προσθήκη Κειμένου"),
     ("Add Textures", "Προσθήκη υφών"),
+    (
+        "Add Time effector: the clones keep changing as time runs",
+        "Προσθήκη επιδραστή Χρόνος: οι κλώνοι αλλάζουν συνεχώς καθώς τρέχει ο χρόνος",
+    ),
     ("Add Torus", "Προσθήκη Τόρου"),
     (
         "Add Twist (Shift: under the selected object, fitted to it)",
@@ -252,6 +284,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Add User Data…", "Προσθήκη δεδομένων χρήστη…"),
     ("Add Vertex Map", "Προσθήκη Vertex Map"),
+    (
+        "Add Volume effector: changes the clones inside an object",
+        "Προσθήκη επιδραστή Όγκος: αλλάζει τους κλώνους μέσα σε ένα αντικείμενο",
+    ),
     (
         "Add Wrap: lays a flat object round a cylinder or a sphere (Shift: under the selected object)",
         "Προσθήκη Περιτύλιξης: τυλίγει ένα επίπεδο αντικείμενο γύρω από κύλινδρο ή σφαίρα (Shift: κάτω από το επιλεγμένο αντικείμενο)",
@@ -443,6 +479,12 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Bump", "Ανάγλυφο"),
     ("Bump Height", "Ύψος αναγλύφου"),
     ("Bump Texture", "Υφή αναγλύφου"),
+    ("By Index", "Κατά αριθμό"),
+    (
+        "By Index spreads the clones along the spline; By Value puts each where its fields' value says",
+        "Το Κατά αριθμό απλώνει τους κλώνους κατά μήκος του spline· το Κατά τιμή βάζει τον καθένα εκεί που λέει η τιμή των πεδίων του",
+    ),
+    ("By Value", "Κατά τιμή"),
     ("Cache Memory", "Μνήμη αποθήκευσης"),
     ("Camera", "Κάμερα"),
     ("Cameras", "Κάμερες"),
@@ -470,6 +512,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Changed but not recorded: dropped when the frame changes · click: set a key · Shift+Ctrl+click: delete the track",
         "Αλλαγμένο χωρίς καταγραφή: χάνεται όταν αλλάξει το καρέ · κλικ: κλειδί · Shift+Ctrl+κλικ: διαγραφή του καναλιού",
     ),
+    ("Channel", "Κανάλι"),
     ("Child 1: profile; child 2: path", "Παιδί 1: προφίλ· παιδί 2: διαδρομή"),
     ("Children Together", "Τα παιδιά μαζί"),
     (
@@ -516,8 +559,16 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Click: set a key at the current frame", "Κλικ: κλειδί στο τρέχον καρέ"),
     ("Clone Selection", "Επιλογή κλώνων"),
     ("Clone Selection “{0}”", "Επιλογή κλώνων «{0}»"),
+    (
+        "Clone i takes the source Cloner's clone i + Offset; the source must come before it in the Object Manager",
+        "Ο κλώνος i παίρνει τον κλώνο i + Μετατόπιση του Κλωνοποιητή-πηγής· η πηγή πρέπει να βρίσκεται πριν από αυτόν στη Διαχείριση αντικειμένων",
+    ),
     ("Cloner", "Κλωνοποιητής"),
     ("Clones", "Κλώνοι"),
+    (
+        "Clones closer than twice the radius are pushed apart, shrunk or hidden",
+        "Οι κλώνοι που απέχουν λιγότερο από τη διπλάσια ακτίνα απομακρύνονται, μικραίνουν ή κρύβονται",
+    ),
     ("Clones repeat its children", "Οι κλώνοι επαναλαμβάνουν τα παιδιά του"),
     ("Close", "Κλείσιμο"),
     ("Close Spline", "Κλείσιμο καμπύλης"),
@@ -583,6 +634,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Τα αντίγραφα στέκονται κάθετα στην επιφάνεια",
     ),
     ("Copy", "Αντιγραφή"),
+    ("Copy From", "Αντιγραφή από"),
     ("Could Not Export", "Η εξαγωγή απέτυχε"),
     ("Could Not Merge File", "Η συγχώνευση του αρχείου απέτυχε"),
     ("Could Not Open Document", "Το έγγραφο δεν άνοιξε"),
@@ -631,6 +683,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Current State to Object", "Τρέχουσα κατάσταση σε αντικείμενο"),
     ("Current frame", "Τρέχον καρέ"),
     ("Curvature", "Καμπυλότητα"),
+    ("Curve", "Καμπύλη"),
     ("Custom", "Προσαρμοσμένο"),
     ("Custom Density", "Προσαρμοσμένη πυκνότητα"),
     ("Custom Mass", "Προσαρμοσμένη μάζα"),
@@ -1212,6 +1265,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Linear Interpolation", "Γραμμική παρεμβολή"),
     ("Linear Pre-Subdivision", "Γραμμική προϋποδιαίρεση"),
     ("Lines", "Γραμμές"),
+    ("Link", "Σύνδεση"),
     ("Linking", "Σύνδεση"),
     (
         "Live / Rectangle Selection tool",
@@ -1236,6 +1290,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Κλειδωμένο: δεν επιλέγεται ούτε μετακινείται στις προβολές",
     ),
     ("Loft", "Loft"),
+    ("Look At", "Στόχευση"),
     (
         "Look along the active object's −Z axis (e.g. to aim a light)",
         "Θέαση κατά τον άξονα −Z του ενεργού αντικειμένου (π.χ. για στόχευση φωτός)",
@@ -1274,6 +1329,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Loop/Path Cut: in a component mode, hover an edge of a polygon object and click to cut",
         "Κοπή βρόχου/διαδρομής: σε λειτουργία στοιχείων, περάστε πάνω από ακμή πολυγωνικού αντικειμένου και κάντε κλικ για κοπή",
     ),
+    ("Luminance", "Φωτεινότητα"),
     ("Main", "Κύριο"),
     (
         "Main is the scene as it is. Make a take active to record changes in it.",
@@ -1516,6 +1572,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Not used: another sky or environment is above it.",
         "Δεν χρησιμοποιείται: άλλος ουρανός ή περιβάλλον είναι πιο πάνω.",
     ),
+    (
+        "Nothing on the first clone, the full change on the last",
+        "Τίποτα στον πρώτο κλώνο, όλη η αλλαγή στον τελευταίο",
+    ),
     ("Nothing selected", "Τίποτα επιλεγμένο"),
     ("Null", "Κενό"),
     ("Number", "Αριθμός"),
@@ -1596,6 +1656,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Outer Offset", "Εξωτερική μετατόπιση"),
     ("Outer Radius", "Εξωτερική ακτίνα"),
     ("Output", "Έξοδος"),
+    ("Outside", "Έξω"),
     ("Overlay", "Επικάλυψη"),
     ("Overrides", "Παρακάμψεις"),
     ("Own File", "Δικό του αρχείο"),
@@ -1631,6 +1692,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Phong Angle", "Γωνία Phong"),
     ("Picture", "Εικόνα"),
     ("Picture Channel", "Κανάλι εικόνας"),
+    ("Picture Color", "Χρώμα εικόνας"),
     ("Picture Field", "Πεδίο εικόνας"),
     ("Picture Only", "Μόνο η εικόνα"),
     ("Picture Viewer", "Προβολή Εικόνων"),
@@ -1644,6 +1706,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Pipe Radius", "Ακτίνα σωλήνα"),
     ("Pipe Segments", "Τμήματα σωλήνα"),
     ("Pitch", "Κλίση"),
+    ("Placement", "Τοποθέτηση"),
+    ("Placement and Color", "Τοποθέτηση και χρώμα"),
     ("Plain", "Απλός"),
     ("Plane", "Επίπεδο"),
     ("Plane Cut", "Κοπή με επίπεδο"),
@@ -1740,6 +1804,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Pulls its parent's subtree onto the target",
         "Τραβά το υποδέντρο του γονέα του πάνω στον στόχο",
     ),
+    ("Push", "Ώθηση"),
     (
         "Put every lattice point back on its grid",
         "Επαναφορά κάθε σημείου του πλέγματος στη θέση του",
@@ -2399,6 +2464,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Η κάμερα μέσα από την οποία βλέπουν οι αποδόσεις αυτής της λήψης",
     ),
     (
+        "The change applies once per second of the animation: a rotation of 90° turns the clones a quarter each second",
+        "Η αλλαγή εφαρμόζεται μία φορά ανά δευτερόλεπτο της κίνησης: μια περιστροφή 90° γυρίζει τους κλώνους κατά ένα τέταρτο κάθε δευτερόλεπτο",
+    ),
+    (
         "The deformed object's Vertex Map of this name; without one: everywhere",
         "Το Vertex Map αυτού του ονόματος του αντικειμένου που παραμορφώνεται· χωρίς αυτό: παντού",
     ),
@@ -2416,6 +2485,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Το έγγραφο δεν έχει take με όνομα {0}",
     ),
     ("The file contains no objects.", "Το αρχείο δεν περιέχει αντικείμενα."),
+    (
+        "The formula's value (0 – 1) scales the change; x, y, z are in the effector's space",
+        "Η τιμή του τύπου (0 – 1) κλιμακώνει την αλλαγή· τα x, y, z είναι στον χώρο του επιδραστή",
+    ),
     (
         "The gizmo's centre (or the tweaked element) snaps while you move it",
         "Το κέντρο του gizmo (ή το στοιχείο που σύρεται) έλκεται όσο το μετακινείτε",
@@ -2454,6 +2527,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "The object turns its forward axis (−Z) towards the target; Pitch off keeps it level",
         "Το αντικείμενο στρέφει τον μπροστινό άξονά του (−Z) προς τον στόχο· χωρίς Κλίση μένει οριζόντιο",
+    ),
+    (
+        "The picture whose brightness scales the change",
+        "Η εικόνα της οποίας η φωτεινότητα κλιμακώνει την αλλαγή",
     ),
     (
         "The plugin “{0}” is not installed: this object keeps its values and saves them unchanged.",
@@ -2544,6 +2621,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Tiling", "Επανάληψη"),
     ("Tiling U", "Επανάληψη U"),
     ("Tiling V", "Επανάληψη V"),
+    ("Time", "Χρόνος"),
     ("Time Scale", "Κλίμακα χρόνου"),
     ("Timeline", "Χρονολόγιο"),
     (
@@ -2575,6 +2653,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Tube", "Σωλήνας"),
     ("Turbidity", "Θολότητα"),
     (
+        "Turns each clone's Z towards the target (none: the effector itself)",
+        "Στρέφει τον άξονα Z κάθε κλώνου προς τον στόχο (χωρίς στόχο: προς τον ίδιο τον επιδραστή)",
+    ),
+    (
         "Turns each copy about its up axis by up to this much either way",
         "Στρέφει κάθε αντίγραφο γύρω από τον κατακόρυφο άξονά του έως τόσο προς κάθε πλευρά",
     ),
@@ -2596,6 +2678,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "UV Editor: click or drag a frame to select · Shift adds · Ctrl removes · double-click an island · Move / Scale / Rotate drag the handle · wheel zooms · middle drag pans · H / S frame",
         "Επεξεργαστής UV: κλικ ή πλαίσιο για επιλογή · Shift προσθέτει · Ctrl αφαιρεί · διπλό κλικ σε νησί · Μετακίνηση / Κλιμάκωση / Περιστροφή σύροντας τη λαβή · ροδέλα για ζουμ · μεσαίο κουμπί για μετατόπιση · H / S πλαισίωση",
+    ),
+    (
+        "UV: each clone reads the picture at its place in the Cloner's layout; Flat: straight down the effector's Z",
+        "UV: κάθε κλώνος διαβάζει την εικόνα στη θέση του στη διάταξη του Κλωνοποιητή· Επίπεδη: κατευθείαν κατά τον άξονα Z του επιδραστή",
     ),
     ("Unchanged", "Αμετάβλητη"),
     ("Undo", "Αναίρεση"),
@@ -2732,6 +2818,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Within Box", "Μέσα στο κουτί"),
     ("Without", "Χωρίς"),
+    (
+        "Works on the clones inside the object's surface (it should be closed: holes let the outside in)",
+        "Δρα στους κλώνους μέσα στην επιφάνεια του αντικειμένου (πρέπει να είναι κλειστή: οι τρύπες αφήνουν το έξω να μπει)",
+    ),
     (
         "Works on the points, edges or polygons of a polygon object",
         "Δουλεύει στα σημεία, τις ακμές ή τα πολύγωνα ενός πολυγωνικού αντικειμένου",

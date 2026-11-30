@@ -307,6 +307,357 @@ pub(crate) const fn splitmix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+// ---------------------------------------------------------------------------
+// Effectors 2 (step 18.5, `docs/reference/mograph-effectors-2.md`): the
+// settings of the nine new effectors beside the shared [`Effector`] ones,
+// and the maths each adds. Links to other objects are the scene's business.
+
+/// The channel of its picture a Picture effector reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PictureChannel {
+    #[default]
+    Luminance,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+}
+
+impl PictureChannel {
+    pub const ALL: [Self; 5] = [Self::Luminance, Self::Red, Self::Green, Self::Blue, Self::Alpha];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Luminance => "Luminance",
+            Self::Red => "Red",
+            Self::Green => "Green",
+            Self::Blue => "Blue",
+            Self::Alpha => "Alpha",
+        }
+    }
+
+    /// The channel of a linear RGBA colour.
+    #[must_use]
+    pub fn of(self, rgba: [f32; 4]) -> f32 {
+        match self {
+            Self::Luminance => 0.2126 * rgba[0] + 0.7152 * rgba[1] + 0.0722 * rgba[2],
+            Self::Red => rgba[0],
+            Self::Green => rgba[1],
+            Self::Blue => rgba[2],
+            Self::Alpha => rgba[3],
+        }
+    }
+}
+
+/// Where a Picture effector reads its picture for a clone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PictureMapping {
+    /// At the clone's UV (its place in the Cloner's layout).
+    #[default]
+    Uv,
+    /// Projected straight down the effector's Z onto its XY plane, the
+    /// picture covering [`PictureEffector::size`] centred on it.
+    Flat,
+}
+
+impl PictureMapping {
+    pub const ALL: [Self; 2] = [Self::Uv, Self::Flat];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Uv => "UV",
+            Self::Flat => "Flat",
+        }
+    }
+}
+
+/// A Picture effector's own settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PictureEffector {
+    pub mapping: PictureMapping,
+    pub channel: PictureChannel,
+    /// Flat: the picture's width and height in the effector's space (cm).
+    pub size: glam::Vec2,
+    /// The clones take the picture's colour (as strongly as it works).
+    pub use_picture_color: bool,
+}
+
+impl Default for PictureEffector {
+    fn default() -> Self {
+        Self {
+            mapping: PictureMapping::Uv,
+            channel: PictureChannel::Luminance,
+            size: glam::Vec2::splat(400.0),
+            use_picture_color: true,
+        }
+    }
+}
+
+impl PictureEffector {
+    /// Where a clone at `local` (in the effector's space) with layout UV `uv`
+    /// reads the picture.
+    #[must_use]
+    pub fn uv(&self, local: Vec3, uv: glam::Vec2) -> glam::Vec2 {
+        match self.mapping {
+            PictureMapping::Uv => uv,
+            PictureMapping::Flat => {
+                let size = self.size.max(glam::Vec2::splat(1e-3));
+                // u right along X, v down: Y up the picture.
+                glam::Vec2::new(local.x / size.x + 0.5, 0.5 - local.y / size.y)
+            }
+        }
+    }
+}
+
+/// A Step effector's own settings: clone `i` of `n` works at `curve(i / (n −
+/// 1))`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StepEffector {
+    pub curve: Interpolation,
+    /// From the last clone to the first instead.
+    pub reverse: bool,
+}
+
+impl StepEffector {
+    /// How strongly it works on clone `index` of `count`.
+    #[must_use]
+    pub fn value(&self, index: usize, count: usize) -> f32 {
+        let t = if count > 1 {
+            index as f32 / (count - 1) as f32
+        } else {
+            0.0
+        };
+        self.curve.apply(if self.reverse { 1.0 - t } else { t })
+    }
+}
+
+/// The world axis a Look At effector keeps each clone's Y towards.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LookUp {
+    #[default]
+    Y,
+    Z,
+}
+
+impl LookUp {
+    pub const ALL: [Self; 2] = [Self::Y, Self::Z];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Y => "Y",
+            Self::Z => "Z",
+        }
+    }
+}
+
+/// A Look At effector's own settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LookAt {
+    pub up: LookUp,
+    /// The clone's −Z points at the target (else its +Z).
+    pub reverse: bool,
+}
+
+impl LookAt {
+    /// The turn that points a clone at `from` towards `target` (its Z, or
+    /// −Z reversed), its Y towards the up axis; `None` when they meet.
+    #[must_use]
+    pub fn rotation(&self, from: Vec3, target: Vec3) -> Option<Quat> {
+        let mut z = (target - from).normalize_or_zero();
+        if z == Vec3::ZERO {
+            return None;
+        }
+        if self.reverse {
+            z = -z;
+        }
+        let up = match self.up {
+            LookUp::Y => Vec3::Y,
+            LookUp::Z => Vec3::Z,
+        };
+        let mut x = up.cross(z).normalize_or_zero();
+        if x == Vec3::ZERO {
+            x = z.any_orthonormal_vector();
+        }
+        let y = z.cross(x);
+        Some(Quat::from_mat3(&glam::Mat3::from_cols(x, y, z)).normalize())
+    }
+}
+
+/// What a Spacing effector does to clones that are too close.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SpacingMode {
+    /// Pushes them apart.
+    #[default]
+    Push,
+    /// Shrinks them until they would touch.
+    Scale,
+    /// Hides the later of each pair.
+    Hide,
+}
+
+impl SpacingMode {
+    pub const ALL: [Self; 3] = [Self::Push, Self::Scale, Self::Hide];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Push => "Push",
+            Self::Scale => "Scale",
+            Self::Hide => "Hide",
+        }
+    }
+}
+
+/// A Spacing effector's own settings (see [`crate::spacing`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spacing {
+    pub mode: SpacingMode,
+    /// Each clone's room: clones closer than twice it are too close (cm).
+    pub radius: f32,
+    /// Push: passes.
+    pub iterations: u32,
+}
+
+impl Default for Spacing {
+    fn default() -> Self {
+        Self {
+            mode: SpacingMode::Push,
+            radius: 25.0,
+            iterations: 10,
+        }
+    }
+}
+
+impl Spacing {
+    /// Most passes (each looks at every clone's neighbours).
+    pub const MAX_ITERATIONS: u32 = 100;
+}
+
+/// A Volume effector's own settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Volume {
+    /// Works on the clones outside the object (else inside).
+    pub outside: bool,
+}
+
+/// How an Along Spline effector picks where on the spline a clone goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AlongMode {
+    /// Clone `i` of `n` at `i / (n − 1)` of the way.
+    #[default]
+    ByIndex,
+    /// At the field list's value (the clone then goes all the way there).
+    ByValue,
+}
+
+impl AlongMode {
+    pub const ALL: [Self; 2] = [Self::ByIndex, Self::ByValue];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ByIndex => "By Index",
+            Self::ByValue => "By Value",
+        }
+    }
+}
+
+/// An Along Spline effector's own settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlongSplineEffector {
+    pub mode: AlongMode,
+    /// The part of the spline used (shares of its length, 0 – 1).
+    pub start: f32,
+    pub end: f32,
+    /// Each clone's Z along the spline, its Y up.
+    pub align: bool,
+}
+
+impl Default for AlongSplineEffector {
+    fn default() -> Self {
+        Self {
+            mode: AlongMode::ByIndex,
+            start: 0.0,
+            end: 1.0,
+            align: true,
+        }
+    }
+}
+
+impl AlongSplineEffector {
+    /// The share of the spline's length clone `index` of `count` goes to
+    /// (`value`: its field list's, for By Value).
+    #[must_use]
+    pub fn share(&self, index: usize, count: usize, value: f32) -> f32 {
+        let t = match self.mode {
+            AlongMode::ByIndex if count > 1 => index as f32 / (count - 1) as f32,
+            AlongMode::ByIndex => 0.0,
+            AlongMode::ByValue => value,
+        };
+        let (start, end) = (self.start.clamp(0.0, 1.0), self.end.clamp(0.0, 1.0));
+        start + (end - start) * t.clamp(0.0, 1.0)
+    }
+}
+
+/// What a Copy From effector takes from its source's clones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CopyMode {
+    #[default]
+    Placement,
+    PlacementAndColor,
+}
+
+impl CopyMode {
+    pub const ALL: [Self; 2] = [Self::Placement, Self::PlacementAndColor];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Placement => "Placement",
+            Self::PlacementAndColor => "Placement and Color",
+        }
+    }
+}
+
+/// A Copy From effector's own settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CopyFrom {
+    pub mode: CopyMode,
+    /// Clone `i` takes the source's clone `i + offset` (wrapping round the
+    /// source's count).
+    pub offset: i32,
+}
+
+impl CopyFrom {
+    /// The source clone clone `index` takes, of the source's `count`.
+    #[must_use]
+    pub fn source(&self, index: usize, count: usize) -> Option<usize> {
+        let count = i64::try_from(count).ok().filter(|&c| c > 0)?;
+        let at = i64::try_from(index).ok()? + i64::from(self.offset);
+        usize::try_from(at.rem_euclid(count)).ok()
+    }
+}
+
+/// `from` moved towards `to` by `amount` (0: `from`, 1: `to`): position and
+/// scale in a straight line, the turn along the shortest arc.
+#[must_use]
+pub fn blend_placement(from: Mat4, to: Mat4, amount: f32) -> Mat4 {
+    if amount == 0.0 {
+        return from;
+    }
+    let (s0, r0, t0) = from.to_scale_rotation_translation();
+    let (s1, r1, t1) = to.to_scale_rotation_translation();
+    let r1 = if r0.dot(r1) < 0.0 { -r1 } else { r1 };
+    Mat4::from_scale_rotation_translation(
+        s0.lerp(s1, amount),
+        r0.slerp(r1, amount.clamp(0.0, 1.0)).normalize(),
+        t0.lerp(t1, amount),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

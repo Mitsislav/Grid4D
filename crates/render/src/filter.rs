@@ -97,7 +97,7 @@ impl FilterItem {
             | ObjectKindTag::Smooth
             | ObjectKindTag::Explode | ObjectKindTag::PointOffsets
             | ObjectKindTag::Ffd => Some(Self::Deformer),
-            ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector => Some(Self::Effector),
+            ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector | ObjectKindTag::PictureEffector | ObjectKindTag::FormulaEffector | ObjectKindTag::StepEffector | ObjectKindTag::TimeEffector | ObjectKindTag::LookAtEffector | ObjectKindTag::SpacingEffector | ObjectKindTag::VolumeEffector | ObjectKindTag::AlongSplineEffector | ObjectKindTag::CopyFromEffector => Some(Self::Effector),
             ObjectKindTag::LinearField
             | ObjectKindTag::SphereField
             | ObjectKindTag::BoxField

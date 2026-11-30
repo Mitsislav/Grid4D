@@ -7,13 +7,13 @@ use glam::{Mat4, Vec2, Vec3};
 use grid4d_geom::{
     BitSet,
     cloner::{self, Layout},
-    effector::{Effector, Randoms},
+    effector::{AlongMode, CopyMode, Effector, Randoms, SpacingMode},
     field::{Resolved, ResolvedSource},
     spline::Polyline,
 };
 use grid4d_scene::{
-    Aabb, Components, LIGHT_MARKER_RADIUS, LayerId, LightDetails, LightShadow, LightType, MaterialId, MeshHandle,
-    MeshId, NodeId, ObjectKind, ObjectKindTag, Scene, SplineHandle, TagKind, Tags, WalkItem,
+    Aabb, Components, EffectorType, LIGHT_MARKER_RADIUS, LayerId, LightDetails, LightShadow, LightType, MaterialId,
+    MeshHandle, MeshId, NodeId, ObjectKind, ObjectKindTag, Scene, SplineHandle, TagKind, Tags, WalkItem,
 };
 
 use crate::{
@@ -567,7 +567,9 @@ impl EvaluatedScene {
                     deform::Deformer::of(&kind).map(CurveSource::Deformer)
                 }
                 kind if deform::is_deformer(kind) => deform::Deformer::of(kind).map(CurveSource::Deformer),
-                ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
+                ObjectKind::PlainEffector { fields, .. }
+                | ObjectKind::RandomEffector { fields, .. }
+                | ObjectKind::Effector { fields, .. } => {
                     Some(CurveSource::Effector(crate::curve::InlineShapes::of(fields)))
                 }
                 ObjectKind::Field { field, .. } => Some(CurveSource::Field(crate::curve::FieldOutline::of(field))),
@@ -1019,8 +1021,19 @@ struct Cloning {
     surfaces: HashMap<NodeId, (ObjectKind, MeshHandle)>,
     used: Vec<NodeId>,
     /// The current Cloner's effectors: settings, world → effector space,
-    /// Random, and its field list's resolved layers (a range of `layers`).
-    effects: Vec<(NodeId, Effector, Mat4, bool, std::ops::Range<usize>)>,
+    /// what it does, and its field list's resolved layers (a range of
+    /// `layers`).
+    effects: Vec<(NodeId, Effector, Mat4, Act, std::ops::Range<usize>)>,
+    /// Along Spline effectors' curves (world space; `Act::Along` ranges), a
+    /// curve's running lengths, the Spacing effector's buffers.
+    paths: Vec<Vec3>,
+    lengths: Vec<f32>,
+    spacing: grid4d_geom::spacing::Scratch,
+    factors: Vec<f32>,
+    /// Every Cloner built so far: its clones' final placements and colours
+    /// (`keep`, `tint`), for Copy From effectors.
+    finals: Vec<(Mat4, f32, [f32; 3])>,
+    final_ranges: Vec<(NodeId, std::ops::Range<usize>)>,
     /// The previewed effector's values per clone (empty: no preview here).
     shown: Vec<f32>,
     layers: Vec<Resolved>,
@@ -1036,6 +1049,48 @@ struct Cloning {
     /// A field list read the time in the last update (a moving noise, a
     /// formula of `t`): every frame needs a new evaluation.
     pub(crate) timed: bool,
+}
+
+/// What an effector does to the clones beside its shared settings, its links
+/// resolved for this evaluation (step 18.5).
+#[derive(Clone, Debug)]
+enum Act {
+    Plain,
+    Random,
+    /// Its picture (none: it does nothing).
+    Picture(
+        grid4d_geom::effector::PictureEffector,
+        Option<grid4d_geom::field::SharedGrey>,
+    ),
+    Step(grid4d_geom::effector::StepEffector),
+    Time,
+    /// The point the clones turn towards (world space).
+    LookAt(grid4d_geom::effector::LookAt, Vec3),
+    Spacing(grid4d_geom::effector::Spacing),
+    /// The mesh and the matrix from the world into its space.
+    Volume(MeshHandle, Mat4, bool),
+    /// Its curve in `paths`, closed or not.
+    Along(grid4d_geom::effector::AlongSplineEffector, std::ops::Range<usize>, bool),
+    /// The source's clones in `finals`.
+    Copy(grid4d_geom::effector::CopyFrom, std::ops::Range<usize>),
+    /// A missing link: nothing.
+    Nothing,
+}
+
+/// Whether `point` (world space) lies inside the closed mesh `mesh` placed by
+/// the inverse `to_mesh`: an odd number of crossings along a ray.
+fn inside(mesh: &MeshHandle, to_mesh: Mat4, point: Vec3) -> bool {
+    // An unusual direction, so rays seldom run along edges.
+    const DIRECTION: Vec3 = Vec3::new(0.573_462, 0.621_855, 0.533_413);
+    let dir = to_mesh.transform_vector3(DIRECTION);
+    let mut origin = to_mesh.transform_point3(point);
+    let mut crossings = 0u32;
+    for _ in 0..256 {
+        let Some(hit) = mesh.raycast(origin, dir) else { break };
+        crossings += 1;
+        origin += dir * (hit.t + 1e-3);
+    }
+    crossings % 2 == 1
 }
 
 /// A field value's preview colour: blue at 0 to yellow at 1 (linear RGB).
@@ -1140,8 +1195,16 @@ fn build_instances(
         scratch,
         timed,
         shown,
+        paths,
+        lengths,
+        spacing: spacing_scratch,
+        factors,
+        finals,
+        final_ranges,
     } = cloning;
     *timed = false;
+    finals.clear();
+    final_ranges.clear();
     order.clear();
     built.clear();
     nested.clear();
@@ -1154,7 +1217,9 @@ fn build_instances(
             order.push((node.depth, index));
         }
     }
-    order.sort_unstable_by_key(|&(depth, _)| std::cmp::Reverse(depth));
+    // Deepest first; at one depth in the order of the Object Manager (a
+    // Copy From effector reads Cloners built before its own).
+    order.sort_unstable_by_key(|&(depth, index)| (std::cmp::Reverse(depth), index));
     nested.extend(
         sources
             .iter()
@@ -1183,6 +1248,7 @@ fn build_instances(
         // their field lists.
         effects.clear();
         layers.clear();
+        paths.clear();
         for &id in effectors {
             let Some(node) = scene.get(id).filter(|n| n.data.enabled) else {
                 continue;
@@ -1195,10 +1261,70 @@ fn build_instances(
                 .iter()
                 .find(|n| n.id == id)
                 .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world);
-            let random = matches!(*effector_kind, ObjectKind::RandomEffector { .. });
             let start = layers.len();
             maps.clear();
             *timed |= resolve_fields(scene, (frame, pictures), nodes, fields, at, layers, maps);
+            let world_of = |target: NodeId| {
+                nodes
+                    .iter()
+                    .find(|n| n.id == target)
+                    .map_or_else(|| scene.world_matrix_at(target, frame), |n| n.world)
+            };
+            let act = match &*effector_kind {
+                ObjectKind::RandomEffector { .. } => Act::Random,
+                ObjectKind::Effector { effect, .. } => match effect {
+                    EffectorType::Picture { picture, texture } => {
+                        Act::Picture(*picture, texture.and_then(|t| pictures.grey(t)))
+                    }
+                    EffectorType::Formula(formula) => {
+                        // Its formula multiplies the list's value (or is
+                        // the value, alone).
+                        let field =
+                            grid4d_geom::field::Field::new(grid4d_geom::field::FieldKind::Formula(formula.clone()));
+                        *timed |= field.reads_time();
+                        layers.push(Resolved {
+                            source: ResolvedSource::Field(field, None),
+                            blend: if layers.len() == start {
+                                grid4d_geom::field::Blend::Normal
+                            } else {
+                                grid4d_geom::field::Blend::Multiply
+                            },
+                            opacity: 1.0,
+                        });
+                        Act::Plain
+                    }
+                    EffectorType::Step(step) => Act::Step(*step),
+                    EffectorType::Time => {
+                        *timed = true;
+                        Act::Time
+                    }
+                    EffectorType::LookAt { look, target } => Act::LookAt(
+                        *look,
+                        target.map_or(at.w_axis.truncate(), |t| world_of(t).w_axis.truncate()),
+                    ),
+                    EffectorType::Spacing(spacing) => Act::Spacing(*spacing),
+                    EffectorType::Volume { volume, object } => object
+                        .and_then(|target| {
+                            used.push(target);
+                            surface_of(scene, frame, nodes, meshes, surfaces, target)
+                        })
+                        .map_or(Act::Nothing, |(mesh, world)| {
+                            Act::Volume(mesh, world.inverse(), volume.outside)
+                        }),
+                    EffectorType::AlongSpline { along, spline } => {
+                        let from = paths.len();
+                        let closed = spline.and_then(|target| {
+                            curve_into(scene, frame, (nodes, curves), target, Mat4::IDENTITY, curve)
+                        });
+                        paths.extend_from_slice(curve);
+                        closed.map_or(Act::Nothing, |closed| Act::Along(*along, from..paths.len(), closed))
+                    }
+                    EffectorType::CopyFrom { copy, source } => source
+                        .and_then(|s| final_ranges.iter().find(|(id, _)| *id == s))
+                        .map_or(Act::Nothing, |(_, range)| Act::Copy(*copy, range.clone())),
+                },
+                _ => Act::Plain,
+            };
             // Clone Selection layers: 1 on the Cloner's selected clones (a
             // missing selection stays 1 everywhere).
             for (place, name) in maps.drain(..) {
@@ -1206,7 +1332,7 @@ fn build_instances(
                     layer.source = ResolvedSource::Selection(selection.clones.clone());
                 }
             }
-            effects.push((id, *effector, at.inverse(), random, start..layers.len()));
+            effects.push((id, *effector, at.inverse(), act, start..layers.len()));
         }
         let inverse = world.inverse();
         // Object mode: the object's shape, in the Cloner's space; Along
@@ -1252,13 +1378,90 @@ fn build_instances(
             uvs,
         };
         shown.clear();
-        for (id, effector, to_effector, random, range) in effects.iter() {
+        let count = clones.len();
+        for (id, effector, to_effector, act, range) in effects.iter() {
+            if matches!(act, Act::Nothing) {
+                continue;
+            }
             points.clear();
             points.extend(clones.iter().map(|c| to_effector.transform_point3(c.w_axis.truncate())));
             grid4d_geom::field::sample(&layers[range.clone()], points, context, values, scratch);
+            // What scales the list's value besides it: a picture's channel,
+            // the step's curve, being inside the volume.
+            match act {
+                Act::Picture(picture, image) => {
+                    for ((value, &local), uv) in values.iter_mut().zip(points.iter()).zip(uvs.iter()) {
+                        *value *= image.as_ref().map_or(0.0, |image| {
+                            picture
+                                .channel
+                                .of(image.0.colour(picture.uv(local, *uv)))
+                                .clamp(0.0, 1.0)
+                        });
+                    }
+                }
+                Act::Step(step) => {
+                    for (index, value) in values.iter_mut().enumerate() {
+                        *value *= step.value(index, count);
+                    }
+                }
+                Act::Volume(mesh, to_mesh, outside) => {
+                    for (value, clone) in values.iter_mut().zip(clones.iter()) {
+                        if inside(mesh, *to_mesh, clone.w_axis.truncate()) == *outside {
+                            *value = 0.0;
+                        }
+                    }
+                }
+                Act::Plain
+                | Act::Random
+                | Act::Time
+                | Act::LookAt(..)
+                | Act::Spacing(_)
+                | Act::Along(..)
+                | Act::Copy(..)
+                | Act::Nothing => {}
+            }
             if preview == Some(*id) {
                 shown.clone_from(values);
             }
+            // Spacing looks at all the clones at once.
+            if let Act::Spacing(spacing) = act {
+                points.clear();
+                points.extend(clones.iter().map(|c| c.w_axis.truncate()));
+                for value in values.iter_mut() {
+                    *value = (*value * effector.strength).clamp(0.0, 1.0);
+                }
+                match spacing.mode {
+                    SpacingMode::Push => {
+                        grid4d_geom::spacing::push(points, values, spacing.radius, spacing.iterations, spacing_scratch);
+                        for (clone, &p) in clones.iter_mut().zip(points.iter()) {
+                            clone.w_axis = p.extend(1.0);
+                        }
+                    }
+                    SpacingMode::Scale => {
+                        grid4d_geom::spacing::shrink(points, spacing.radius, spacing_scratch, factors);
+                        for ((clone, &factor), &amount) in clones.iter_mut().zip(factors.iter()).zip(values.iter()) {
+                            *clone *= Mat4::from_scale(Vec3::splat(1.0 + (factor - 1.0) * amount));
+                        }
+                    }
+                    SpacingMode::Hide => grid4d_geom::spacing::thin_out(
+                        points,
+                        spacing.radius,
+                        |i| values.get(i).is_some_and(|&v| v > 0.5),
+                        spacing_scratch,
+                        visible,
+                    ),
+                }
+            }
+            // An Along Spline effector's curve, measured once.
+            let path = match act {
+                Act::Along(_, range, closed) => {
+                    let path = &paths[range.clone()];
+                    cloner::curve_lengths(path, *closed, lengths);
+                    path
+                }
+                _ => &[],
+            };
+            let mut up = Vec3::Y;
             for (number, (((clone, value), (keep, tint)), (weight, visible))) in clones
                 .iter_mut()
                 .zip(values.iter())
@@ -1266,7 +1469,15 @@ fn build_instances(
                 .zip(weight.iter_mut().zip(visible.iter_mut()))
                 .enumerate()
             {
-                let amount = effector.strength * *value;
+                // Along Spline by value goes where the value says, fully.
+                let by_value = matches!(act, Act::Along(along, ..) if along.mode == AlongMode::ByValue);
+                let amount = if by_value {
+                    effector.strength
+                } else if matches!(act, Act::Spacing(_)) {
+                    *value
+                } else {
+                    effector.strength * *value
+                };
                 if amount == 0.0 {
                     continue;
                 }
@@ -1274,15 +1485,69 @@ fn build_instances(
                     *weight = (*weight + effector.weight * amount).clamp(0.0, 1.0);
                 }
                 *visible = effector.visibility.apply(*visible, amount);
-                let randoms = if *random {
-                    Randoms::of(effector.seed, u32::try_from(number).unwrap_or(u32::MAX))
+                let index = u32::try_from(number).unwrap_or(u32::MAX);
+                let randoms = if matches!(act, Act::Random) {
+                    Randoms::of(effector.seed, index)
                 } else {
                     Randoms::NONE
                 };
-                *clone *= effector.offset(amount, &randoms);
+                let mut colour = effector.tint(&randoms);
+                match act {
+                    Act::Plain | Act::Random | Act::Step(_) | Act::Volume(..) => {
+                        *clone *= effector.offset(amount, &randoms);
+                    }
+                    Act::Picture(picture, image) => {
+                        *clone *= effector.offset(amount, &randoms);
+                        if picture.use_picture_color
+                            && let Some(image) = image
+                        {
+                            let local = to_effector.transform_point3(clone.w_axis.truncate());
+                            let uv = uvs.get(number).copied().unwrap_or(Vec2::ZERO);
+                            let rgba = image.0.colour(picture.uv(local, uv));
+                            colour = [rgba[0], rgba[1], rgba[2]];
+                        }
+                    }
+                    Act::Time => *clone *= effector.offset(amount * seconds, &randoms),
+                    Act::LookAt(look, target) => {
+                        let (scale, turn, at) = clone.to_scale_rotation_translation();
+                        if let Some(towards) = look.rotation(at, *target) {
+                            let towards = if turn.dot(towards) < 0.0 { -towards } else { towards };
+                            let turn = turn.slerp(towards, amount.clamp(0.0, 1.0)).normalize();
+                            *clone = Mat4::from_scale_rotation_translation(scale, turn, at);
+                        }
+                    }
+                    Act::Along(along, _, _) => {
+                        let share = along.share(number, count, *value);
+                        if let Some((at, tangent)) = cloner::curve_point(path, lengths, share) {
+                            let (scale, turn, _) = clone.to_scale_rotation_translation();
+                            let turn = if along.align {
+                                cloner::along_frame(tangent, &mut up)
+                            } else {
+                                turn
+                            };
+                            let target = Mat4::from_scale_rotation_translation(scale, turn, at);
+                            *clone = grid4d_geom::effector::blend_placement(*clone, target, amount.clamp(0.0, 1.0));
+                        }
+                    }
+                    Act::Copy(copy, range) => {
+                        if let Some((target, source_keep, source_tint)) = copy
+                            .source(number, range.len())
+                            .and_then(|i| finals.get(range.start + i))
+                        {
+                            *clone = grid4d_geom::effector::blend_placement(*clone, *target, amount.clamp(0.0, 1.0));
+                            if copy.mode == CopyMode::PlacementAndColor {
+                                let w = amount.clamp(0.0, 1.0);
+                                *keep = *keep * (1.0 - w) + source_keep * w;
+                                for (t, s) in tint.iter_mut().zip(source_tint) {
+                                    *t = *t * (1.0 - w) + s * w;
+                                }
+                            }
+                        }
+                    }
+                    Act::Spacing(_) | Act::Nothing => {}
+                }
                 if effector.use_color {
                     let w = amount.clamp(0.0, 1.0);
-                    let colour = effector.tint(&randoms);
                     *keep *= 1.0 - w;
                     for (t, c) in tint.iter_mut().zip(colour) {
                         *t = *t * (1.0 - w) + c * w;
@@ -1382,6 +1647,14 @@ fn build_instances(
             }
         }
         built.push((owner, first, instances.len()));
+        let from = finals.len();
+        finals.extend(
+            clones
+                .iter()
+                .zip(keep.iter().zip(tint.iter()))
+                .map(|(&m, (&k, &t))| (m, k, t)),
+        );
+        final_ranges.push((owner, from..finals.len()));
         nodes[at].bounds = bounds;
     }
     if !nested.is_empty() {
@@ -1910,7 +2183,9 @@ fn curve_of(kind: &ObjectKind) -> Polyline {
         kind if deform::is_deformer(kind) => {
             deform::Deformer::of(kind).map_or_else(Polyline::default, |d| d.box_lines())
         }
-        ObjectKind::PlainEffector { effector, fields } | ObjectKind::RandomEffector { effector, fields } => {
+        ObjectKind::PlainEffector { effector, fields }
+        | ObjectKind::RandomEffector { effector, fields }
+        | ObjectKind::Effector { effector, fields, .. } => {
             let mut lines = effector.lines();
             for layer in &fields.layers {
                 if let grid4d_geom::field::LayerSource::Inline(field) = &layer.source {
@@ -1976,7 +2251,10 @@ fn pick_shape(kind: &ObjectKind) -> PickShape {
         | ObjectKind::Plugin(_) => PickShape::None,
         ObjectKind::Cloner { .. } => PickShape::Clones,
         // Picked by its lines (set during evaluation).
-        ObjectKind::PlainEffector { .. } | ObjectKind::RandomEffector { .. } | ObjectKind::Field { .. } => PickShape::None,
+        ObjectKind::PlainEffector { .. }
+        | ObjectKind::RandomEffector { .. }
+        | ObjectKind::Effector { .. }
+        | ObjectKind::Field { .. } => PickShape::None,
     }
 }
 
@@ -3281,6 +3559,7 @@ mod tests {
                 width: 1,
                 height: 1,
                 values: Arc::from(vec![1.0f32]),
+                colours: Arc::from([]),
             }),
         );
         eval.set_pictures(&pictures);
@@ -3447,6 +3726,15 @@ mod tests {
                 | K::Cloner
                 | K::PlainEffector
                 | K::RandomEffector
+                | K::PictureEffector
+                | K::FormulaEffector
+                | K::StepEffector
+                | K::TimeEffector
+                | K::LookAtEffector
+                | K::SpacingEffector
+                | K::VolumeEffector
+                | K::AlongSplineEffector
+                | K::CopyFromEffector
                 | K::LinearField
                 | K::SphereField
                 | K::BoxField
@@ -4259,6 +4547,224 @@ mod tests {
         }
         eval.update(&doc.scene);
         assert_eq!(at(&eval), [0.0, 300.0, 600.0]);
+    }
+
+    #[test]
+    fn the_effectors_of_step_18_5_against_hand_computed_clones() {
+        use grid4d_geom::{
+            cloner::{Cloner, Layout, Linear},
+            effector as e,
+            field::{FormulaField, Interpolation},
+        };
+        use std::sync::Arc;
+
+        use grid4d_scene::{EffectorType, TextureId};
+        // A Linear Cloner of three cubes 0, 250, 500 cm up, under `effect`
+        // (with its default shared settings, changed by `shared`).
+        let scene = |effect: EffectorType, shared: &dyn Fn(&mut Effector)| {
+            let mut doc = Document::new("effectors 2");
+            let mut kind = ObjectKind::new_effector(effect);
+            if let ObjectKind::Effector { effector, .. } = &mut kind {
+                shared(effector);
+            }
+            let effector = doc.scene.insert(Node::new("Effector", kind));
+            let cloner = doc.scene.insert(Node::new(
+                "Cloner",
+                ObjectKind::Cloner {
+                    cloner: Cloner::default(),
+                    object: None,
+                    effectors: vec![effector],
+                },
+            ));
+            doc.scene
+                .insert_child(cloner, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+                .unwrap();
+            (doc, effector)
+        };
+        let ys = |eval: &EvaluatedScene| -> Vec<f32> { eval.instances().iter().map(|c| c.world.w_axis.y).collect() };
+        let evaluated = |doc: &Document| {
+            let mut eval = EvaluatedScene::new();
+            eval.update(&doc.scene);
+            eval
+        };
+        let none = |_: &mut Effector| {};
+
+        // Step: nothing on the first, half on the middle, all on the last.
+        let step = EffectorType::Step(e::StepEffector {
+            curve: Interpolation::Linear,
+            reverse: false,
+        });
+        assert_eq!(ys(&evaluated(&scene(step, &none).0)), [0.0, 300.0, 600.0]);
+
+        // Formula: only the middle clone.
+        let formula = EffectorType::Formula(FormulaField::new("index == 1 ? 1 : 0"));
+        assert_eq!(ys(&evaluated(&scene(formula, &none).0)), [0.0, 350.0, 500.0]);
+
+        // Time: 90° a second, 2 seconds in: every clone half turned.
+        let (doc, _) = scene(EffectorType::Time, &none);
+        let mut eval = EvaluatedScene::new();
+        eval.set_fps(10);
+        eval.set_frame(20.0);
+        eval.update(&doc.scene);
+        for clone in eval.instances() {
+            let x = clone.world.transform_vector3(Vec3::X);
+            assert!(x.abs_diff_eq(Vec3::NEG_X, 1e-4), "{x}");
+        }
+        eval.set_frame(21.0);
+        assert!(eval.update(&doc.scene), "time moves it: a new evaluation each frame");
+
+        // Look At: every clone's Z towards a Null far along +X.
+        let (mut doc, effector) = scene(
+            EffectorType::LookAt {
+                look: e::LookAt::default(),
+                target: None,
+            },
+            &none,
+        );
+        let mut target = Node::new("Target", ObjectKind::Null);
+        target.data.transform.position = Vec3::new(10_000.0, 250.0, 0.0);
+        let target = doc.scene.insert(target);
+        if let ObjectKind::Effector {
+            effect: EffectorType::LookAt { target: link, .. },
+            ..
+        } = &mut doc.scene.get_mut(effector).unwrap().data.kind
+        {
+            *link = Some(target);
+        }
+        let eval = evaluated(&doc);
+        let middle = eval.instances()[1].world;
+        assert!(middle.transform_vector3(Vec3::Z).abs_diff_eq(Vec3::X, 1e-4));
+        assert!(
+            middle.transform_vector3(Vec3::Y).abs_diff_eq(Vec3::Y, 1e-4),
+            "Y kept up"
+        );
+
+        // Volume: only the clone inside a 300 cm cube at the origin.
+        let (mut doc, effector) = scene(
+            EffectorType::Volume {
+                volume: e::Volume::default(),
+                object: None,
+            },
+            &none,
+        );
+        let mut cube = Node::new("Box", ObjectKindTag::Cube.default_kind());
+        if let ObjectKind::Cube { size, .. } = &mut cube.data.kind {
+            *size = Vec3::splat(300.0);
+        }
+        let cube = doc.scene.insert(cube);
+        let link = |doc: &mut Document, to: NodeId| {
+            if let ObjectKind::Effector { effect, .. } = &mut doc.scene.get_mut(effector).unwrap().data.kind
+                && let Some(link) = effect.link_mut()
+            {
+                *link = Some(to);
+            }
+        };
+        link(&mut doc, cube);
+        assert_eq!(ys(&evaluated(&doc)), [100.0, 250.0, 500.0]);
+        if let ObjectKind::Effector {
+            effect: EffectorType::Volume { volume, .. },
+            ..
+        } = &mut doc.scene.get_mut(effector).unwrap().data.kind
+        {
+            volume.outside = true;
+        }
+        assert_eq!(ys(&evaluated(&doc)), [0.0, 350.0, 600.0], "outside");
+
+        // Along Spline: the three clones round a circle, by index.
+        let (mut doc, _) = scene(
+            EffectorType::AlongSpline {
+                along: e::AlongSplineEffector::default(),
+                spline: None,
+            },
+            &none,
+        );
+        let mut circle = Node::new("Circle", ObjectKindTag::Circle.default_kind());
+        circle.data.transform.position = Vec3::new(0.0, 0.0, -1000.0);
+        let circle = doc.scene.insert(circle);
+        link(&mut doc, circle);
+        for clone in evaluated(&doc).instances() {
+            let p = clone.world.w_axis.truncate();
+            assert!(((p - Vec3::new(0.0, 0.0, -1000.0)).length() - 200.0).abs() < 1.0, "{p}");
+        }
+
+        // Copy From: another Cloner's clones, one along (wrapping).
+        let (mut doc, effector) = scene(
+            EffectorType::CopyFrom {
+                copy: e::CopyFrom {
+                    offset: 1,
+                    ..e::CopyFrom::default()
+                },
+                source: None,
+            },
+            &none,
+        );
+        let source = Node::new(
+            "Source",
+            ObjectKind::cloner(Cloner {
+                layout: Layout::Linear(Linear {
+                    count: 3,
+                    position: Vec3::new(100.0, 0.0, 0.0),
+                    ..Linear::default()
+                }),
+                ..Cloner::default()
+            }),
+        );
+        // Before the copying Cloner in the Object Manager: built first.
+        let source = doc.scene.insert_at(None, 0, source).unwrap();
+        doc.scene
+            .insert_child(source, Node::new("Ball", ObjectKindTag::Sphere.default_kind()))
+            .unwrap();
+        let _ = effector;
+        link(&mut doc, source);
+        let eval = evaluated(&doc);
+        let copied: Vec<Vec3> = eval
+            .instances()
+            .iter()
+            .filter(|c| c.kind == ObjectKindTag::Cube)
+            .map(|c| c.world.w_axis.truncate())
+            .collect();
+        assert_eq!(copied, [Vec3::X * 100.0, Vec3::X * 200.0, Vec3::ZERO]);
+
+        // Spacing: three clones 10 cm apart pushed to 50 cm.
+        let (mut doc, _) = scene(EffectorType::Spacing(e::Spacing::default()), &none);
+        let row = doc.scene.iter().find(|(_, n)| n.data.name == "Cloner").unwrap().0;
+        if let ObjectKind::Cloner { cloner, .. } = &mut doc.scene.get_mut(row).unwrap().data.kind {
+            cloner.layout = Layout::Linear(Linear {
+                count: 3,
+                position: Vec3::new(0.0, 10.0, 0.0),
+                ..Linear::default()
+            });
+        }
+        let y = ys(&evaluated(&doc));
+        assert!(y[1] - y[0] > 49.0 && y[2] - y[1] > 49.0, "{y:?}");
+
+        // Picture: the middle clone's UV is on the bright texel; its colour too.
+        let picture = EffectorType::Picture {
+            picture: e::PictureEffector::default(),
+            texture: Some(TextureId::default()),
+        };
+        let (doc, _) = scene(picture, &|e| e.use_color = true);
+        let mut pictures = crate::Pictures::default();
+        pictures.insert(
+            TextureId::default(),
+            Arc::new(grid4d_geom::deformers::GreyPicture {
+                width: 3,
+                height: 1,
+                values: Arc::from([0.0f32, 1.0, 1.0]),
+                colours: Arc::from([[0.0, 0.0, 0.0, 1.0], [1.0, 0.5, 0.0, 1.0], [1.0, 0.5, 0.0, 1.0]]),
+            }),
+        );
+        let mut eval = EvaluatedScene::new();
+        eval.set_pictures(&pictures);
+        eval.update(&doc.scene);
+        let luminance = 0.2126 + 0.7152 * 0.5;
+        let got = ys(&eval);
+        assert!(
+            (got[1] - (250.0 + 100.0 * luminance)).abs() < 1e-3 && got[0] == 0.0 && got[2] == 500.0,
+            "{got:?}"
+        );
+        let colour = eval.instances()[1].drawable.unwrap().color;
+        assert!(colour[2] < colour[0], "orange-ish: {colour:?}");
     }
 
     #[test]

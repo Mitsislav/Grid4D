@@ -160,6 +160,12 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
         ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
             remap_list(fields, &map);
         }
+        ObjectKind::Effector { fields, effect, .. } => {
+            remap_list(fields, &map);
+            if let Some(link) = effect.link_mut() {
+                *link = link.and_then(&map);
+            }
+        }
         ObjectKind::Camera { lens, .. } => lens.focus_object = lens.focus_object.and_then(&map),
         ObjectKind::Instance { reference }
         | ObjectKind::FollowSpline { spline: reference, .. }
@@ -197,6 +203,7 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
         ObjectKind::PlainEffector { fields, .. } | ObjectKind::RandomEffector { fields, .. } => {
             fields.objects().next().is_some()
         }
+        ObjectKind::Effector { fields, effect, .. } => effect.link().is_some() || fields.objects().next().is_some(),
         ObjectKind::Camera { lens, .. } => lens.focus_object.is_some(),
         ObjectKind::Instance { reference }
         | ObjectKind::FollowSpline { spline: reference, .. }
@@ -206,12 +213,18 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
     tags || kind
 }
 
-/// Rewrites an Environment's or a Displace's texture in `data` through `map`
+/// Rewrites an Environment's, a Displace's, a Picture field's or a Picture
+/// effector's texture in `data` through `map`
 /// (a reference `map` does not know is dropped).
 pub fn remap_object_textures(data: &mut NodeData, map: impl Fn(TextureId) -> Option<TextureId>) {
     match &mut data.kind {
         ObjectKind::Environment(environment) => environment.texture = environment.texture.and_then(map),
-        ObjectKind::Displace { texture, .. } => *texture = texture.and_then(map),
+        ObjectKind::Displace { texture, .. }
+        | ObjectKind::Field { texture, .. }
+        | ObjectKind::Effector {
+            effect: grid4d_scene::EffectorType::Picture { texture, .. },
+            ..
+        } => *texture = texture.and_then(map),
         _ => {}
     }
 }
