@@ -29,7 +29,7 @@ hand.
 > Manager, an Attribute Manager and a timeline — so you spend your time making
 > things instead of hunting for buttons.
 >
-> **Model** (new in 1.3) — live Booleans that cut solids while you move
+> **Model** — live Booleans that cut solids while you move
 > them, Symmetry, Instances, Join and Reduce; polygon modelling with soft
 > selection (extrude, inset, bevel with custom profiles, bridge, loop, line
 > and plane cuts, slide, the Polygon Pen, mirror, array, extrude along a
@@ -37,10 +37,15 @@ hand.
 > weighted normals; splines drawn with the Pen, Spline Booleans, and
 > surfaces made from splines: Extrude, Lathe, Sweep, Loft and 3D text.
 >
-> **Deform and clone** — Bend, Twist, Taper, Bulge, FFD, Wrap, Follow Spline,
-> Displace, Project to Surface, Smooth and Explode deformers; a Cloner
-> (linear, radial, grid, on a surface) with Plain and Random effectors, all live
-> and non-destructive.
+> **Deform and clone** (new in 1.4) — fields that say where and how much
+> (shapes, noise, formulas, pictures, stacked with blend modes) for
+> effectors, deformers and Vertex Maps; a Cloner along splines, over
+> surfaces and in honeycombs; a Matrix, Text Clones whose letters fly in,
+> Fracture into Voronoi pieces, Trails; eleven effectors from Plain and
+> Random to Formula, Spacing, Look At and a springy Delay; Bend, Twist,
+> Taper, Bulge, FFD, Wrap, Follow Spline, Displace, Project to Surface,
+> Smooth, Explode and Point Offsets deformers — all live and
+> non-destructive.
 >
 > **Animate** — keyframes on positions and on object parameters, Autokeying, an
 > F-curve editor, and rigid-body dynamics on objects and on clones.

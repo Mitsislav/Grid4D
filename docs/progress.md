@@ -12,10 +12,10 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 18 — Fields and motion graphics 2 (v1.4): started 2026-11-29 |
-| Last step done | 18.8 — the history of earlier frames: Delay, Decay, Trails (2026-12-01) |
-| Next step | 18.9 — the motion-graphics manual with pictures, acceptance, budget, release v1.4 |
-| Tests | 1119 (and 26 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Current phase | 18 — Fields and motion graphics 2 (v1.4): complete 2026-12-01, release 1.4.0 prepared |
+| Last step done | 18.9 — Phase 18's acceptance, the manual's picture, the budget, release 1.4.0 prepared (2026-12-01) |
+| Next step | Tag v1.4.0 (on the owner's word); then Phase 19 — sculpting and painting |
+| Tests | 1120 (and 27 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
 
@@ -3583,6 +3583,7 @@ risks R5 – R8 go with it.
 | 18.6 | Matrix and Text Clones. `ObjectKind::Matrix` (a Cloner's layout and effector list without shapes; Show Axes / Points / None, Size) built before Cloners each evaluation; its placements (with colour, UV, visibility) serve a Cloner's Object mode (`cloner::Input::Placements`) and Copy From, drawn over the view (`paint_matrices`), framed by their extent. `ObjectKind::TextClones` (a Text's and an Extrude's settings, Clones are Letters / Words / Lines / All): `grid4d_text::text_letters` gives each letter's contours, word and line; the pieces are extruded about the bottom centre of their outline, cached per object until the settings change, drawn and picked as its clones under its effectors. Make Editable / Current State: a Null of Nulls (Matrix), a Null of polygon pieces (Text Clones). `.g4d` v7 kinds `matrix`, `text_clones` (refused in v6); golden fixtures, a property test, evaluation and Make Editable tests, random-command case, 9 Greek texts, the manual's §15.8 | 1108 |
 | 18.7 | Fracture. `grid4d_geom::fracture`: connected parts (faces sharing a point), random centres, Voronoi cells (a box clipped by every bisector, shrunk by the gap, welded closed), `cut` through the exact Boolean's Intersect with the face origins splitting outer and inner faces (inner faces box-mapped), `volume`. `ObjectKind::Fracture` (Children / Connected Parts / Cells; Random or Object's Points centres; Gap; Inner Material; Select Inner Faces; effectors): its children gathered apart and hidden, the pieces cut once per inputs and kept with the Text Clones' pieces, drawn as clones (outer part, inner part in the inner material's colour and surface), under effectors, bodies with a Rigid Body tag. Make Editable: one polygon object per piece, inner faces selected. `.g4d` v7 kind `fracture` (refused in v6); golden fixtures, property test, the slab's 100 cells keep its volume to 0.01 %, garbage never panics, evaluation and Make Editable tests, random-command case, 10 Greek texts, the manual's §15.9 | 1115 |
 | 18.8 | Time-dependent results. `grid4d_geom::follow` (Blend, Average, Spring with fixed sub-steps); field modifiers Delay and Decay that remember their values (`ResolvedSource::Memory`, `Scratch::memories`). `grid4d_eval::History` / `HistoryFrame` (frames from the start, stepped by evaluating each with the frame before; `needs_history`); `EvaluatedScene::{set_history, recorded}`. The **Delay** effector (`EffectorType::Delay`, last in the list: clones follow their target late or spring after it; which parts by its switches). **Trails** (`ObjectKind::Trails`: Paths over the recorded frames, the last N, every Step; Connect through clones now; Smooth), drawn and picked as a curve, made editable into a spline. `ui::history_cache::HistoryCache` in editor state, advanced by the viewport within 8 ms a refresh, dropped on any change; renders, Make Editable and Current State step their own. `.g4d` v7 kinds `delay_effector`, `trails`, modifier types `delay`, `decay` (refused in v6); golden fixtures, a property test, history, cache and evaluation tests, random-command case, 16 Greek texts, the manual's §15.10 | 1119 |
+| 18.9 | Phase 18's acceptance as an integration test (`crates/ui/tests/acceptance_18.rs`: every 1.x file opens; Text Clones lifted letter by letter by a Plain effector's Linear field with a springy Delay; spheres along a circle kept apart and waved by a formula; a slab fractured into cells pushed by a Sphere field, with a Rigid Body tag and Trails of its pieces; a Bend limited by a Noise field's Vertex Map; a Matrix grid a second Cloner fills; frame 30 the same scrubbed and stepped; every step undone and redone; saved as v7 and reopened the same; rendered at frame 10). The manual's picture of §15.7 – §15.10 (`mograph-motion-2.png`, the walkthrough's `motion_graphics_2_picture`); the effectors share one toolbar button (eleven no longer fit the bar). The budget re-measured (`performance.md` ▸ Step 18.9). Release 1.4.0 prepared: the workspace version 1.4.0, the changelog's `[1.4.0]` section, `.g4d` version 7 frozen (`FILE_FORMAT.md`, `v7.rs`, `lib.rs`, the golden test's notes, the v7 spec), the README's and the itch.io page's features, the release spec's version list; `cargo deny` clean, the licence list unchanged | 1120 |
 
 **18.1 — Specs, the format version 7, the motion-graphics budget**
 
@@ -3846,6 +3847,21 @@ risks R5 – R8 go with it.
 - **Kept for later:** the status bar's progress while stepping, a quaternion
   spring for turns, remembering layers in deformers' lists, live Trails in
   generators.
+
+**18.9 — Acceptance and release 1.4.0**
+
+*Problems and solutions:*
+- **A Bend that did nothing.** The acceptance's first Bend had its default
+  strength of 0 (and bent the sheet's plane edge-on); it now bends half a
+  turn in the sheet's plane, and the test checks that only the points the
+  Vertex Map lets through move.
+- **A toolbar that overflowed.** Eleven effectors after the generators no
+  longer fit a 1600-pixel window (found in the walkthrough picture); they
+  now share one button that lists them, like the splines.
+- **Still open from Phase 18** (in the specs): the three four-layer lists'
+  3 ms target, the history's progress in the status bar, live Trails in
+  generators, remembering layers in deformers' lists, the inner faces'
+  pictures, R9's fallback while a Fracture cuts.
 
 ---
 

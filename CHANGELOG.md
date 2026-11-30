@@ -7,9 +7,13 @@ may grow in a minor version and change only in a major one.
 
 ## [Unreleased]
 
-Grid4D 1.4 in development: fields and motion graphics (planned: fields that
-shape where effectors and deformers act, vertex maps, new Cloner modes and
-effectors, Matrix, Text Clones, Fracture, Trails).
+## [1.4.0] - 2026-12-01
+
+Fields and motion graphics: fields that say where and how much effectors
+and deformers act, Vertex Maps, new Cloner modes, nine new effectors, the
+Matrix, Text Clones, Fracture and Trails, and results that remember earlier
+frames. Every 1.0 – 1.3 document opens as before (1.3 effectors' falloffs
+become fields that act exactly the same).
 
 - **Fields** — field objects say where and how much an effector works:
   Linear, Sphere, Box, Cylinder, Cone, Torus and Radial shapes, and Random,
@@ -59,9 +63,11 @@ effectors, Matrix, Text Clones, Fracture, Trails).
   curve). They are worked out from the start frame, so playing, scrubbing
   and rendering agree.
 - **Files** — documents are saved in `.g4d` format version 7, which holds
-  field objects and effectors' field lists; Grid4D 1.4's features add to it
-  until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3
-  cannot open version 7 files and says they come from a newer Grid4D.
+  everything above; it is frozen with this release. Every earlier file opens
+  unchanged; Grid4D 1.3 cannot open version 7 files and says they come from
+  a newer Grid4D.
+- **Interface** — the effectors share one toolbar button that lists them
+  all.
 
 ## [1.3.0] - 2026-11-26
 

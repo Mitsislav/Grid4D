@@ -8,6 +8,8 @@
 > Covers implementation-plan step **18.1**; steps 18.2 – 18.8 add their data
 > to it as they arrive.
 
+- **Frozen since 1.4 (2026-12-01).** What follows held during Phase 18.
+
 ## Purpose
 
 Grid4D 1.4 keeps data that 1.3 could not: field objects and field lists,
@@ -104,8 +106,8 @@ values of a track's parameter name; each is listed with its step.
       (`damaged.rs` reads every fixture; the fuzz target's seed corpus is
       the fixtures folder, which now holds version 7 and the frozen 6).
 - [x] A version newer than 7 is refused with both version numbers.
-- [ ] Each later step lists its additions in `v6.rs` and `FILE_FORMAT.md`,
-      extends `full_v7.g4d` and the property tests.
+- [x] Each later step lists its additions in `v6.rs` and `FILE_FORMAT.md`,
+      extends `full_v7.g4d` and the property tests (18.2 – 18.8).
 - [x] 18.2: every 1.3 effector's falloff, converted, gives exactly its old
       weight (`field::tests::a_1_3_falloff_converted_gives_exactly_its_weight`
       on every shape and soft edge; the JSON conversion in `v6.rs`'s tests,

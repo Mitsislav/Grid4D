@@ -10,7 +10,7 @@
 //! format version has its own module; older versions are migrated on load.
 //! This crate never depends on `wgpu`, `egui` or `grid4d-ui`.
 //!
-//! ## Format, version 7 (current, open until Grid4D 1.4 ships)
+//! ## Format, version 7 (current, frozen with Grid4D 1.4)
 //!
 //! A zip archive (deflate) with fixed timestamps, so the same document always
 //! gives the same bytes:

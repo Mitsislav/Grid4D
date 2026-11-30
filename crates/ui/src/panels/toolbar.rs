@@ -122,15 +122,30 @@ pub fn show(ui: &mut Ui, editor: &mut EditorState) {
                 });
             }
         }
-        for tag in ObjectKindTag::EFFECTORS {
-            let style = IconStyle {
-                tint: Some(tag_color(tag)),
-                ..IconStyle::default()
-            };
-            if icon_button(ui, Icon::Object(tag), style, create_tooltip(tag)).clicked() {
-                editor.commands.push(EditorCommand::CreateObject(tag));
+        // One button for the effectors (eleven since 1.4), opening their
+        // list, so the bar fits.
+        let style = IconStyle {
+            tint: Some(tag_color(ObjectKindTag::PlainEffector)),
+            ..IconStyle::default()
+        };
+        let effectors = icon_button(
+            ui,
+            Icon::Object(ObjectKindTag::PlainEffector),
+            style,
+            "Add Effector (Plain, Random, …): it acts on the selected Cloner's clones",
+        );
+        egui::Popup::menu(&effectors).show(|ui| {
+            for tag in ObjectKindTag::EFFECTORS {
+                if ui
+                    .button(tr(tag.label()))
+                    .on_hover_text(tr(create_tooltip(tag)))
+                    .clicked()
+                {
+                    editor.commands.push(EditorCommand::CreateObject(tag));
+                    ui.close();
+                }
             }
-        }
+        });
         group_gap(ui);
         for tag in ObjectKindTag::DEFORMERS {
             let style = IconStyle {

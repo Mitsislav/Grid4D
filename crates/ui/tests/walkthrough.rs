@@ -1304,6 +1304,152 @@ fn cloner_2_picture() {
     save(&mut h, &dir, "cloner-2");
 }
 
+/// The manual's picture of Phase 18's motion graphics (§15.7 – §15.10): Text
+/// Clones lifted letter by letter by a Step effector, a cube fractured into
+/// cells a Sphere field pushes apart, and a Matrix grid filled with small
+/// cubes that Trails join into one curve:
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored motion_graphics_2_picture`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn motion_graphics_2_picture() {
+    use glam::Vec3;
+    use grid4d_geom::{
+        cloner::{Cloner, Distribution, GridArray, Layout, Surface},
+        effector::{Effector, StepEffector},
+        field::{Blend, Field, FieldLayer, Interpolation, LayerSource, Shape},
+    };
+    use grid4d_scene::{EffectorType, FieldList, Fracture, FractureMode, Node, ObjectKind, ObjectKindTag, TextClones};
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = Document::new("Motion graphics");
+    // Text Clones stepped up letter by letter.
+    let mut step = ObjectKind::new_effector(EffectorType::Step(StepEffector {
+        curve: Interpolation::Linear,
+        reverse: false,
+    }));
+    if let ObjectKind::Effector { effector, .. } = &mut step {
+        effector.position = Vec3::new(0.0, 120.0, 0.0);
+        effector.use_rotation = true;
+        effector.rotation = Vec3::new(0.0, 0.0, 0.5);
+    }
+    let step = doc.scene.insert(Node::new("Step", step));
+    let mut title = TextClones::default();
+    title.text.text = "GRID".into();
+    title.text.height = 120.0;
+    title.text.align = grid4d_geom::spline::TextAlign::Center;
+    let mut text = Node::new(
+        "Text Clones",
+        ObjectKind::TextClones {
+            clones: title,
+            effectors: vec![step],
+        },
+    );
+    text.data.transform.position = Vec3::new(-420.0, 0.0, 0.0);
+    doc.scene.insert(text);
+    // A cube shattered, its middle pushed out.
+    let mut core = Field::shape(Shape::Sphere);
+    if let grid4d_geom::field::FieldKind::Shape(shape) = &mut core.kind {
+        shape.size = Vec3::splat(200.0);
+    }
+    let mut push = Node::new(
+        "Push",
+        ObjectKind::PlainEffector {
+            effector: Effector {
+                position: Vec3::new(0.0, 140.0, 0.0),
+                use_scale: true,
+                uniform_scale: true,
+                scale: Vec3::splat(-0.3),
+                ..Effector::plain()
+            },
+            fields: FieldList {
+                layers: vec![FieldLayer::new(LayerSource::Inline(core), Blend::Normal)],
+            },
+        },
+    );
+    // At the block's top corner: the pieces there fly up and shrink.
+    push.data.transform.position = Vec3::new(120.0, 140.0, -80.0);
+    let push = doc.scene.insert(push);
+    let mut fracture = Node::new(
+        "Fracture",
+        ObjectKind::Fracture {
+            fracture: Fracture {
+                mode: FractureMode::Cells,
+                count: 40,
+                gap: 2.0,
+                ..Fracture::default()
+            },
+            source: None,
+            inner: None,
+            effectors: vec![push],
+        },
+    );
+    fracture.data.transform.position = Vec3::new(40.0, 60.0, 0.0);
+    let fracture = doc.scene.insert(fracture);
+    let mut block = Node::new("Block", ObjectKindTag::Cube.default_kind());
+    if let ObjectKind::Cube { size, .. } = &mut block.data.kind {
+        *size = Vec3::splat(160.0);
+    }
+    doc.scene.insert_child(fracture, block).unwrap();
+    // A Matrix grid filled with small cubes, joined by Trails.
+    let mut matrix = Node::new(
+        "Matrix",
+        ObjectKind::Matrix {
+            cloner: Cloner {
+                layout: Layout::Grid(GridArray {
+                    count: [4, 1, 4],
+                    size: Vec3::splat(60.0),
+                    ..GridArray::default()
+                }),
+                ..Cloner::default()
+            },
+            object: None,
+            effectors: Vec::new(),
+            show: grid4d_scene::MatrixShow::Axes,
+            size: 20.0,
+        },
+    );
+    matrix.data.transform.position = Vec3::new(420.0, 0.0, 0.0);
+    let matrix = doc.scene.insert(matrix);
+    let filler = doc.scene.insert(Node::new(
+        "Cloner",
+        ObjectKind::Cloner {
+            cloner: Cloner {
+                layout: Layout::Object(Surface {
+                    distribution: Distribution::Vertex,
+                    ..Surface::default()
+                }),
+                ..Cloner::default()
+            },
+            object: Some(matrix),
+            effectors: Vec::new(),
+        },
+    ));
+    let mut small = Node::new("Cube", ObjectKindTag::Cube.default_kind());
+    if let ObjectKind::Cube { size, .. } = &mut small.data.kind {
+        *size = Vec3::splat(24.0);
+    }
+    doc.scene.insert_child(filler, small).unwrap();
+    doc.scene.insert(Node::new(
+        "Trails",
+        ObjectKind::Trails(grid4d_scene::Trails {
+            objects: vec![filler],
+            mode: grid4d_scene::TrailMode::Connect,
+            smooth: true,
+            ..grid4d_scene::Trails::default()
+        }),
+    ));
+    let mut h = harness_with(doc, Language::English, ColorTheme::Dark);
+    h.state_mut().editor.selection.set_single(fracture);
+    h.run_steps(2);
+    h.state_mut().editor.commands.push(grid4d_ui::EditorCommand::FrameScene);
+    h.run_steps(4);
+    h.hover_at(egui::pos2(SIZE[0] * 0.5, SIZE[1] - 4.0));
+    save(&mut h, &dir, "motion-graphics-2");
+}
+
 /// The manual's picture of the render region: the demo scene with a region
 /// over part of the view, rendered there by the Render View:
 ///

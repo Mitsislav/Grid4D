@@ -37,9 +37,15 @@ Direct3D 12 or Metal (any from the last decade).
 - **Splines** — spline shapes, the Pen, point and handle editing; Spline
   Booleans; surfaces from splines: Extrude, Lathe, Sweep, Loft; 3D text.
 - **Deformers and clones** — Bend, Twist, Taper, Bulge, FFD, Wrap, Follow
-  Spline, Displace, Project to Surface, Smooth and Explode; a Cloner
-  (linear, radial, grid, on a surface) with Plain and Random effectors — all
-  live and non-destructive.
+  Spline, Displace, Project to Surface, Smooth, Explode and Point Offsets; a
+  Cloner (linear, radial, grid, on a surface or scattered over it, along a
+  spline, honeycomb), a Matrix, Text Clones and Fracture, with eleven
+  effectors (Plain, Random, Picture, Formula, Step, Time, Look At, Spacing,
+  Volume, Along Spline, Copy From, Delay), Clone Selections and Trails —
+  all live and non-destructive.
+- **Fields** — shapes, random, noise, formula and picture fields stacked
+  in layers with blend modes, steering effectors, deformers and Vertex
+  Maps.
 - **Animation** — keys on positions and on object parameters, Autokeying,
   the timeline and an F-Curve editor.
 - **Simulation** — rigid and collider bodies on objects and on clones,
@@ -73,7 +79,7 @@ Direct3D 12 or Metal (any from the last decade).
 - [The `.g4d` file format](docs/FILE_FORMAT.md), so other programs can read
   and write it.
 - [Changelog](CHANGELOG.md) and the [plan](docs/IMPLEMENTATION_PLAN.md),
-  including what comes after 1.3.
+  including what comes after 1.4.
 - [Architecture](docs/ARCHITECTURE.md) — how the code is organised, for
   contributors; [performance](docs/performance.md) — what is measured.
 

@@ -2,7 +2,7 @@
 
 The specification of Grid4D's document files, so that other programs can read
 and write them. This describes **format version 7**, which Grid4D 1.4
-writes (in development: it grows additively until 1.4 is released). Version
+writes (**frozen**). Version
 6 (Grid4D 1.3, **frozen**), version 5 (Grid4D 1.2, **frozen**), version 4
 (Grid4D 1.1, **frozen**) and version 3 (Grid4D 1.0, **frozen**) are the same
 format without the later versions' additions — see
@@ -12,9 +12,9 @@ format without the later versions' additions — see
 [Version 4 and version 3](#version-4-and-version-3) and
 [Versions](#versions).
 
-> Version 7 grows with Phase 18 (fields and motion graphics) and will be
-> frozen with Grid4D 1.4. Version 6 was completed with Grid4D 1.3
-> (2026-11-26) and is **frozen**: it never changes. Version 5 was
+> Version 7 was completed with Grid4D 1.4 (2026-12-01) and is **frozen**:
+> it never changes; later data will come in a version 8. Version 6 was
+> completed with Grid4D 1.3 (2026-11-26) and is **frozen** too. Version 5 was
 > completed with Grid4D 1.2 (2026-11-09) and version 4 with Grid4D 1.1
 > (2026-11-07); they never change either.
 
@@ -480,7 +480,7 @@ its `version` says `3`.
 | 4 | the same archive with version 4's additions; Grid4D 1.1 (frozen) | yes, converted when opened |
 | 5 | the same archive with version 5's additions; Grid4D 1.2 (frozen) | yes, converted when opened |
 | 6 | the same archive with version 6's additions; Grid4D 1.3 (frozen) | yes, converted when opened |
-| 7 | the same archive with version 7's additions; Grid4D 1.4 (in development) | yes; written |
+| 7 | the same archive with version 7's additions; Grid4D 1.4 (frozen) | yes; written |
 
 A version grows during development only by optional fields and new types.
 **From Grid4D 1.0 a released version never changes:** new data means a new

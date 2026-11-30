@@ -1,4 +1,4 @@
-//! Format version 7 (current, Grid4D 1.4, open until 1.4 ships): a zip
+//! Format version 7 (current, Grid4D 1.4, **frozen**): a zip
 //! archive. `document.json` holds the document (under the tag `"grid4d"`),
 //! and each mesh is a binary file `meshes/<index>.bin`.
 //!
@@ -11,10 +11,10 @@
 //! (fields and motion graphics); version 6 files are read through these
 //! types after [`crate::v6::upgrade`], version 5, 4 and 3 files after
 //! [`crate::v5::upgrade`], [`crate::v4::upgrade`] and [`crate::v3::upgrade`]
-//! too. Until Grid4D 1.4 is released version 7 grows only additively: an
-//! optional field left out while it has its default, or a new type or value,
-//! each listed in `v6.rs` (`ADDED`, `NEW_VALUES`) so a version 6 file keeps
-//! its meaning. With the release it is frozen like version 6.
+//! too. Grid4D 1.4 is released: never change these types — new data means a
+//! `v8` module (which becomes current), a migration from version 7 and
+//! fixtures of its own; `demo_v7.g4d` and `full_v7.g4d` then stay as they
+//! are, like the version 6 ones.
 
 use std::{
     collections::HashMap,

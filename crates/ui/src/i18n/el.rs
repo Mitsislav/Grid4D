@@ -156,6 +156,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Documents to the Render Queue",
         "Προσθήκη εγγράφων στην ουρά render",
     ),
+    (
+        "Add Effector (Plain, Random, …): it acts on the selected Cloner's clones",
+        "Προσθήκη επιδραστή (Απλός, Τυχαίος, …): δρα στους κλώνους του επιλεγμένου Κλωνοποιητή",
+    ),
     ("Add Environment", "Προσθήκη Περιβάλλοντος"),
     (
         "Add Explode: flings an object's polygons apart (Shift: under the selected object)",

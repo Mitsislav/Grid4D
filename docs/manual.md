@@ -2341,7 +2341,8 @@ colour them — everywhere, or only near the effector.
 ![A grid of cubes: a Random effector scatters and turns them, a Plain effector with a Sphere falloff lifts, enlarges and reddens those near it](images/manual/mograph-effectors.png)
 
 1. Select the Cloner and choose **Create ▸ Effector ▸ Plain** (or **Random**,
-   or the orange buttons after the Cloner's): the effector is created and
+   or the orange effector button after the Cloner's, which lists them all):
+   the effector is created and
    added to the Cloner's **Effectors** list. (Created with no Cloner
    selected, add it later from the Cloner's Object tab: **Effectors ▸ Add…**;
    **✕** removes one.)
@@ -2479,6 +2480,8 @@ A selection keeps its numbers when the Cloner's count shrinks, so the
 clones come back selected when it grows again.
 
 ### 15.7 More effectors
+
+![Text Clones lifted letter by letter by a Step effector, a cube shattered into cells whose pieces near a Sphere field fly up and shrink, and a Matrix grid filled with small cubes joined by Trails](images/manual/mograph-motion-2.png)
 
 **Create ▸ Effector** has nine more effectors besides Plain and Random. Each
 has the same **Strength**, **Fields** tab (and Clone Selection layers),

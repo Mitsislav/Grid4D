@@ -453,6 +453,25 @@ copy and mix of the points make the difference. The values are sampled only
 when the deformed mesh is built again (the Bend moves every frame here);
 parallel sampling would close the gap.
 
+### Step 18.9: Phase 18 done
+
+The same example with all of Phase 18 in (2026-12-01, the reference machine,
+release build, medians):
+
+| What | A frame |
+|------|---------|
+| 10 000 clones, no effector / under one, two, three effectors | 0.87 / 0.96 / 1.06 / 1.14 ms |
+| … under three effectors, each with a four-layer field list | 4.76 ms (target 3 ms: not met, as in 18.2) |
+| A Bend on 99 906 points, moving / weighted by a two-layer list | 5.24 / 8.37 ms (target ≈ 9 ms: met) |
+
+Clone data (UVs, weights, visibility), the Clone Selection layers, the
+Matrix and Text Clones' loop and the history did not move these numbers:
+scenes that use none of them pay nothing. The new effectors and the history
+cost what they do only where they are used (the history is stepped within
+8 ms a refresh); they are not part of this budget yet. The viewport's whole
+frame for 10 000 objects stays within 60 fps and the steady-frame test
+allocates nothing.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds
