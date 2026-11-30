@@ -182,6 +182,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Add Plane", "Προσθήκη Επιπέδου"),
     ("Add Point", "Προσθήκη σημείου"),
+    (
+        "Add Point Offsets: edits of the deformed points kept as offsets (Shift: under the selected object)",
+        "Προσθήκη Point Offsets: οι αλλαγές στα παραμορφωμένα σημεία κρατιούνται ως μετατοπίσεις (Shift: κάτω από το επιλεγμένο αντικείμενο)",
+    ),
     ("Add Polygon Object", "Προσθήκη Πολυγωνικού αντικειμένου"),
     (
         "Add Project to Surface: pulls an object onto another (Shift: under the selected object)",
@@ -787,6 +791,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Every pixel gets these before any stops",
         "Κάθε pixel παίρνει τόσα πριν σταματήσει οποιοδήποτε",
     ),
+    (
+        "Every point back to where the deformers before it put it",
+        "Κάθε σημείο ξανά εκεί που το έβαλαν οι deformers πριν από αυτόν",
+    ),
     ("Exclude", "Εξαίρεση"),
     ("Exclusive", "Αποκλειστική"),
     ("Expand All", "Ανάπτυξη όλων"),
@@ -1368,6 +1376,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Move: drag an axis handle to move along it · Alt+drag to navigate",
         "Μετακίνηση: σύρετε μια λαβή άξονα για κίνηση κατά μήκος του · Alt+σύρσιμο για πλοήγηση",
     ),
+    ("Moved Points", "Μετακινημένα σημεία"),
     ("Movement", "Κίνηση"),
     ("Movement . X", "Κίνηση . X"),
     ("Movement . Y", "Κίνηση . Y"),
@@ -1640,6 +1649,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Plugin", "Plugin"),
     ("Plugin Parameter", "Παράμετρος plugin"),
     ("Plugins", "Plugins"),
+    ("Point Offsets", "Point Offsets"),
     ("Point {0}", "Σημείο {0}"),
     ("Points", "Σημεία"),
     (
@@ -1713,6 +1723,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Put every lattice point back on its grid",
         "Επαναφορά κάθε σημείου του πλέγματος στη θέση του",
+    ),
+    (
+        "Put it under a polygon object, after its other deformers; in Points mode, moving the object's points then writes them here",
+        "Βάλτε το κάτω από ένα αντικείμενο πολυγώνων, μετά τους άλλους deformers του· στη λειτουργία Σημείων, η μετακίνηση των σημείων του γράφεται τότε εδώ",
     ),
     (
         "Put the current layout back as it was",
@@ -1899,6 +1913,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Reset Coordinates", "Επαναφορά συντεταγμένων"),
     ("Reset Lattice", "Επαναφορά πλέγματος"),
     ("Reset Layout", "Επαναφορά διάταξης"),
+    ("Reset Offsets", "Μηδενισμός μετατοπίσεων"),
     ("Reset Transform", "Επαναφορά μετασχηματισμού"),
     ("Reset View", "Επαναφορά προβολής"),
     (

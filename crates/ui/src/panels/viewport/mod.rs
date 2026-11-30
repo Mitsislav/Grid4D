@@ -792,7 +792,14 @@ impl ViewportPanel {
         // Built once per frame (after navigation moved the camera) and shared by
         // interaction and painting; rebuilt only if a drag just moved the object.
         let keying = crate::keys::Keying::of(doc, editor);
-        let mut gizmo_geo = GizmoGeometry::new(&doc.scene, editor, &self.camera, rect, keying.frame);
+        let mut gizmo_geo = GizmoGeometry::new(
+            &doc.scene,
+            self.offsets_shown(editor).as_ref(),
+            editor,
+            &self.camera,
+            rect,
+            keying.frame,
+        );
         self.snap_hit = None;
         // The render region's frame, then a deformer's handle come before
         // the gizmo: they may sit on an arrow.
@@ -824,7 +831,14 @@ impl ViewportPanel {
             );
             self.snap_hit = snapper.hit;
             if interaction.moved_object {
-                gizmo_geo = GizmoGeometry::new(&doc.scene, editor, &self.camera, rect, keying.frame);
+                gizmo_geo = GizmoGeometry::new(
+                    &doc.scene,
+                    self.offsets_shown(editor).as_ref(),
+                    editor,
+                    &self.camera,
+                    rect,
+                    keying.frame,
+                );
             }
             interaction.owns_pointer
         };
@@ -1005,7 +1019,14 @@ impl ViewportPanel {
         let gizmo = match gizmo {
             Some(geo) => Some(geo),
             None if !interactive => {
-                own = GizmoGeometry::new(&doc.scene, editor, &self.camera, rect, f64::from(doc.time.frame()));
+                own = GizmoGeometry::new(
+                    &doc.scene,
+                    self.offsets_shown(editor).as_ref(),
+                    editor,
+                    &self.camera,
+                    rect,
+                    f64::from(doc.time.frame()),
+                );
                 own.as_ref()
             }
             None => None,
@@ -1033,6 +1054,14 @@ impl ViewportPanel {
         self.evaluated.set_field_preview(self.field_preview);
         self.evaluated.update(&doc.scene);
         self.times.add(Part::Evaluation, start);
+    }
+
+    /// The active object's deformed mesh when a Point Offsets deformer edits
+    /// it (its points are what component edits move).
+    fn offsets_shown(&self, editor: &EditorState) -> Option<grid4d_scene::MeshHandle> {
+        let id = editor.selection.active()?;
+        let (_, mesh, _) = self.evaluated.polygon(id)?;
+        self.evaluated.deformed(id).filter(|d| d.id() == mesh.id()).cloned()
     }
 
     /// The active object and the component kind of the current mode, when the
@@ -1956,6 +1985,7 @@ mod tests {
         fn drag_handle(&mut self, axis: usize, steps: u8) {
             let geo = GizmoGeometry::new(
                 &self.doc.scene,
+                None,
                 &self.editor,
                 &self.viewport.camera,
                 self.viewport.view_rect,
@@ -2013,7 +2043,15 @@ mod tests {
                 ..EditorState::default()
             };
             editor.selection.set_single(cube);
-            GizmoGeometry::new(&h.doc.scene, &editor, &h.viewport.camera, h.viewport.view_rect, 0.0).is_some()
+            GizmoGeometry::new(
+                &h.doc.scene,
+                None,
+                &editor,
+                &h.viewport.camera,
+                h.viewport.view_rect,
+                0.0,
+            )
+            .is_some()
         };
         assert!(!gizmo(&h, Tool::Move), "position protected");
         assert!(gizmo(&h, Tool::Scale), "scale free");
@@ -2025,7 +2063,15 @@ mod tests {
         let mut h = Harness::new();
         h.frame(vec![]); // lay out once so the viewport knows its 3D rect
         let cube = h.editor.selection.active().unwrap();
-        let geo = GizmoGeometry::new(&h.doc.scene, &h.editor, &h.viewport.camera, h.viewport.view_rect, 0.0).unwrap();
+        let geo = GizmoGeometry::new(
+            &h.doc.scene,
+            None,
+            &h.editor,
+            &h.viewport.camera,
+            h.viewport.view_rect,
+            0.0,
+        )
+        .unwrap();
         let (start, dir): (Pos2, Vec2) = geo.handle_for_test(0).unwrap();
         let before = h.position(cube);
 
@@ -2257,7 +2303,15 @@ mod tests {
         data.set_value_at(px, 200.0, 10.0, true);
         h.doc.time.set_frame(10);
         h.frame(vec![]);
-        let geo = GizmoGeometry::new(&h.doc.scene, &h.editor, &h.viewport.camera, h.viewport.view_rect, 10.0).unwrap();
+        let geo = GizmoGeometry::new(
+            &h.doc.scene,
+            None,
+            &h.editor,
+            &h.viewport.camera,
+            h.viewport.view_rect,
+            10.0,
+        )
+        .unwrap();
         assert!(
             (geo.origin.x - 200.0).abs() < 1e-3,
             "on the animated object: {}",
@@ -2431,6 +2485,45 @@ mod tests {
     }
 
     #[test]
+    fn moving_points_under_point_offsets_writes_offsets() {
+        let mut h = Harness::new();
+        let cube = h.edit("Cube", EditMode::Points, Tool::Move);
+        let offsets = h
+            .doc
+            .scene
+            .insert_child(
+                cube,
+                grid4d_scene::Node::new("Point Offsets", ObjectKindTag::PointOffsets.default_kind()),
+            )
+            .unwrap();
+        h.frame(vec![]);
+        let before = h.mesh(cube);
+        h.select(cube, Component::Point, vec![0]);
+        h.drag_handle(0, 4);
+        let after = h.mesh(cube);
+        assert_eq!(after.mesh().points(), before.mesh().points(), "the mesh is untouched");
+        let read = |h: &Harness| {
+            let ObjectKind::PointOffsets(settings) = &h.doc.scene.get(offsets).unwrap().data.kind else {
+                panic!("Point Offsets")
+            };
+            settings.offsets.to_vec()
+        };
+        let written = read(&h);
+        assert!(written[0].length() > 1.0, "{:?}", written.first());
+        assert!(
+            written.iter().skip(1).all(|o| *o == Vec3::ZERO),
+            "only the selected point"
+        );
+        // The shown (deformed) point moved with it.
+        let shown = h.viewport.evaluated.deformed(cube).unwrap().mesh().points()[0];
+        assert!(shown.distance(before.mesh().points()[0] + written[0]) < 1e-3);
+        // One undo step, on the deformer.
+        h.editor.commands.push(EditorCommand::Undo);
+        h.frame(vec![]);
+        assert!(read(&h).is_empty(), "undone");
+    }
+
+    #[test]
     fn tweak_moves_the_point_under_the_cursor_without_selecting_it() {
         let mut h = Harness::new();
         let cube = h.edit("Cube", EditMode::Points, Tool::Move);
@@ -2480,7 +2573,15 @@ mod tests {
     /// Drags the active object's X handle in 3-point steps; the X position after each.
     fn drag_x_in_small_steps(h: &mut Harness, frames: usize) -> Vec<(f32, Option<grid4d_render::SnapKind>)> {
         h.frame(vec![]);
-        let geo = GizmoGeometry::new(&h.doc.scene, &h.editor, &h.viewport.camera, h.viewport.view_rect, 0.0).unwrap();
+        let geo = GizmoGeometry::new(
+            &h.doc.scene,
+            None,
+            &h.editor,
+            &h.viewport.camera,
+            h.viewport.view_rect,
+            0.0,
+        )
+        .unwrap();
         let (start, dir) = geo.handle_for_test(0).unwrap();
         let cube = h.editor.selection.active().unwrap();
         h.frame(vec![Event::PointerMoved(start)]);
@@ -3375,7 +3476,15 @@ mod tests {
     fn a_click_without_drag_records_nothing() {
         let mut h = Harness::new();
         h.frame(vec![]);
-        let geo = GizmoGeometry::new(&h.doc.scene, &h.editor, &h.viewport.camera, h.viewport.view_rect, 0.0).unwrap();
+        let geo = GizmoGeometry::new(
+            &h.doc.scene,
+            None,
+            &h.editor,
+            &h.viewport.camera,
+            h.viewport.view_rect,
+            0.0,
+        )
+        .unwrap();
         let (start, _) = geo.handle_for_test(1).unwrap();
         h.frame(vec![Event::PointerMoved(start)]);
         h.frame(vec![Harness::button(start, true)]);

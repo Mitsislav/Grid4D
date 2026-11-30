@@ -3033,6 +3033,7 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         | ObjectKindTag::ProjectToSurface
         | ObjectKindTag::Smooth
         | ObjectKindTag::Explode
+        | ObjectKindTag::PointOffsets
         | ObjectKindTag::Ffd => {
             data.display_color = [0.55, 0.4, 0.9];
         }
@@ -3151,6 +3152,7 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::ProjectToSurface
         | ObjectKindTag::Smooth
         | ObjectKindTag::Explode
+        | ObjectKindTag::PointOffsets
         | ObjectKindTag::Ffd => palette().icon_deformer,
         ObjectKindTag::PlainEffector
         | ObjectKindTag::RandomEffector

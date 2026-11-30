@@ -79,6 +79,27 @@ pub use texture::{ColorSpace, Texture, TextureId, TextureSource, Textures};
 pub use time::{Playback, TimeSettings, TimeState};
 pub use transform::Transform;
 
+/// A Point Offsets deformer's settings (step 18.3,
+/// `docs/reference/deformer-point-offsets.md`): an offset per point of the
+/// object it changes, in that object's space, applied where it stands in
+/// the chain (last, as a rule), scaled by `strength`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointOffsets {
+    /// 1 = 100 %.
+    pub strength: f32,
+    /// By point number; shorter than the mesh: the rest are not moved.
+    pub offsets: std::sync::Arc<[glam::Vec3]>,
+}
+
+impl Default for PointOffsets {
+    fn default() -> Self {
+        Self {
+            strength: 1.0,
+            offsets: std::sync::Arc::from([]),
+        }
+    }
+}
+
 /// A field list whose layers name field objects by their nodes (see
 /// `grid4d_geom::field` and `docs/reference/field-basics.md`).
 pub type FieldList = grid4d_geom::field::FieldList<NodeId>;

@@ -346,7 +346,7 @@ its meaning — and only adds to it. What it adds (Grid4D 1.4, Phase 18):
 |----------|-------|
 | nothing yet but the version number | step 18.1 |
 | the kind `field` (a field object); the effectors' `fields` (a field list) in place of `falloff` | step 18.2 |
-| the tag `vertex_map`; a field layer's `map` (a Vertex Map of the sampled object, by name); an object's `fields` (a deformer's field list); the field `type` `picture` (`projection`: `flat`, `cylindrical`, `spherical`; `extent` [width, height] cm; `tiling`, `offset` [U, V]) and a `field` object's `texture` (by index into `textures`) | step 18.3 |
+| the kind `point_offsets` (`strength`; `offsets`, an [x, y, z] per point, cm; absent: none); the tag `vertex_map`; a field layer's `map` (a Vertex Map of the sampled object, by name); an object's `fields` (a deformer's field list); the field `type` `picture` (`projection`: `flat`, `cylindrical`, `spherical`; `extent` [width, height] cm; `tiling`, `offset` [U, V]) and a `field` object's `texture` (by index into `textures`) | step 18.3 |
 
 A version 6 file is read as a version 7 file with the version number
 changed, minus any field this table lists; a `type` or other value version 7

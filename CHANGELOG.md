@@ -28,6 +28,9 @@ effectors, Matrix, Text Clones, Fracture, Trails).
   bends each point only as much as its weight says. The weights follow the
   points through modelling; Mesh ▸ Vertex Map selects by weight, sets
   weights from the selection, inverts and clears them.
+- **Point Offsets** — a deformer that keeps hand edits of a deformed shape:
+  with it under an object, Points mode shows the deformed points, and
+  moving them is kept as offsets while the other deformers stay live.
 - **Files** — documents are saved in `.g4d` format version 7, which holds
   field objects and effectors' field lists; Grid4D 1.4's features add to it
   until 1.4 is released. Every earlier file opens unchanged; Grid4D 1.3

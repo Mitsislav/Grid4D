@@ -2195,6 +2195,26 @@ Current State to Object (§14.7) keeps any of these effects as a polygon
 object; a deformer inside a generator's input (a Subdivision Surface's cage,
 for example) changes the input before the generator uses it.
 
+### 14.6a Point Offsets
+
+**Point Offsets** keeps hand edits of a deformed shape — a bent pipe that
+pinches, a wrapped label that creases — while the deformers stay live.
+
+1. Select the polygon object and add **Create ▸ Deformer ▸ Point Offsets**
+   with **Shift** (under the object). Put it **after** the object's other
+   deformers in the Object Manager.
+2. In **Points** mode the object's points are now shown where the
+   deformers put them. Move them (the Move, Scale and Rotate handles, or
+   Tweak; soft selection works too): the mesh itself does not change — the
+   move is kept in the Point Offsets as an offset per point, and the
+   deformed surface follows. Each drag is one undo step.
+3. Its **Strength** scales the offsets (animatable); **Moved Points** says
+   how many points it moves; **Reset Offsets** puts every point back.
+   Switched off, it shows the shape without the edits.
+
+Offsets belong to point numbers: modelling the object later (adding or
+removing points) leaves them on the numbers they had.
+
 ### 14.7 Current State to Object
 
 A deformed object stays editable: its own points never change. When you want

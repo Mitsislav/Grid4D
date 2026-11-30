@@ -179,6 +179,9 @@ pub(crate) enum Deformer {
     Project(ProjectToSurface, Option<Target>),
     Smooth(Smooth),
     Explode(Explode),
+    /// Offsets by point (shared), in the deformed object's space, and their
+    /// strength.
+    PointOffsets(f32, Arc<[Vec3]>),
     Plugin(PluginDeformer),
 }
 
@@ -197,6 +200,7 @@ impl Deformer {
             ObjectKind::ProjectToSurface { project, .. } => Some(Self::Project(*project, None)),
             ObjectKind::Smooth(d) => Some(Self::Smooth(*d)),
             ObjectKind::Explode(d) => Some(Self::Explode(*d)),
+            ObjectKind::PointOffsets(d) => Some(Self::PointOffsets(d.strength, Arc::clone(&d.offsets))),
             ObjectKind::Plugin(object) => grid4d_plugin::registry().deformer(&object.type_id).map(|plugin| {
                 Self::Plugin(PluginDeformer {
                     plugin,
@@ -216,9 +220,12 @@ impl Deformer {
             Self::Bulge(d) => d.box_lines(),
             Self::Ffd(d, lattice) => d.lattice_lines(&lattice.spline().points),
             Self::Wrap(d) => d.guide(),
-            Self::FollowSpline(..) | Self::Displace(..) | Self::Project(..) | Self::Smooth(_) | Self::Explode(_) => {
-                marker_guide()
-            }
+            Self::FollowSpline(..)
+            | Self::Displace(..)
+            | Self::Project(..)
+            | Self::Smooth(_)
+            | Self::Explode(_)
+            | Self::PointOffsets(..) => marker_guide(),
             Self::Plugin(d) => d.plugin.box_lines(&d.object),
         }
     }
@@ -309,6 +316,8 @@ impl Deformer {
             Self::Project(_, None) => {}
             Self::Smooth(d) => d.apply(mesh),
             Self::Explode(d) => *mesh = d.apply(mesh),
+            // Applied by its link, in the object's space.
+            Self::PointOffsets(..) => {}
             // All at once: a plugin reads its values once per mesh.
             Self::Plugin(d) => {
                 d.plugin.deform_checked(&d.object, mesh.points_mut());
@@ -537,11 +546,26 @@ impl Link {
         }
     }
 
+    /// The offsets it adds, when it is a Point Offsets deformer.
+    pub(crate) fn offsets(&self) -> Option<(f32, &[Vec3])> {
+        match &self.deformer {
+            Deformer::PointOffsets(strength, offsets) => Some((*strength, offsets)),
+            _ => None,
+        }
+    }
+
     /// `mesh`, in the object's space, through the deformer and back. A
     /// weighted deformer moves each point by its share: `p + (deformed − p)
     /// × value` (a deformer that changes the point count, Explode, works
     /// fully).
     fn apply(&self, mesh: &mut PolyMesh) {
+        // Point Offsets: in the object's own space, by point number.
+        if let Some((strength, offsets)) = self.offsets() {
+            for (p, offset) in mesh.points_mut().iter_mut().zip(offsets) {
+                *p += *offset * strength;
+            }
+            return;
+        }
         mesh.points_mut()
             .iter_mut()
             .for_each(|p| *p = self.to.transform_point3(*p));

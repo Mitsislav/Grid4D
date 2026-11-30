@@ -57,10 +57,14 @@ const NEW_VALUES: &[NewValue] = &[
         field: "type",
         value: "field",
     },
-    // Step 18.3: the Vertex Map tag.
+    // Step 18.3: the Vertex Map tag and the Point Offsets deformer.
     NewValue {
         field: "type",
         value: "vertex_map",
+    },
+    NewValue {
+        field: "type",
+        value: "point_offsets",
     },
 ];
 

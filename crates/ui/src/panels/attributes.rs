@@ -1092,6 +1092,26 @@ fn object_tab(
                 hint_row(ui, "Smooths its parent's subtree");
             }
             ObjectKind::Explode(explode) => explode_rows(ui, k, explode),
+            ObjectKind::PointOffsets(settings) => {
+                strength_row(ui, k, &mut settings.strength);
+                let moved = settings.offsets.iter().filter(|o| **o != glam::Vec3::ZERO).count();
+                attr_label(ui, "Moved Points", LABEL_WIDTH);
+                ui.label(trf("{0} of {1}", &[&moved, &settings.offsets.len()]));
+                ui.end_row();
+                ui.label("");
+                if ui
+                    .add_enabled(moved > 0, Button::new(tr("Reset Offsets")))
+                    .on_hover_text(tr("Every point back to where the deformers before it put it"))
+                    .clicked()
+                {
+                    settings.offsets = std::sync::Arc::from([]);
+                }
+                ui.end_row();
+                hint_row(
+                    ui,
+                    "Put it under a polygon object, after its other deformers; in Points mode, moving the object's points then writes them here",
+                );
+            }
             ObjectKind::Sweep(sweep) => sweep_rows(ui, k, sweep),
             ObjectKind::Loft(loft) => loft_rows(ui, loft),
             ObjectKind::Boolean(boolean) => boolean_rows(ui, boolean, note),

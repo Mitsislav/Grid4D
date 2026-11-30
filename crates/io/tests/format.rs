@@ -137,7 +137,20 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
 ];
 
 /// The kinds of object version 7 adds ([`full_document`] has them).
-const VERSION_7_KINDS: [ObjectKindTag; 11] = ObjectKindTag::FIELDS;
+const VERSION_7_KINDS: [ObjectKindTag; 12] = [
+    ObjectKindTag::LinearField,
+    ObjectKindTag::SphereField,
+    ObjectKindTag::BoxField,
+    ObjectKindTag::CylinderField,
+    ObjectKindTag::ConeField,
+    ObjectKindTag::TorusField,
+    ObjectKindTag::RadialField,
+    ObjectKindTag::RandomField,
+    ObjectKindTag::NoiseField,
+    ObjectKindTag::FormulaField,
+    ObjectKindTag::PictureField,
+    ObjectKindTag::PointOffsets,
+];
 
 /// Everything a version 7 file can hold (see `docs/FILE_FORMAT.md`): version
 /// 6's, and what Phase 18 adds as it arrives — a field object of every
@@ -288,6 +301,19 @@ fn full_document() -> (Document, SimulationCache) {
     }));
     let mapped = doc.scene.insert(mapped);
     doc.scene.insert_child(mapped, bend).unwrap();
+    // Point Offsets on the same object, half strength.
+    doc.scene
+        .insert_child(
+            mapped,
+            Node::new(
+                ObjectKindTag::PointOffsets.label(),
+                ObjectKind::PointOffsets(grid4d_scene::PointOffsets {
+                    strength: 0.5,
+                    offsets: std::sync::Arc::from([Vec3::ZERO, Vec3::new(1.0, 2.0, 3.0)]),
+                }),
+            ),
+        )
+        .unwrap();
     doc.scene.insert(Node::new(
         "Fielded",
         ObjectKind::PlainEffector {

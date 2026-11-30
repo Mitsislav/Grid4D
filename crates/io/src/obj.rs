@@ -627,6 +627,7 @@ fn texts(
             | ObjectKind::ProjectToSurface { .. }
             | ObjectKind::Smooth(_)
             | ObjectKind::Explode(_)
+            | ObjectKind::PointOffsets(_)
             | ObjectKind::Ffd { .. }
             | ObjectKind::SplinePrimitive(_)
             | ObjectKind::Text(_)

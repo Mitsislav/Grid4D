@@ -346,6 +346,9 @@ const fn create_tooltip(tag: ObjectKindTag) -> &'static str {
             key("Add Project to Surface: pulls an object onto another (Shift: under the selected object)")
         }
         ObjectKindTag::Smooth => key("Add Smooth: evens out an object's points (Shift: under the selected object)"),
+        ObjectKindTag::PointOffsets => {
+            key("Add Point Offsets: edits of the deformed points kept as offsets (Shift: under the selected object)")
+        }
         ObjectKindTag::Explode => {
             key("Add Explode: flings an object's polygons apart (Shift: under the selected object)")
         }

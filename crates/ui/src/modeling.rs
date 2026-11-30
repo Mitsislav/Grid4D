@@ -462,6 +462,21 @@ impl HardOp {
     }
 }
 
+/// The switched-on Point Offsets deformer under `node` (its last), with its
+/// settings: component edits of `node` are written to it.
+pub(crate) fn point_offsets_of(
+    scene: &grid4d_scene::Scene,
+    node: grid4d_scene::NodeId,
+) -> Option<(grid4d_scene::NodeId, grid4d_scene::PointOffsets)> {
+    scene.children(node).iter().rev().find_map(|&child| {
+        let data = &scene.get(child)?.data;
+        match &data.kind {
+            ObjectKind::PointOffsets(settings) if data.enabled => Some((child, settings.clone())),
+            _ => None,
+        }
+    })
+}
+
 /// What Mesh ▸ Vertex Map does to a polygon object's Vertex Map (the
 /// selected one, else its first; `docs/reference/vertex-map.md`).
 #[derive(Clone, Copy, Debug, PartialEq)]

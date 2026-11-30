@@ -21,44 +21,51 @@ difference as a per-point **offset** applied after the deformers before it.
 | Name | Type / range | Default | Effect |
 |------|--------------|---------|--------|
 | Strength | % | 100 % | Scales the offsets (animatable) |
-| Space | Object, Deformed *(ours)* | Deformed | Object: offsets in the object's space; Deformed: each point's offset turns with the surface around it (a frame from its normal and first edge), so it follows when the deformers above change |
-| Fields | a field list | empty | Weights the offsets per point |
-| Vertex Map | a map's name | none | Weights the offsets per point |
-| Reset | button | — | All offsets to 0 (one undo step) |
+| Reset Offsets | button | — | All offsets to 0 (one undo step) |
+
+*(18.3c: offsets are in the object's space; the Deformed space, which
+turns each offset with the surface, and weighting the offsets by fields
+wait for a later step.)*
 
 ## Behaviour
 
 - **Placement:** a child of the polygon object (or generator) it corrects,
   **last** among its deformers: it applies after the deformers listed
   before it. Created with Shift (as a child of the selection).
-- **Editing:** with Point Offsets selected, Points mode on its parent shows
-  and picks the parent's **deformed** points; moving them (gizmo, Tweak,
-  soft selection) writes offsets, one undo step per drag. Other modelling
-  tools are unavailable (their message says why).
-- **Storage:** an offset per point of the parent's undeformed mesh (zero
-  ones need nothing: stored sparse *(ours)*); points added or removed by
-  editing the parent later are carried by `Rebuilt::carry`; a count that no
-  longer matches drops the offsets beyond it.
-- **Generators:** under a generator, its offsets apply to the generator's
-  result (points numbered as the result); a change of the result's point
-  count drops them (said in its note).
+- **Editing:** with a switched-on Point Offsets under it, Points mode on a
+  polygon object shows and picks the **deformed** points (the object's
+  component modes work on the deformed mesh: the same points and faces);
+  moving them with the gizmo or Tweak (soft selection included) writes
+  offsets, one undo step per drag on the deformer; the mesh is untouched.
+  The other modelling tools still edit the mesh itself.
+- **Storage:** an offset per point by number (dense; trailing points
+  without one are not moved); they stay on their numbers when the parent
+  is modelled later *(18.3c; carrying them through rebuilding operations
+  can follow the Vertex Maps' way)*.
+- **Generators:** offsets apply to polygon objects (a deformer under a
+  generator's input works on that input's points).
 - Picks, renders, Make Editable, Current State and export see the corrected
   shape; switching it off shows the uncorrected one.
 
 ## Grid4D mapping
 
-- Scene: `ObjectKind::PointOffsets(PointOffsets { strength, space, offsets:
-  Arc<[(u32, Vec3)]>, fields, vertex_map })` in `DEFORMERS`.
-- Eval: `Deformer::PointOffsets` at its place in the chain; Deformed space
-  uses `grid4d_geom::normals` for the frames.
-- UI: `PointEdit` gains a "deformed" target (the shown mesh's points, edits
-  turned into offsets through the inverse of the frame).
-- `.g4d` v7 kind `point_offsets` (offsets as a binary entry; refused in v6).
+- Scene: `ObjectKind::PointOffsets(PointOffsets { strength, offsets:
+  Arc<[Vec3]> })` in `DEFORMERS`.
+- Eval: `Deformer::PointOffsets` at its place in the chain, applied by its
+  `Link` in the object's space; under one, `EvaluatedScene::polygon` gives
+  the deformed mesh.
+- UI: `modeling::point_offsets_of`; `PointEdit::offsets` (`Original::Offsets`:
+  the shown mesh, the offsets and strength at the start, the deformer
+  written — `PointEdit::written`); the gizmo's geometry takes the shown
+  mesh (`ViewportPanel::offsets_shown`); Tweak the same.
+- `.g4d` v7 kind `point_offsets` (offsets as JSON; refused in v6).
 
 ## Acceptance criteria
 
-- [ ] A point moved by 10 cm on a bent cylinder stays 10 cm off the bent
-      surface; changing the Bend's strength keeps it there (Deformed space).
-- [ ] Strength 0 gives the uncorrected shape; Reset clears all.
-- [ ] Undo restores the previous offsets exactly; saved and reopened, the
-      offsets are bit-identical.
+- [x] A point moved in Points mode becomes an offset of that point only;
+      the mesh is untouched; the shown point moves with it; one undo step
+      (`moving_points_under_point_offsets_writes_offsets`).
+- [x] Offsets apply after the deformers before it, scaled by the strength
+      (`point_offsets_move_points_after_the_other_deformers`).
+- [ ] The Deformed space (an offset turning with a bent surface).
+- [x] Saved and reopened, the offsets are bit-identical (golden v7).

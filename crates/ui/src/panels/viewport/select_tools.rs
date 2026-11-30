@@ -323,11 +323,26 @@ impl ViewportPanel {
             let Some(centre) = centre_of(mesh, &points) else {
                 return false;
             };
-            let edit = PointEdit::new(mesh, &points, world, world.transform_point3(centre)).soften(
+            // Under a Point Offsets deformer: the deformed points, written as
+            // its offsets.
+            let shown = self.offsets_shown(editor);
+            let centre = shown.as_ref().and_then(|s| centre_of(s, &points)).unwrap_or(centre);
+            let edit = match (&shown, crate::modeling::point_offsets_of(&doc.scene, node)) {
+                (Some(shown), Some((deformer, settings))) => PointEdit::offsets(
+                    shown,
+                    (deformer, &settings),
+                    &points,
+                    world,
+                    world.transform_point3(centre),
+                ),
+                _ => PointEdit::new(mesh, &points, world, world.transform_point3(centre)),
+            }
+            .soften(
                 editor.transform_settings.soft,
                 &mesh_hidden(&before),
                 Some(mesh.topology()),
             );
+            let before = doc.scene.get(edit.written(node)).map_or(before, |n| n.data.clone());
             self.gesture = Gesture::Tweak {
                 node,
                 component,
@@ -379,11 +394,15 @@ impl ViewportPanel {
                 node,
                 component,
                 before,
+                edit,
                 ..
             } = std::mem::take(&mut self.gesture)
         {
             editor.commands.push(EditorCommand::CommitLive {
-                inverse: SceneEdit::SetData { id: node, data: before },
+                inverse: SceneEdit::SetData {
+                    id: edit.written(node),
+                    data: before,
+                },
                 label: move_label(component),
             });
         }

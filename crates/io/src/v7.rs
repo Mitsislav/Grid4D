@@ -2667,6 +2667,13 @@ enum KindDto {
         #[serde(default, skip_serializing_if = "is_zero_count")]
         seed: u32,
     },
+    /// A Point Offsets deformer (version 7, step 18.3): its strength and an
+    /// offset per point of its parent ([x, y, z] cm; none: not moved).
+    PointOffsets {
+        strength: f32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        offsets: Vec<[f32; 3]>,
+    },
     /// A Bend deformer (added in step 10.2); angles in radians, defaults omitted.
     Bend {
         size: [f32; 3],
@@ -6085,6 +6092,10 @@ impl KindDto {
                 end_size: explode.end_size,
                 seed: explode.seed,
             },
+            ObjectKind::PointOffsets(ref settings) => Self::PointOffsets {
+                strength: settings.strength,
+                offsets: settings.offsets.iter().map(|v| v.to_array()).collect(),
+            },
             ObjectKind::Bend(bend) => Self::Bend {
                 size: bend.size.to_array(),
                 mode: match bend.mode {
@@ -6759,6 +6770,15 @@ impl KindDto {
                 end_size: end_size.max(0.0),
                 seed,
             }),
+            Self::PointOffsets { strength, offsets } => ObjectKind::PointOffsets(grid4d_scene::PointOffsets {
+                strength,
+                offsets: offsets
+                    .into_iter()
+                    .take(u32::MAX as usize)
+                    .map(Vec3::from_array)
+                    .collect::<Vec<_>>()
+                    .into(),
+            }),
             Self::Join { weld, tolerance } => ObjectKind::Join(Join {
                 weld,
                 tolerance: tolerance.clamp(0.0, Join::MAX_TOLERANCE),
@@ -6955,6 +6975,11 @@ impl KindDto {
                 ..
             } => vec![strength, distance, variation, spin, end_size],
             Self::Reduce { keep, .. } => vec![keep],
+            Self::PointOffsets { strength, ref offsets } => {
+                let mut numbers = vec![strength];
+                numbers.extend(offsets.iter().flatten());
+                numbers
+            }
             Self::Cloner { ref layout, .. } => layout.parameters(),
             Self::PlainEffector(ref dto) | Self::RandomEffector(ref dto) => dto.parameters(),
             Self::Field { ref field, .. } => field.parameters(),

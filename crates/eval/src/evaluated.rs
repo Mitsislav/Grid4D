@@ -723,6 +723,15 @@ impl EvaluatedScene {
                     if let Some(entry) = deform::deformed(deformed, id, base, links, revision) {
                         let mesh = &entry.mesh;
                         meshes.insert(mesh.id(), mesh.clone());
+                        // Under a Point Offsets deformer, component modes
+                        // show and pick the deformed points (same numbering).
+                        if links.iter().any(|l| l.offsets().is_some())
+                            && let Some((own, _)) = polygons.get_mut(&id)
+                            && own.mesh().point_count() == mesh.mesh().point_count()
+                            && own.mesh().face_count() == mesh.mesh().face_count()
+                        {
+                            *own = mesh.clone();
+                        }
                         pick = PickShape::Mesh(mesh.id());
                         bounds = mesh.bounds();
                         drawable = Some(Drawable {
@@ -972,7 +981,9 @@ impl EvaluatedScene {
 
     /// A visible polygon object's node, own mesh (hidden polygons included: the
     /// indices components refer to) and components; `None` for anything else
-    /// (hidden, not a polygon object).
+    /// (hidden, not a polygon object). Under a Point Offsets deformer the
+    /// mesh is the deformed one (the same points and faces, where edits of
+    /// its points become offsets).
     #[must_use]
     pub fn polygon(&self, id: NodeId) -> Option<(&EvaluatedNode, &MeshHandle, &Components)> {
         let (mesh, components) = self.polygons.get(&id)?;
@@ -1863,7 +1874,7 @@ fn pick_shape(kind: &ObjectKind) -> PickShape {
         | ObjectKind::Displace { .. }
         | ObjectKind::ProjectToSurface { .. }
         | ObjectKind::Smooth(_)
-        | ObjectKind::Explode(_)
+        | ObjectKind::Explode(_) | ObjectKind::PointOffsets(_)
         | ObjectKind::Ffd { .. }
         | ObjectKind::SplinePrimitive(_)
         | ObjectKind::Text(_)
@@ -3364,6 +3375,7 @@ mod tests {
                 | K::ProjectToSurface
                 | K::Smooth
                 | K::Explode
+                | K::PointOffsets
                 | K::Ffd
                 | K::Circle
                 | K::Rectangle
@@ -4037,6 +4049,40 @@ mod tests {
         eval.set_frame(20.0);
         assert!(eval.update(&doc.scene), "the time moved: evaluated again");
         assert_eq!(at(&eval), [100.0, 350.0, 600.0], "2 seconds at 10 fps");
+    }
+
+    #[test]
+    fn point_offsets_move_points_after_the_other_deformers() {
+        let mut doc = Document::new("offsets");
+        let mesh = grid4d_geom::primitives::plane(200.0, 200.0, 2, 2);
+        let plane = doc
+            .scene
+            .insert(Node::new("Plane", ObjectKind::polygon(MeshHandle::new(mesh.clone()))));
+        let mut offsets = vec![Vec3::ZERO; mesh.point_count()];
+        offsets[4] = Vec3::Y * 30.0;
+        doc.scene
+            .insert_child(
+                plane,
+                Node::new(
+                    "Point Offsets",
+                    ObjectKind::PointOffsets(grid4d_scene::PointOffsets {
+                        strength: 0.5,
+                        offsets: offsets.into(),
+                    }),
+                ),
+            )
+            .unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let shown = eval.deformed(plane).expect("deformed").mesh().points().to_vec();
+        assert!(
+            (shown[4] - mesh.points()[4]).abs_diff_eq(Vec3::Y * 15.0, 1e-4),
+            "half strength"
+        );
+        assert_eq!(shown[0], mesh.points()[0]);
+        // Component modes work on the shown points (the same numbering).
+        let (_, edited, _) = eval.polygon(plane).unwrap();
+        assert_eq!(edited.mesh().points(), shown.as_slice());
     }
 
     #[test]

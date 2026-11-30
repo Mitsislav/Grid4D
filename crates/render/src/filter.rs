@@ -95,7 +95,7 @@ impl FilterItem {
             | ObjectKindTag::Displace
             | ObjectKindTag::ProjectToSurface
             | ObjectKindTag::Smooth
-            | ObjectKindTag::Explode
+            | ObjectKindTag::Explode | ObjectKindTag::PointOffsets
             | ObjectKindTag::Ffd => Some(Self::Deformer),
             ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector => Some(Self::Effector),
             ObjectKindTag::LinearField

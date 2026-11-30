@@ -837,6 +837,15 @@ fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
             c.fill_with(&area, soft);
             c.polyline(&smooth, false);
         }
+        ObjectKindTag::PointOffsets => {
+            // A bent line with one point pulled off it.
+            let bent = [(0.1, 0.75), (0.35, 0.55), (0.65, 0.55), (0.9, 0.75)];
+            c.polyline(&bent, false);
+            c.line((0.5, 0.55), (0.5, 0.22));
+            c.arrow_head((0.5, 0.18), (0.0, -1.0), 0.12);
+            c.disc((0.5, 0.55), 0.06);
+            c.fill_with(&[(0.1, 0.9), (0.9, 0.9), (0.9, 0.82), (0.1, 0.82)], soft);
+        }
         ObjectKindTag::Explode => {
             // Pieces flying out from a centre.
             for i in 0..6 {

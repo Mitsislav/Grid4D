@@ -55,6 +55,8 @@ pub(super) struct GizmoGeometry {
     toward_camera: [bool; 3],
     enabled: [bool; 3],
     parent_world: Mat4,
+    /// The deformed mesh a Point Offsets deformer edits (see [`Self::new`]).
+    shown: Option<MeshHandle>,
 }
 
 impl GizmoGeometry {
@@ -62,8 +64,11 @@ impl GizmoGeometry {
     /// it is shown at `frame` (animation). In a component mode it works on the
     /// selected components (centred on them) and is absent when nothing is
     /// selected.
+    /// `shown`: the active object's deformed mesh when a Point Offsets
+    /// deformer edits it (its points are where the gizmo works).
     pub(super) fn new(
         scene: &Scene,
+        shown: Option<&MeshHandle>,
         editor: &EditorState,
         camera: &OrbitCamera,
         rect: Rect,
@@ -115,7 +120,7 @@ impl GizmoGeometry {
                 let centre = match &node.data.kind {
                     ObjectKind::Polygon { mesh, components } => {
                         let points = selection::points_of(mesh.mesh(), components.selected().get(component), component);
-                        centre_of(mesh, &points)?
+                        centre_of(shown.unwrap_or(mesh), &points)?
                     }
                     // An editable spline's (or FFD's) points in Points mode: the selected ones.
                     kind if component == Component::Point && kind.points().is_some() => {
@@ -170,6 +175,7 @@ impl GizmoGeometry {
             toward_camera: axes.map(|a| a.dot(to_eye) > 0.0),
             enabled: editor.axes,
             parent_world: scene.parent_world_matrix_at(id, frame),
+            shown: shown.cloned(),
         })
     }
 
@@ -268,6 +274,8 @@ impl GizmoGeometry {
 #[derive(Debug, Clone)]
 struct Drag {
     node: NodeId,
+    /// The node the drag changes: `node`, or its Point Offsets deformer.
+    written: NodeId,
     axis: usize,
     last_pointer: Pos2,
     /// The node's data when the drag started: the whole drag is one undo step.
@@ -289,6 +297,15 @@ struct Drag {
 enum Original {
     Mesh(MeshHandle),
     Spline(SplineHandle),
+    /// A Point Offsets deformer's offsets: the deformed mesh as shown (its
+    /// points are edited), the offsets and strength when the edit started,
+    /// and the deformer written.
+    Offsets {
+        shown: MeshHandle,
+        base: std::sync::Arc<[Vec3]>,
+        strength: f32,
+        deformer: NodeId,
+    },
 }
 
 /// A transform of some of a polygon object's (or editable spline's) points,
@@ -323,6 +340,32 @@ impl PointEdit {
         Self::of(Original::Mesh(mesh.clone()), points, world, pivot)
     }
 
+    /// An edit of `points` of `shown` (an object's deformed mesh) written as
+    /// the offsets of Point Offsets deformer `deformer`.
+    pub(super) fn offsets(
+        shown: &MeshHandle,
+        (deformer, settings): (NodeId, &grid4d_scene::PointOffsets),
+        points: &BitSet,
+        world: Mat4,
+        pivot: Vec3,
+    ) -> Self {
+        let original = Original::Offsets {
+            shown: shown.clone(),
+            base: std::sync::Arc::clone(&settings.offsets),
+            strength: settings.strength,
+            deformer,
+        };
+        Self::of(original, points, world, pivot)
+    }
+
+    /// The node the edit writes: a Point Offsets deformer's, or `node`.
+    pub(super) const fn written(&self, node: NodeId) -> NodeId {
+        match &self.original {
+            Original::Offsets { deformer, .. } => *deformer,
+            Original::Mesh(_) | Original::Spline(_) => node,
+        }
+    }
+
     /// An edit of control points `points` of `spline`.
     pub(super) fn spline(spline: &SplineHandle, points: &BitSet, world: Mat4, pivot: Vec3) -> Self {
         Self::of(Original::Spline(spline.clone()), points, world, pivot)
@@ -352,7 +395,7 @@ impl PointEdit {
             return self;
         }
         let positions: Vec<Vec3> = match &self.original {
-            Original::Mesh(mesh) => mesh.mesh().points().to_vec(),
+            Original::Mesh(mesh) | Original::Offsets { shown: mesh, .. } => mesh.mesh().points().to_vec(),
             Original::Spline(spline) => spline.spline().points.clone(),
         };
         let world: Vec<Vec3> = positions.iter().map(|&p| self.world.transform_point3(p)).collect();
@@ -446,6 +489,32 @@ impl PointEdit {
                     && let ObjectKind::Polygon { mesh, .. } = &mut node.data.kind
                 {
                     *mesh = moved;
+                }
+            }
+            Original::Offsets {
+                shown,
+                base,
+                strength,
+                deformer,
+            } => {
+                if strength.abs() < 1e-6 {
+                    return;
+                }
+                let count = shown.mesh().point_count();
+                let mut offsets: Vec<Vec3> = (0..count).map(|p| base.get(p).copied().unwrap_or(Vec3::ZERO)).collect();
+                for (&p, &w) in self.points.iter().zip(&self.weights) {
+                    let Ok(p) = usize::try_from(p) else { continue };
+                    let (Some(at), Some(offset)) = (shown.mesh().points().get(p), offsets.get_mut(p)) else {
+                        continue;
+                    };
+                    // The shown point moved by the edit; the offset carries
+                    // the move (divided by the strength that scales it).
+                    *offset += (local_at(w).transform_point3(*at) - *at) / *strength;
+                }
+                if let Some(node) = scene.get_mut(*deformer)
+                    && let ObjectKind::PointOffsets(settings) = &mut node.data.kind
+                {
+                    settings.offsets = offsets.into();
                 }
             }
             Original::Spline(original) => {
@@ -574,7 +643,7 @@ impl GizmoState {
                 // Recorded only if the drag actually changed something.
                 commands.push(EditorCommand::CommitLive {
                     inverse: SceneEdit::SetData {
-                        id: done.node,
+                        id: done.written,
                         data: done.before,
                     },
                     label: done.label,
@@ -601,11 +670,13 @@ impl GizmoState {
                 let points = match (geo.target, &node.data.kind) {
                     (Target::Components { component, world }, ObjectKind::Polygon { mesh, components }) => {
                         let points = selection::points_of(mesh.mesh(), components.selected().get(component), component);
-                        Some(PointEdit::new(mesh, &points, world, geo.origin).soften(
-                            soft,
-                            &components.hidden().points,
-                            Some(mesh.topology()),
-                        ))
+                        let edit = match (&geo.shown, crate::modeling::point_offsets_of(scene, geo.node)) {
+                            (Some(shown), Some((deformer, settings))) => {
+                                PointEdit::offsets(shown, (deformer, &settings), &points, world, geo.origin)
+                            }
+                            _ => PointEdit::new(mesh, &points, world, geo.origin),
+                        };
+                        Some(edit.soften(soft, &components.hidden().points, Some(mesh.topology())))
                     }
                     (Target::Components { world, .. }, kind) => kind.points().map(|(spline, components)| {
                         PointEdit::spline(spline, &components.selected().points, world, geo.origin).soften(
@@ -621,11 +692,15 @@ impl GizmoState {
                 if points.is_none() {
                     skip.push(geo.node);
                 }
+                // A Point Offsets edit writes (and undoes) the deformer.
+                let written = points.as_ref().map_or(geo.node, |p| p.written(geo.node));
+                let before = scene.get(written).map_or_else(|| node.data.clone(), |n| n.data.clone());
                 self.drag = Some(Drag {
                     node: geo.node,
+                    written,
                     axis,
                     last_pointer: response.interact_pointer_pos().unwrap_or(press),
-                    before: node.data.clone(),
+                    before,
                     label: drag_label(geo.tool, geo.target),
                     points,
                     start: geo.origin,

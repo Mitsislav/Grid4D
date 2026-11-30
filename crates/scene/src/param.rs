@@ -457,7 +457,7 @@ impl ObjectKind {
             Self::FollowSpline { .. } => &[P::PathOffset, P::Amount],
             Self::Displace { .. } => &[P::Height, P::Amount],
             Self::ProjectToSurface { .. } => &[P::Offset, P::Amount],
-            Self::Smooth(_) | Self::Explode(_) => &[P::Amount],
+            Self::Smooth(_) | Self::Explode(_) | Self::PointOffsets(_) => &[P::Amount],
             // Its numbers, in the order of its values.
             Self::Plugin(object) => {
                 return (0..object.values.len().min(ObjectParam::PLUGIN_PARAMS))
@@ -695,6 +695,7 @@ impl ObjectKind {
             (Self::ProjectToSurface { project, .. }, P::Offset) => Some(&mut project.offset),
             (Self::ProjectToSurface { project, .. }, P::Amount) => Some(&mut project.strength),
             (Self::Smooth(d), P::Amount) => Some(&mut d.strength),
+            (Self::PointOffsets(d), P::Amount) => Some(&mut d.strength),
             (Self::Explode(d), P::Amount) => Some(&mut d.strength),
             (Self::Cloner { cloner, .. }, param) => match (&mut cloner.layout, param) {
                 (Layout::Radial(radial), P::Radius) => Some(&mut radial.radius),

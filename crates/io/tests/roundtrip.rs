@@ -63,6 +63,7 @@ fn version_4_kinds() -> Vec<ObjectKindTag> {
                     | ObjectKindTag::ProjectToSurface
                     | ObjectKindTag::Smooth
                     | ObjectKindTag::Explode
+                    | ObjectKindTag::PointOffsets
             ) && !ObjectKindTag::FIELDS.contains(t)
         })
         .collect()

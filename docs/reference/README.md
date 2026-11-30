@@ -131,7 +131,7 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 18.2 | [`field-basics.md`](field-basics.md) — field objects and shapes, remapping, field lists: layers, blend modes, opacity; one list for effectors, deformers and vertex maps | implemented 2026-11-30 for effectors (18.2), deformers (18.3a) and vertex maps (18.3b) |
 | 18.2 – 18.3 | [`field-sources.md`](field-sources.md) — Random, Noise (value and gradient), Formula (our expression language), Picture | Random, Noise, Formula implemented 2026-11-30 (18.2); Picture (brightness, three projections) 2026-11-30 (18.3a) |
 | 18.3 | [`vertex-map.md`](vertex-map.md) — the Vertex Map tag: stored or made by fields, carried through modelling, deformers restricted to one | implemented 2026-11-30 (18.3b; drawing the weights with Phase 19) |
-| 18.3 | [`deformer-point-offsets.md`](deformer-point-offsets.md) — edits on a deformed mesh kept as per-point offsets | draft 2026-11-29 |
+| 18.3 | [`deformer-point-offsets.md`](deformer-point-offsets.md) — edits on a deformed mesh kept as per-point offsets | implemented 2026-11-30 (18.3c; object space) |
 | 18.4 | [`mograph-cloner-2.md`](mograph-cloner-2.md) — Along Spline, On Surface, Honeycomb; clone data (colour, weight, visibility, UV); the Clone Selection tag | draft 2026-11-29 |
 | 18.5 | [`mograph-effectors-2.md`](mograph-effectors-2.md) — shared effector parameters; Picture, Formula, Step, Time, Look At, Spacing, Volume, Along Spline, Copy From; the names reviewed (R8) | draft 2026-11-29 |
 | 18.6 | [`mograph-matrix-text.md`](mograph-matrix-text.md) — the Matrix (placements only) and Text Clones (letters, words or lines as extruded clones) | draft 2026-11-29 |

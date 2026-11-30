@@ -290,7 +290,7 @@ pub fn drawable(kind: &ObjectKind, color: [f32; 3]) -> Option<Drawable> {
         | ObjectKind::Displace { .. }
         | ObjectKind::ProjectToSurface { .. }
         | ObjectKind::Smooth(_)
-        | ObjectKind::Explode(_)
+        | ObjectKind::Explode(_) | ObjectKind::PointOffsets(_)
         | ObjectKind::Ffd { .. } => None,
     }
 }
@@ -354,7 +354,7 @@ pub fn editable_mesh(kind: &ObjectKind) -> Option<PolyMesh> {
         | ObjectKind::Displace { .. }
         | ObjectKind::ProjectToSurface { .. }
         | ObjectKind::Smooth(_)
-        | ObjectKind::Explode(_)
+        | ObjectKind::Explode(_) | ObjectKind::PointOffsets(_)
         | ObjectKind::Ffd { .. }
         // Curves, not surfaces (a spline primitive is made editable as a spline).
         | ObjectKind::SplinePrimitive(_)
@@ -435,6 +435,7 @@ mod tests {
                     | ObjectKindTag::ProjectToSurface
                     | ObjectKindTag::Smooth
                     | ObjectKindTag::Explode
+                    | ObjectKindTag::PointOffsets
             ) && !tag.is_spline();
             assert_eq!(style.is_some(), expected, "{tag:?}");
         }
