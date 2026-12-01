@@ -1702,7 +1702,7 @@ retopology tools, per-polygon materials and polygon selection tags (the
 face origins make them possible later), NURBS, vertex-level crease weights,
 custom per-corner normal editing, sculpting (Phase 19).
 
-## Phase 18 — Fields and motion graphics 2 (v1.4)
+## Phase 18 — Fields and motion graphics 2 (v1.4) ✅
 
 **Goal:** the procedural animation workflow that is this kind of program's
 signature, strong enough for broadcast-style work without a single key:
@@ -1906,18 +1906,249 @@ maps (Phase 19), clone time offsets for animated children, volume
 (voxel) fields, a Python or Rhai effector (a script effector waits for
 Phase 22's expressions).
 
-## Phase 19 — Sculpting and painting (v1.5) — outline
+## Phase 19 — Sculpting and painting (v1.5)
 
-**Goal:** organic shapes and painted data.
+**Goal:** organic shapes and painted data. An artist takes a low-polygon
+base, subdivides it into levels, shapes it with brushes from the broad
+form down to wrinkles, can always step back to a lower level without
+losing the detail, and bakes that detail into pictures a light mesh
+renders with. The same brush engine paints **vertex colours** and
+**vertex-map weights** (the base of Phase 20's skin weights). Every stroke
+undoes, everything is saved, and a million polygons stay interactive.
 
-* A multi-resolution mesh (subdivision levels kept as offsets), brushes
-  (grab, draw, smooth, inflate, pinch, crease, flatten, clay, mask), stroke
-  options (spacing, falloff, pressure from a tablet), symmetry, masks and
-  freezing; baking detail into normal / displacement maps (with Phase 15).
-* Painting **vertex colours and vertex maps** (weights) with the same brush
-  engine — the base of Phase 20's skin weights.
-* Performance: brushes on a million polygons at interactive rates
-  (partial BVH updates, GPU upload of changed ranges only).
+### Where things stand (2026-12-01, Grid4D 1.4)
+
+* **Polygon objects** hold a shared, immutable `MeshHandle` (points,
+  n-gon faces, corner UVs; bounds cached, BVH and `Topology` built on first
+  use). Every edit makes a new handle with a new `MeshId`;
+  `with_points` keeps the topology. An undo step keeps the old handle:
+  whole-mesh snapshots (D5), fine for modelling but 12 MB per step for a
+  million points.
+* **The viewport** uploads a polygon mesh once per `MeshId` (triangulated:
+  one vertex per corner) and drops it when no frame draws it. A drag on
+  points (`PointEdit`) makes a new handle every frame, so a whole mesh is
+  re-triangulated and re-uploaded each frame. That is fine at 10 000
+  points and far too slow at a million.
+* **Vertex attributes** are at WebGPU's limit of 16 (4 per vertex, 12 per
+  instance): a new per-vertex value cannot simply be another attribute.
+* **Catmull-Clark** (`grid4d_geom::subdivision`) numbers new points as old
+  points, then edge points, then face points. A point of level *n* keeps
+  its index at level *n + 1*, so values per point carry upwards.
+* **Soft selection** (D41) has falloff curves (`soft::Falloff`) and
+  volume or surface distance. **Symmetry** mirrors across a plane.
+  **Vertex Map tags** (D50) store a weight per point or are made by a field
+  list. Deformers, field layers and Clone Selections read them. Nothing
+  paints them yet.
+* **Pictures**: `decode_texture` (D25), the material's Normal and Bump
+  slots with displacement (16.10b), `uv::tangents`, `save_png` /
+  `save_exr` and the `GreyPicture` handed to evaluation (D44).
+* **Input**: egui reports a touch's `force`. winit fills it from a pen
+  on Windows. There is no tablet support of our own.
+* `.g4d` version 7 is frozen (Grid4D 1.4): Phase 19's data needs
+  version 8.
+
+### Design
+
+* **The `.g4d` format v8** (D52): `v7.rs` becomes read-only and lists
+  what v8 adds (`ADDED`, `NEW_VALUES`). `v8.rs` reads and writes, and
+  `v7::upgrade` goes JSON → JSON. New: the Sculpt tag (levels, layers,
+  masks; binary `sculpt/<n>.bin` entries beside `meshes/`), the Vertex
+  Colour tag (`colours/<n>.bin`) and the material's vertex-colour link.
+  `FILE_FORMAT.md` gains v8, with v8 golden fixtures. v8 grows
+  additively until 1.5 ships, then freezes.
+* **Multi-resolution: the Sculpt tag** (D53), on a polygon object:
+  * **levels** 0 … *L* (*L* ≤ 6): level 0 is the object's own mesh, and
+    level *n + 1* is level *n* subdivided by Catmull-Clark (creases and
+    hard edges respected). Each level's topology is built once and cached
+    per base topology (`grid4d_geom::multires::Levels`).
+  * **offsets**: each level keeps one offset per point, measured in the
+    local frame (normal, tangent) of the smooth surface that level
+    *n − 1* subdivides into. Reshaping a lower level therefore carries
+    the finer detail along, turned and stretched with it.
+  * **layers**: named sculpt layers, each with its own offsets per
+    level, a strength (0 – 100 %, animatable as `ObjectParam`) and a
+    switch. Strokes go into the selected layer. The base layer is
+    always there.
+  * **three levels to choose**: the *edit* level (what brushes work on
+    and the viewport shows while sculpting), the *view* level (what the
+    viewport shows otherwise) and the *render* level (renders, Make
+    Editable, Current State, export).
+  * **the base is locked** while the tag is on: point moves of level 0
+    are allowed (the detail follows), but operations that change
+    topology are refused with a message ("Bake or remove the Sculpt tag
+    first"). The tag's commands: **Subdivide** (add a level), **Remove
+    Highest Level**, **Bake Level to Object**, **Apply to Base** (fold
+    level 0's offsets into the mesh).
+  * **evaluation**: a polygon object with an enabled Sculpt tag shows
+    the reconstructed mesh at the evaluated level. The result is cached
+    per object and keyed by the tag's revision and the level.
+    `EvaluatedScene::polygon` still returns the object's own mesh for
+    component modes. Deformers, generators that take the object as input,
+    the path tracer and export see the sculpted shape.
+* **Copy-on-write storage** (D54): offsets, masks, colours and painted
+  weights live in **chunked arrays** (`grid4d_geom::chunked`: `Arc`
+  chunks of 4 096 values). A stroke copies only the chunks it touches,
+  so undo steps share everything else. A step on a million-point level
+  costs what the stroke changed, not 12 MB. This amends D5 for per-point
+  data, while meshes keep their snapshots.
+* **The brush engine** (pure, `grid4d_geom::sculpt`): a **stroke** is a
+  sequence of **dabs** placed along the pointer's path by a **spacing**
+  (a share of the radius), optionally smoothed (**lazy** stroke). A dab
+  has:
+  * a centre, a normal and a radius, set in screen pixels or in world
+    units;
+  * a strength and a **falloff** (the soft-selection curves plus a
+    custom curve);
+  * an optional **stamp** (a grey picture, D44, turned with the stroke).
+
+  It finds the points in reach through the session's BVH (a sphere
+  query), weighs them by distance, falloff, stamp, **mask** and pressure,
+  and moves them. Brushes:
+  * **Draw** — along the area normal;
+  * **Clay** — draws towards a plane, building up flat layers;
+  * **Layer** — raises to a fixed height per stroke;
+  * **Inflate** — along each point's normal;
+  * **Smooth** — towards the neighbours' mean (Taubin, from 17.9);
+  * **Flatten**, **Fill**, **Scrape** — towards the area plane: both
+    ways, up only, down only;
+  * **Pinch** — towards the centre;
+  * **Crease** — pinch plus draw, for sharp folds;
+  * **Grab** — moves the points caught at the press with the pointer;
+  * **Erase** — back towards the layer's previous state (lowers the
+    selected layer's offsets);
+  * **Mask** — paints the mask instead of moving points.
+
+  Modifier keys follow the reference (Ctrl inverts, Shift smooths) once
+  19.1 has verified them against Maxon's list. **Pressure** scales the
+  strength and/or the radius (D56). Dabs allocate nothing once the
+  scratch has grown.
+* **Symmetry**: X, Y and Z mirror planes in the object's space (one or
+  more). Each dab is repeated across the planes (a mirrored centre and
+  normal), so imperfectly symmetric meshes still work. A **front faces
+  only** option skips points whose normal faces away from the view.
+* **Masks**: a value per point of each level (chunked). The mask is
+  painted with the Mask brush and set by commands: **Invert**, **Clear**,
+  **Grow** / **Shrink** / **Sharpen** / **Blur**, **from the point
+  selection** and **from a Vertex Map**, or **to a Vertex Map**. A mask
+  carries between levels: downwards, a point keeps its value; upwards,
+  edge and face points take their neighbours' mean. Masked points darken
+  in the viewport.
+* **The live stroke** (D55, the hot path of this phase): a **sculpt
+  session** in editor state owns, for the stroke's object and level:
+  * the working points;
+  * a BVH that is **refitted** only along the boxes a dab changed
+    (`Bvh::refit`);
+  * normals recomputed only for the touched faces and their neighbours.
+
+  The renderer **patches the GPU mesh in place**. Its vertex buffer is
+  cut into pages, and only the pages holding corners a dab moved are
+  written (`ViewportRenderer::patch_mesh`, `queue.write_buffer`).
+  Picking and the brush cursor ray-cast the session's BVH. At the end of
+  the stroke the session writes the changed chunks into the tag (one
+  `CommitLive` undo step; Esc during a stroke restores) and **hands its
+  mesh over**: evaluation adopts it as the cached result, and the
+  renderer re-keys the patched buffer to the new `MeshId` instead of
+  uploading it again.
+* **Baking** (D58), a command of the Sculpt tag run on a worker thread
+  with progress (like renders):
+  * **normal maps** (tangent space, from the same tangents the viewport
+    and tracer use) and **displacement maps** (32-bit float EXR, or 16-bit
+    PNG with a mid level), from a high level onto a lower level's UVs;
+  * rays are cast from the low surface along its normal to the high
+    surface (both ways, within a search distance);
+  * the result is added as a texture (linked file or embedded) and, on
+    request, linked into the object's material's Normal or Bump slot
+    with displacement (16.10b);
+  * edge padding fills the space around UV islands.
+* **Vertex colours** (D57): a **Vertex Colour tag** holds one linear RGBA
+  colour per point (chunked, carried by `Rebuilt::carry` like Vertex
+  Maps). Several tags may sit on one object, each with a name. A
+  material's **Base Color** may be multiplied by a named vertex colour
+  (`Material::vertex_colour`). The viewport reads colours from a storage
+  buffer by vertex index, so no 17th vertex attribute is needed. The path
+  tracer interpolates them per hit. glTF `COLOR_0` and OBJ's colours
+  after `v` come in and go out.
+* **Painting**: one **Paint** tool with the brush engine's stroke,
+  falloff, pressure, symmetry and stamp. It paints the selected Vertex
+  Colour tag or stored Vertex Map tag (one is made if the object has
+  none):
+  * colours: Mix, Add, Multiply, Lighten, Darken, Erase (alpha),
+    Smooth, Fill (the whole object or the selection);
+  * weights: Add, Subtract, Replace, Smooth, Fill.
+
+  The viewport shows the painted tag (colours as they are, weights on
+  the field-preview ramp). Painting works on the object's own points
+  (level 0). Detail painting needs a level baked to an object first.
+* **Interface**:
+  * a **Sculpt** layout (beside Standard, Modeling and Animate);
+  * a **Brushes** pane: the brushes as icons, with presets of their
+    settings kept in Preferences, never in documents;
+  * the brush's settings in the Attribute Manager's Tool mode;
+  * the Sculpt tag's levels, layers and commands on its tag page;
+  * a circle cursor showing the radius and the falloff;
+  * the stroke's Esc;
+  * the status bar shows the level, the point count and the mask
+    state.
+* **Names (R2, R8, reviewed in 19.1)**: plain words for the general ideas
+  (Sculpt, levels, layers, brush, stroke, dab, falloff, stamp, Draw, Clay,
+  Layer, Inflate, Smooth, Flatten, Fill, Scrape, Pinch, Crease, Grab,
+  Erase, Mask, Symmetry, Bake, Vertex Colour, Paint). Where the reference
+  gives a brush a name of its own (its pulling, wax and knife brushes),
+  Grid4D says Draw, Clay and Crease.
+* **Scripts and plugins**: scripts read Sculpt tags (levels, layers) and
+  set vertex colours and weights through their existing setters. A
+  plugin generator or deformer sees the sculpted mesh. The API only
+  grows (D22).
+* **Rules kept**: every new tag and command goes through `SceneEdit`,
+  undo and the random-command test. Specs in `docs/reference/` are
+  written first, clean-room. The viewport frame stays allocation-free,
+  and a dab allocates nothing in steady state: `steady_frame.rs` gains
+  a stroke on a million-polygon level.
+
+### Steps
+
+| Step | Size | Work |
+|------|------|------|
+| 19.1 | M | Specs (`sculpt-basics.md` — the tag, levels, layers, the locked base —, `sculpt-brushes.md`, `sculpt-masks-symmetry.md`, `sculpt-bake.md`, `paint-vertex-colour.md`, `paint-weights.md`, `app-format-v8.md`); the names reviewed (R8) and the modifier keys verified; `.g4d` v8 (`v7.rs` read-only with `ADDED` / `NEW_VALUES`, `v8.rs`, `FILE_FORMAT.md`, golden fixtures, fuzz and property tests); `grid4d_geom::chunked`; a pen-pressure spike on Windows (R13); the sculpting budget measured (today's cost of a point drag, a BVH build and an upload on a million polygons) and targets set |
+| 19.2 | L | **The brush engine and the live stroke**: `grid4d_geom::sculpt` (dabs, spacing, falloff, pressure, BVH sphere queries, `Bvh::refit`, partial normals); the Sculpt tag at level 0 (added by the first stroke, in the same undo step); the sculpt session, GPU page patches and the hand-over; `Tool::Sculpt` with Draw, Smooth, Inflate and Grab; the cursor; undo by chunks |
+| 19.3 | L | **Multi-resolution**: `grid4d_geom::multires` (levels, topology cached, offsets in local frames, reconstruction), edit / view / render levels, Subdivide / Remove Highest Level / Apply to Base / Bake Level to Object, the locked base, sculpt layers (strength, switch), evaluation's cached result, renders / Make Editable / Current State / export at their level |
+| 19.4 | M | **The brush set**: Clay, Layer, Flatten, Fill, Scrape, Pinch, Crease, Erase; stamps (grey pictures, turned with the stroke), lazy strokes, accumulate; the **Brushes** pane, presets in Preferences, the **Sculpt** layout |
+| 19.5 | M | **Masks and symmetry**: the Mask brush and mask commands (invert, clear, grow, shrink, sharpen, blur, from / to selection and Vertex Map), masks carried between levels and drawn in the viewport; X / Y / Z symmetry, front faces only |
+| 19.6 | M | **Baking**: normal and displacement maps from a high level onto a lower level's UVs (worker, progress, edge padding, PNG 16-bit / EXR), added as textures and optionally linked into the material (Normal; Bump with displacement) |
+| 19.7 | M | **Vertex colours**: the Vertex Colour tag (chunked, carried), the **Paint** tool for colours (modes, fill), `Material::vertex_colour` in the viewport (storage buffer) and the path tracer, glTF `COLOR_0` and OBJ colours in and out |
+| 19.8 | M | **Weight painting**: the Paint tool on stored Vertex Map tags (modes, fill, symmetry), the ramp display, deformers and fields reading painted maps live; scripts (sculpt tags read, colours and weights set); random-command cases for every new command |
+| 19.9 | S | The manual's sculpting and painting chapter with pictures, the walkthrough and an acceptance test, the budget re-measured; release v1.5 (`.g4d` v8 frozen) |
+
+### Acceptance
+
+A user sculpts a creature's bust:
+1. Starts from a 1 500-polygon base and adds four levels (about 1.5
+   million polygons at the top).
+2. Blocks out the shape at level 1 with **Grab** and **Draw** in **X
+   symmetry**.
+3. Adds wrinkles at level 4 with **Crease**, using a pen's pressure on
+   Windows.
+4. **Masks** the eyes and **inflates** the cheeks around them.
+5. Steps back to level 2 and widens the jaw: the wrinkles follow it.
+6. Adds a second **layer** of scars and fades it to 50 %.
+7. **Bakes** a normal map and a displacement map onto the base's UVs. A
+   level-1 copy with those maps renders close to the level-4 sculpt.
+8. **Paints vertex colours** for the skin, shown in the viewport and the
+   render through the material.
+9. **Paints a weight map** that limits a Bend to the jaw.
+
+Every stroke undoes and redoes, and a hundred strokes on the top level
+cost little more memory than the strokes themselves changed. The scene is
+saved as `.g4d` v8 and reopens the same, and every 1.x file opens
+unchanged. On the reference machine, a 200-pixel dab on the 1.5-million
+polygon level keeps the viewport at 30 fps or more (target 60), and the
+frame and the dabs stay allocation-free.
+
+**Not in Phase 19:** dynamic topology and voxel remeshing,
+retopology tools, painting into pictures (texture painting), vertex
+colours per corner, sculpting deformed or animated shapes, a brush that
+follows a curve, normalised skin weights (Phase 20), tablet tilt and
+rotation, GPU brushes.
 
 ## Phase 20 — Characters and animation 2 (v1.6) — outline
 
@@ -2083,6 +2314,13 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D49 | Time-dependent results | Delay / Decay layers, the Delay effector and Trails read earlier frames from a history stepped from the start frame and cached per frame in editor state, keyed by its inputs, like the simulation cache (D12); renders take a replay copy; without such objects evaluation stays a pure function of the frame | Phase 18 |
 | D50 | Vertex maps | A Vertex Map tag holding a weight per point (stored and carried by `Rebuilt::carry`) or made live by a field list; deformers can be restricted to one; the base for weight painting (Phase 19) and skin weights (Phase 20) | Phase 18 |
 | D51 | Fracture | Connected parts by the topology; Voronoi cells as convex solids intersected with the input through the exact Boolean (D39), so every piece is closed and its inner faces are known; pieces cached by inputs and seeds, drawn as clones | Phase 18 |
+| D52 | The file format in 1.5 | `.g4d` v8 holds Phase 19's data (Sculpt tags with levels, layers and masks in binary entries, Vertex Colour tags, the material's vertex-colour link); `v7.rs` read-only with `ADDED` / `NEW_VALUES`, upgraded as JSON; additive until 1.5 ships, then frozen | Phase 19 |
+| D53 | Multi-resolution | A Sculpt tag on a polygon object: levels by Catmull-Clark (old points keep their numbers), one offset per point and level in the local frame of the level below, so lower-level edits carry the detail; sculpt layers; edit / view / render levels; the base's topology locked while the tag is on | Phase 19 |
+| D54 | Per-point data and undo | Offsets, masks, colours and painted weights in copy-on-write chunks (`Arc` chunks of 4 096 values): a stroke copies only the chunks it touches, undo steps share the rest; meshes keep whole snapshots (D5) | Phase 19 |
+| D55 | The live stroke | A sculpt session in editor state owns the working points, a refitted BVH and partial normals; the renderer patches the GPU mesh by dirty pages; the stroke ends in one undo step and hands its mesh to evaluation and the renderer without a new upload | Phase 19 |
+| D56 | Pen pressure | From egui's touch `force` where the platform reports it (a pen on Windows through winit); a mouse is full pressure; no tablet SDK or C library | Phase 19 |
+| D57 | Vertex colours | A Vertex Colour tag: one linear RGBA colour per point, chunked and carried like Vertex Maps; a material's Base Color multiplied by a named one; the viewport reads them from a storage buffer by vertex index (no 17th attribute); glTF `COLOR_0`, OBJ colours | Phase 19 |
+| D58 | Baking | Normal (tangent space, the viewport's and tracer's tangents) and displacement (float EXR or 16-bit PNG) maps cast from a lower level's surface to a higher level along the normal, on a worker thread, with edge padding; added as textures and optionally linked into the material | Phase 19 |
 | R5 | Scope against capacity | The suites Grid4D is compared with have large teams. Ship one phase per minor release in the order above; a phase may be cut, never the rules (undo, tests, docs, the frame budget) | ongoing |
 | R6 | Robust mesh booleans | Coplanar and degenerate cases break naive booleans; Phase 17 starts with a spike on exact predicates and a fuzzed test corpus before any interface. 17.2: the plane-based method passes the corpus, property tests and a fuzz target; its speed is 17.3's work (the product shell 29 – 38 ms against a target of 8 ms) | Phase 17 |
 | R7 | GPU compute portability | Shader behaviour differs between Vulkan, Metal and DX12; CI renders the reference scenes on every backend it has and compares with the CPU tracer | Phase 23 |
@@ -2090,6 +2328,9 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R9 | Live generators under a drag | A Boolean or Reduce rebuilt on every frame of an input's drag can drop the viewport below its budget; measured from 17.1, and if one rebuild exceeds its share the drag shows the last result and rebuilds on release (said in the status bar). 17.3: built — a generator whose last rebuild took over 33 ms keeps its result while any pointer button is held | Phase 17 |
 | R10 | Fields on the hot path | Every clone or point samples every layer each frame: 10 000 clones × a few layers, or 100 000 deformed points, must stay within the frame budget — batched sampling, layers skipped outside their bounds, results kept while nothing they read changes; measured from 18.1 and guarded by `steady_frame.rs` | Phase 18 |
 | R11 | Scrubbing history | Jumping backwards through Delay, Decay or Trails recomputes from the start frame; stepped within a frame budget like the simulation, with progress in the status bar; a scene without them pays nothing | Phase 18 |
+| R12 | Brushes on millions | A dab on a million-polygon level must not rebuild the BVH, re-triangulate or re-upload the mesh: refits, partial normals and GPU page patches (D55), measured from 19.1 and guarded by `steady_frame.rs`; if a dab still exceeds its share, dabs are merged per refresh | Phase 19 |
+| R13 | Pen pressure across systems | winit reports a pen's pressure on Windows only; 19.1 checks it on a real pen, macOS and Linux sculpt at full pressure (the manual says so) until winit reports more | Phase 19 |
+| R14 | Memory | Levels of a million points, their layers, masks and undo steps: chunk sharing (D54), levels reconstructed rather than stored when not edited, Undo Depth applies; peak memory measured in the acceptance | Phase 19 |
 
 ---
 
@@ -2115,4 +2356,7 @@ faces apart); 18.8 is done (2026-12-01: the history of earlier frames in
 evaluation and editor state, the Delay effector, Delay and Decay layers,
 Trails); 18.9 is done (2026-12-01: the acceptance test, the manual's
 picture, the budget, release 1.4.0 with `.g4d` v7 frozen; tagged `v1.4.0`, 2026-12-01).
-Next: Phase 19 — sculpting and painting, planned in detail first.
+Phase 19 (sculpting and painting, v1.5) is planned in detail (2026-12-01:
+D52 – D58, R12 – R14, nine steps and the acceptance). Next: 19.1 — the
+specs, the names and keys reviewed, `.g4d` v8, chunked storage, the pen
+spike and the sculpting budget.

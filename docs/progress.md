@@ -14,7 +14,7 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 18 — Fields and motion graphics 2 (v1.4): complete 2026-12-01, released as 1.4.0 (tag `v1.4.0` on 6f9d03d) |
 | Last step done | 18.9 — Phase 18's acceptance, the manual's picture, the budget, release 1.4.0 prepared (2026-12-01) |
-| Next step | Phase 19 — sculpting and painting (v1.5): plan it in detail first |
+| Next step | 19.1 — Phase 19 (sculpting and painting, v1.5) is planned in detail: specs, `.g4d` v8, chunked storage, the pen spike, the sculpting budget |
 | Tests | 1120 (and 27 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
 
 ---
