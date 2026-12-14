@@ -766,6 +766,7 @@ impl EvaluatedScene {
                     pending_cages.extend(scene.children(id).iter().map(|&c| (c, false)));
                     let mut gathered = Vec::new();
                     generator::gather_fracture(scene, id, (purpose, frame, pictures), &mut gathered).map(|_| {
+                        generator::set_sculpt_level(&mut gathered, sculpt_choice);
                         let centres = match (fracture.mode, fracture.points, source) {
                             (FractureMode::Cells, CellPoints::ObjectPoints, Some(source)) => {
                                 cell_centres(scene, *source, world.inverse(), frame)
@@ -827,7 +828,18 @@ impl EvaluatedScene {
             }
             if let Some(options) = generator.filter(|_| data.enabled) {
                 if let Some(result) = generated_mesh(
-                    generated, inputs, cage_stack, scene, id, options, revision, purpose, frame, pictures, deferring,
+                    generated,
+                    inputs,
+                    cage_stack,
+                    scene,
+                    id,
+                    options,
+                    revision,
+                    purpose,
+                    frame,
+                    pictures,
+                    deferring,
+                    self.sculpt_level,
                 ) {
                     stale |= result.stale;
                     let mesh = &result.mesh;
@@ -2734,8 +2746,12 @@ fn generated_mesh<'a>(
     frame: f64,
     pictures: &crate::Pictures,
     deferring: bool,
+    choice: Option<grid4d_scene::SculptLevel>,
 ) -> Option<&'a Generated> {
     let colour = generator::gather(scene, id, &options, purpose, frame, pictures, stack, inputs)?;
+    if let Some(level) = choice {
+        generator::set_sculpt_level(inputs, level);
+    }
     let fresh = generated
         .get(&id)
         .is_some_and(|entry| entry.options == options && entry.inputs == *inputs);
@@ -3581,6 +3597,52 @@ mod tests {
         eval.update(&doc.scene);
         assert_eq!(eval.sculpted(id), None);
         assert_eq!(shown(&eval).mesh().face_count(), 5);
+    }
+
+    #[test]
+    fn sculpt_export_level_reaches_nested_generator_inputs() {
+        let mut doc = Document::new("Export");
+        let join = || Node::new("Join", ObjectKindTag::Join.default_kind());
+        let outer = doc.scene.insert(join());
+        let inner = doc.scene.insert_child(outer, join()).unwrap();
+        let mut cage = Node::new("Cage", polygon_cube());
+        let mut tag = grid4d_scene::Sculpt::zero(8).subdivided(26);
+        tag.view = 0;
+        cage.data.tags.push(Tag::Sculpt(tag.into()));
+        doc.scene.insert_child(inner, cage).unwrap();
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        assert_eq!(result_of(&eval, outer).mesh().face_count(), 6);
+        eval.set_sculpt_level(grid4d_scene::SculptLevel::Render);
+        eval.update(&doc.scene);
+        assert_eq!(result_of(&eval, outer).mesh().face_count(), 24);
+        let baked = crate::generator_at_level(
+            &doc.scene,
+            outer,
+            0.,
+            &crate::Pictures::default(),
+            grid4d_scene::SculptLevel::Render,
+        )
+        .unwrap();
+        assert_eq!(&baked.mesh, result_of(&eval, outer).mesh());
+    }
+
+    #[test]
+    fn changing_hard_edges_rebuilds_sculpt_levels() {
+        let mut doc = Document::new("Sharp");
+        let mut cage = Node::new("Cage", polygon_cube());
+        cage.data
+            .tags
+            .push(Tag::Sculpt(grid4d_scene::Sculpt::zero(8).subdivided(26).into()));
+        let id = doc.scene.insert(cage);
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let before = eval.sculpted(id).unwrap().clone();
+        if let ObjectKind::Polygon { components, .. } = &mut doc.scene.get_mut(id).unwrap().data.kind {
+            components.make_mut().hard.insert(0);
+        }
+        eval.update(&doc.scene);
+        assert_ne!(before.mesh().points(), eval.sculpted(id).unwrap().mesh().points());
     }
 
     #[test]

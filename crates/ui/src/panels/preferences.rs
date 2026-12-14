@@ -33,6 +33,11 @@ pub fn show(ctx: &egui::Context, editor: &mut EditorState) {
         .show(ctx, |ui| {
             ui.set_width(WINDOW_WIDTH);
             apply_views = contents(ui, &mut editor.preferences);
+            ui.collapsing(tr("Brush Presets"), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(160.)
+                    .show(ui, |ui| super::brushes::presets(ui, editor, true));
+            });
         });
     if apply_views {
         editor.commands.push(EditorCommand::ApplyViewDefaults);

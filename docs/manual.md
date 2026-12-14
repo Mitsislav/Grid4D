@@ -110,7 +110,7 @@ managers to make them wider.
 ### 2.1 Arranging the panels and layouts
 
 The viewport and the managers (Objects, Takes, Attributes, Coordinates, Layers,
-Timeline, F-Curve, Materials) are **panels** you can move around. Every panel
+Timeline, F-Curve, Materials, Textures, UV Editor and Brushes) are **panels** you can move around. Every panel
 except the viewport has a tab with its name.
 
 ![The Modeling layout with the Window menu open: the panels that are showing are highlighted](images/manual/workspace-layouts.png)
@@ -132,6 +132,8 @@ except the viewport has a tab with its name.
     and a short timeline;
   - **Animate** — the F-Curve editor large under the viewport, with the
     timeline and the Material and Texture Managers as its tabs.
+  - **Sculpt** opens Brushes on the left, places the Object and Attribute
+    Managers on the right and activates the Sculpt tool.
 - **Window ▸ Reset Layout** puts the current layout back the way it was before
   you moved anything.
 
@@ -1493,6 +1495,48 @@ Sculpt works on unlocked polygon objects. Use a mesh without hidden
 faces, hard edges or active deformers. While sculpting, the viewport uses
 the object's own UVs. Switch tools to see projected textures and
 tangent-space shading again.
+
+#### Brushes and presets
+
+Choose **Layout ▸ Sculpt** or open **Window ▸ Brushes**. Click a brush icon
+or its name to activate it and see its settings in the Attribute Manager.
+The status bar shows the edit level and its point count.
+
+| Brush | Effect |
+|-------|--------|
+| Draw | Raises points along a common normal. |
+| Smooth | Softens bumps. Hold Shift to borrow this brush and its settings. |
+| Inflate | Pushes each point out along its own normal. |
+| Grab | Drags the points caught at the press. |
+| Clay | Builds towards a plane above the surface. |
+| Layer | Limits the height added in one stroke. Lift and start again to add height. |
+| Flatten | Brings both peaks and hollows towards the local average plane. |
+| Fill | Raises only the parts below that plane. |
+| Scrape | Lowers only the parts above it. |
+| Pinch | Pulls points together across the surface. |
+| Crease | Pinches points together and presses in a fold. |
+| Erase | Reduces the active layer's offsets at the current edit level. |
+
+Hold **Ctrl** to reverse Draw, Inflate, Clay, Layer, Pinch or Crease.
+Ctrl exchanges Fill and Scrape. **Shift** takes priority.
+
+- Turn on **Custom Falloff** to set the influence at a quarter, half and
+  three quarters of the radius. Values decrease from the centre to the rim.
+- **Lazy Stroke** lets the brush trail the pointer by a fifth of its radius,
+  filtering small movements before spacing the dabs.
+- Turn **Accumulate** off to limit each point to the strongest pass in a
+  stroke. Layer always limits height. Grab uses the initial press.
+- For a **Stamp**, choose a picture from the document or use **Add…** and
+  then choose the new texture. White gives full effect and black gives
+  none. The stamp turns with the stroke. If the picture is missing, choose
+  another one or **None** before continuing.
+- Each brush remembers its settings during the session. To keep them,
+  enter a name under **Brush Presets** and click **Save Preset**.
+  Click a saved name to recall it. Enter the same name to update it.
+  **Edit ▸ Preferences ▸ Brush Presets** also lets you remove presets.
+  Presets belong to your preferences. Each stamped preset looks up its
+  picture by texture name in the current document. Give textures unique
+  names when sharing a preset across projects.
 
 ### 11.13 Sculpt levels and layers
 
@@ -3173,8 +3217,8 @@ always lies flat.
 
 The **UV Editor** shows the active object's UVs as a flat mesh over its
 material's Base Color picture. Open it with **Window ▸ UV Editor**; in the
-**Modeling** layout it is a tab beside the viewport, in the others a tab
-beside the Timeline.
+**Modeling** and **Sculpt** layouts it is a tab beside the viewport. In the
+other layouts it sits beside the Timeline.
 
 ![The UV Editor beside the viewport: a sphere unwrapped into six pieces over a checker picture, coloured by stretch, its round top piece selected with the Move handle on it](images/manual/uv-editor.png)
 

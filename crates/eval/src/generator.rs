@@ -158,6 +158,22 @@ pub(crate) struct Input {
     operand: u32,
 }
 
+/// Exports and Current State can keep editor visibility while asking for
+/// another sculpt level. Apply the choice before comparing generator inputs.
+pub(crate) fn set_sculpt_level(inputs: &mut [Input], choice: grid4d_scene::SculptLevel) {
+    for input in inputs {
+        match &mut input.source {
+            Source::Mesh(_, _, Some((tag, level))) => *level = tag.level(choice),
+            Source::Generated(_, nested) => set_sculpt_level(nested, choice),
+            Source::Mesh(_, _, None)
+            | Source::Primitive(_)
+            | Source::SplinePrimitive(_)
+            | Source::Text(_)
+            | Source::Spline(..) => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Source {
     /// A polygon object's mesh (compared by id), its edges' creases and
@@ -1024,6 +1040,19 @@ pub fn generator_built(scene: &Scene, id: NodeId, frame: f64) -> Option<Built> {
 /// inputs read (see [`crate::EvaluatedScene::set_pictures`]).
 #[must_use]
 pub fn generator_built_with(scene: &Scene, id: NodeId, frame: f64, pictures: &Pictures) -> Option<Built> {
+    generator_at_level(scene, id, frame, pictures, grid4d_scene::SculptLevel::View)
+}
+
+/// Keep editor visibility and generator options while choosing which sculpted
+/// inputs to bake. Make Editable uses Render, like Current State and export.
+#[must_use]
+pub fn generator_at_level(
+    scene: &Scene,
+    id: NodeId,
+    frame: f64,
+    pictures: &Pictures,
+    choice: grid4d_scene::SculptLevel,
+) -> Option<Built> {
     let options = options(&scene.get(id)?.data.kind_at(frame), Purpose::Editor)?;
     let mut inputs = Vec::new();
     gather(
@@ -1036,6 +1065,7 @@ pub fn generator_built_with(scene: &Scene, id: NodeId, frame: f64, pictures: &Pi
         &mut Vec::new(),
         &mut inputs,
     )?;
+    set_sculpt_level(&mut inputs, choice);
     Some(build_all(&inputs, &options))
 }
 

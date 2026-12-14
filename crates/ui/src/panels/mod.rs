@@ -13,6 +13,7 @@
 pub mod about;
 pub mod alert;
 pub mod attributes;
+pub mod brushes;
 pub mod coordinates;
 pub mod drop_overlay;
 pub mod fcurve;

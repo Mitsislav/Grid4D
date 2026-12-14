@@ -55,6 +55,28 @@ pub fn show(ui: &mut Ui, doc: &Document, editor: &EditorState) {
                 ));
                 ui.separator();
             }
+            if editor.tool == crate::Tool::Sculpt
+                && let Some(data) = editor
+                    .selection
+                    .active()
+                    .and_then(|id| doc.scene.get(id))
+                    .map(|n| &n.data)
+                && let grid4d_scene::ObjectKind::Polygon { mesh, .. } = &data.kind
+            {
+                use grid4d_scene::Tags;
+                let tag = data.tags.sculpt().filter(|t| t.enabled);
+                let level = tag.map_or(0, |t| t.level(grid4d_scene::SculptLevel::Edit));
+                let points = tag
+                    .and_then(|t| t.active_layer())
+                    .and_then(|l| l.levels.get(level))
+                    .map_or_else(|| mesh.mesh().point_count(), |offsets| offsets.len());
+                ui.label(
+                    RichText::new(trf("Level {0} / {1} points", &[&level, &points]))
+                        .color(p().text_dim)
+                        .size(11.),
+                );
+                return;
+            }
             let objects = doc.scene.len();
             let selected = editor.selection.len();
             ui.label(

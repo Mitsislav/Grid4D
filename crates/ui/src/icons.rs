@@ -13,6 +13,7 @@ use grid4d_scene::{ObjectKindTag, TagKind};
 pub enum Icon {
     Object(ObjectKindTag),
     Tag(TagKind),
+    Brush(grid4d_geom::sculpt::Brush),
     // Tools
     LiveSelection,
     RectangleSelection,
@@ -70,6 +71,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let soft = color.gamma_multiply(0.3);
 
     match icon {
+        Icon::Brush(brush) => paint_brush(&c, brush, soft),
         Icon::Object(tag) => paint_object(&c, tag, soft),
         Icon::Tag(kind) => paint_tag(&c, kind, soft),
 
@@ -1447,4 +1449,102 @@ pub fn linear(colour: [f32; 3]) -> Color32 {
 /// Paints an icon into a `size × size` square centred on `center`.
 pub fn paint_centered(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Color32) {
     paint(painter, Rect::from_center_size(center, Vec2::splat(size)), icon, color);
+}
+
+/// Brush profiles and directions in the same unit square as the other tools.
+fn paint_brush(c: &Canvas<'_>, brush: grid4d_geom::sculpt::Brush, soft: Color32) {
+    use grid4d_geom::sculpt::Brush;
+    let rise = [
+        (0.06, 0.77),
+        (0.24, 0.72),
+        (0.38, 0.48),
+        (0.5, 0.42),
+        (0.62, 0.48),
+        (0.76, 0.72),
+        (0.94, 0.77),
+    ];
+    let arrow = |x: f32, y: f32, sign: f32| {
+        c.line((x, y), (x, y + sign * 0.29));
+        c.polyline(
+            &[(x - 0.12, y + sign * 0.12), (x, y), (x + 0.12, y + sign * 0.12)],
+            false,
+        );
+    };
+    match brush {
+        Brush::Draw => {
+            c.polyline(&rise, false);
+            arrow(0.5, 0.04, 1.);
+        }
+        Brush::Inflate => {
+            c.circle((0.5, 0.5), 0.28);
+            c.disc_with((0.5, 0.5), 0.26, soft);
+            for (dx, dy) in [(0., 1.), (1., 0.), (0., -1.), (-1., 0.)] {
+                c.line((0.5 + dx * 0.32, 0.5 + dy * 0.32), (0.5 + dx * 0.46, 0.5 + dy * 0.46));
+            }
+        }
+        Brush::Smooth => {
+            c.polyline(
+                &[(0.06, 0.42), (0.25, 0.14), (0.44, 0.38), (0.68, 0.17), (0.94, 0.36)],
+                false,
+            );
+            c.polyline(&[(0.06, 0.8), (0.32, 0.67), (0.56, 0.64), (0.94, 0.74)], false);
+        }
+        Brush::Grab => {
+            c.circle((0.29, 0.69), 0.21);
+            c.line((0.29, 0.69), (0.88, 0.1));
+            c.polyline(&[(0.51, 0.1), (0.88, 0.1), (0.88, 0.47)], false);
+        }
+        Brush::Clay => {
+            c.fill_with(&[(0.08, 0.81), (0.29, 0.29), (0.74, 0.29), (0.92, 0.81)], soft);
+            c.polyline(&[(0.08, 0.81), (0.29, 0.29), (0.74, 0.29), (0.92, 0.81)], true);
+            c.line((0.45, 0.31), (0.27, 0.8));
+        }
+        Brush::Layer => {
+            for y in [0.26, 0.5, 0.74] {
+                c.polyline(&[(0.08, y - 0.08), (0.5, y + 0.1), (0.92, y - 0.08)], false);
+            }
+        }
+        Brush::Flatten => {
+            c.line((0.06, 0.5), (0.94, 0.5));
+            arrow(0.5, 0.39, -1.);
+            arrow(0.5, 0.61, 1.);
+        }
+        Brush::Fill => {
+            c.polyline(
+                &[
+                    (0.05, 0.36),
+                    (0.26, 0.36),
+                    (0.4, 0.8),
+                    (0.6, 0.8),
+                    (0.74, 0.36),
+                    (0.95, 0.36),
+                ],
+                false,
+            );
+            arrow(0.5, 0.23, 1.);
+        }
+        Brush::Scrape => {
+            c.polyline(&rise, false);
+            c.line((0.08, 0.61), (0.92, 0.61));
+            arrow(0.5, 0.33, -1.);
+        }
+        Brush::Pinch | Brush::Crease => {
+            for x in [0.08, 0.92] {
+                c.polyline(&[(x, 0.19), (0.5 + (x - 0.5) * 0.38, 0.47), (x, 0.75)], false);
+            }
+            if brush == Brush::Crease {
+                c.polyline(&[(0.32, 0.12), (0.5, 0.88), (0.68, 0.12)], false);
+            } else {
+                c.disc((0.5, 0.47), 0.07);
+            }
+        }
+        Brush::Erase => {
+            c.polyline(
+                &[(0.1, 0.62), (0.62, 0.1), (0.92, 0.4), (0.46, 0.86), (0.34, 0.86)],
+                true,
+            );
+            c.line((0.32, 0.4), (0.62, 0.7));
+            c.line((0.34, 0.86), (0.94, 0.86));
+        }
+    }
 }

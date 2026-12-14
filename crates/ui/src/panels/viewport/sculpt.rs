@@ -1,10 +1,13 @@
-//! Level-zero working surface. Only a completed stroke reaches the document.
+//! Working surface at the active edit level. Only a completed stroke reaches the document.
 use std::sync::Arc;
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Response, TouchPhase, Ui};
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use grid4d_eval::{PickShape, Shading};
-use grid4d_geom::sculpt::{Brush, Settings, Stroke, Surface};
+use grid4d_geom::{
+    deformers::GreyPicture,
+    sculpt::{Brush, Settings, Stamp, Stroke, Surface},
+};
 use grid4d_render::OrbitCamera;
 use grid4d_scene::{Document, MeshHandle, NodeId, ObjectKind, SceneEdit, Sculpt, SculptLevel, Tag, Tags};
 
@@ -23,11 +26,37 @@ struct Target {
 
 struct View<'a> {
     camera: &'a OrbitCamera,
+    frames: &'a [Quat],
+    level: usize,
+    layer: Option<&'a grid4d_scene::SculptLayer>,
+    stamp: Option<&'a GreyPicture>,
     rect: Rect,
     world: Mat4,
     inverse: Mat4,
 }
 impl View<'_> {
+    /// Undo only this layer's displacement in the current level's frame.
+    fn contribution(&self, i: usize) -> Vec3 {
+        let Some(layer) = self.layer else {
+            return Vec3::ZERO;
+        };
+        let Some(d) = layer.levels.get(self.level).and_then(|offsets| offsets.get(i)) else {
+            return Vec3::ZERO;
+        };
+        self.frames.get(i).map_or(*d, |q| *q * *d) * layer.strength
+    }
+
+    fn imprint(&self, direction: Vec2) -> Option<Stamp<'_>> {
+        let picture = self.stamp?;
+        let right = self.camera.right();
+        let down = -self.camera.up();
+        Some(Stamp {
+            picture,
+            right: right * direction.x + down * direction.y,
+            down: down * direction.x - right * direction.y,
+        })
+    }
+
     fn hit(&self, surface: &Surface, pos: Pos2) -> Option<(Vec3, f32)> {
         if !self.rect.contains(pos) {
             return None;
@@ -72,7 +101,9 @@ impl Session {
     }
 
     fn sample(&mut self, view: &View<'_>, pos: Pos2, settings: Settings, modifiers: Modifiers, press: bool) {
-        if let Some((start, pixel)) = self.grab {
+        if let Some((start, pixel)) = self.grab
+            && !modifiers.shift
+        {
             let d = pos - start;
             let delta = (view.camera.right() * d.x - view.camera.up() * d.y) * pixel;
             self.surface.grab_to(view.inverse.transform_vector3(delta));
@@ -88,7 +119,7 @@ impl Session {
                 if !settings.world_units {
                     dab.radius *= pixel;
                 }
-                self.surface.dab(at, dab);
+                self.surface.apply(at, dab, view.imprint(Vec2::X), |_| Vec3::ZERO);
                 self.grab = Some((pos, pixel));
             }
             return;
@@ -98,10 +129,14 @@ impl Session {
         } else {
             dab.radius
         };
+        let (filtered, direction) = self
+            .path
+            .motion(Vec2::new(pos.x, pos.y), if settings.lazy { radius * 0.2 } else { 0. });
+        let stamp = view.imprint(direction);
         let surface = &mut self.surface;
         let mut missed = false;
         self.path.sample(
-            Vec2::new(pos.x, pos.y),
+            filtered,
             self.pressure.unwrap_or(1.0),
             radius * settings.spacing,
             |xy, force| {
@@ -113,7 +148,7 @@ impl Session {
                 if !settings.world_units {
                     dab.radius *= pixel;
                 }
-                surface.dab(at, dab);
+                surface.apply(at, dab, stamp, |i| view.contribution(i));
             },
         );
         if missed {
@@ -285,14 +320,31 @@ impl ViewportPanel {
         if let Some(gpu) = &mut self.gpu {
             gpu.set_sculpt_target(Some(session.source.id()));
         }
+        let settings = editor.brushes.effective(editor.sculpt, ui.input(|i| i.modifiers.shift));
+        let stamp_key = editor.brushes.stamp(settings.brush);
+        let textures = doc.scene.textures();
+        let stamp = stamp_key
+            .and_then(|key| key.find(textures))
+            .and_then(|id| editor.textures.stamp(id, textures.get(id)?));
+        if stamp_key.is_some() && stamp.is_none() {
+            self.pause_sculpt();
+            return true;
+        }
         let view = View {
             camera: &self.camera,
+            frames: self.evaluated.sculpt_frames(target.id),
+            level: target.level,
+            layer: doc
+                .scene
+                .get(target.id)
+                .and_then(|node| node.data.tags.sculpt())
+                .and_then(|tag| tag.active_layer()),
+            stamp: stamp.as_deref(),
             rect,
             world: target.world,
             inverse: target.world.inverse(),
         };
         session.surface.set_transform(Mat3::from_mat4(target.world));
-        let settings = editor.sculpt;
         let mut released = false;
         let mut cancel = false;
         ui.input(|i| {
@@ -345,6 +397,13 @@ impl ViewportPanel {
                 cancel = true;
             }
         });
+        session.cursor = response.hover_pos().and_then(|pos| {
+            let (_, pixel) = view.hit(&session.surface, pos)?;
+            let radius = settings
+                .dab(if released || cancel { None } else { session.pressure }, false, false)
+                .radius;
+            Some((pos, if settings.world_units { radius / pixel } else { radius }))
+        });
         let mut adopted = None;
         if session.active && (released || cancel) {
             let frames = self.evaluated.sculpt_frames(target.id);
@@ -370,11 +429,6 @@ impl ViewportPanel {
             }
             ui.ctx().request_repaint();
         }
-        session.cursor = response.hover_pos().and_then(|pos| {
-            let (_, pixel) = view.hit(&session.surface, pos)?;
-            let radius = settings.dab(session.pressure, false, false).radius;
-            Some((pos, if settings.world_units { radius / pixel } else { radius }))
-        });
         true
     }
 
@@ -386,7 +440,7 @@ impl ViewportPanel {
             let mut hi = 1.0;
             for _ in 0..10 {
                 let mid = (lo + hi) * 0.5;
-                if settings.falloff.weight(mid) > 0.5 {
+                if settings.weight(mid) > 0.5 {
                     lo = mid;
                 } else {
                     hi = mid;

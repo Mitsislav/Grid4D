@@ -42,7 +42,8 @@ pub use evaluated::{
     EvaluatedInstance, EvaluatedLight, EvaluatedNode, EvaluatedScene, MAX_LINKED_LIGHTS, PickShape, Purpose,
 };
 pub use generator::{
-    Built, GeneratorNote, generator_built, generator_built_with, generator_color, generator_curve, generator_mesh,
+    Built, GeneratorNote, generator_at_level, generator_built, generator_built_with, generator_color, generator_curve,
+    generator_mesh,
 };
 pub use history::{DelayState, History, HistoryFrame, needs_history};
 pub use key::{MeshKey, Ratio};

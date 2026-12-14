@@ -128,12 +128,32 @@ impl std::fmt::Debug for Done {
 /// The decoded pictures of the document's textures (editor state, never saved).
 #[derive(Debug, Default)]
 pub struct TextureCache {
+    stamp: Option<(TextureId, u64, Arc<GreyPicture>)>,
     entries: HashMap<TextureId, Entry>,
     worker: Option<Worker>,
     tickets: u64,
 }
 
 impl TextureCache {
+    /// One converted picture for the active brush, invalidated on reload.
+    pub(crate) fn stamp(&mut self, id: TextureId, texture: &Texture) -> Option<Arc<GreyPicture>> {
+        let Status::Ready { version, .. } = self.status(id, texture) else {
+            return None;
+        };
+        if let Some((key, v, picture)) = &self.stamp
+            && *key == id
+            && *v == version
+        {
+            return Some(Arc::clone(picture));
+        }
+        let State::Ready(_, Some(picture), _) = &self.entries.get(&id)?.state else {
+            return None;
+        };
+        let grey = Arc::new(grey_of(picture));
+        self.stamp = Some((id, version, Arc::clone(&grey)));
+        Some(grey)
+    }
+
     /// Takes finished loads, starts new ones and forgets textures that are
     /// gone. Returns `true` while something is loading (keep repainting).
     pub fn update(&mut self, textures: &Textures) -> bool {
@@ -493,6 +513,13 @@ mod tests {
         };
         cache.wait(&textures);
         assert_eq!(status(&cache, &textures, wood), "ready 4");
+        let stamp = cache.stamp(wood, textures.get(wood).unwrap()).unwrap();
+        assert_eq!(stamp.width, 4);
+        assert!(Arc::ptr_eq(
+            &stamp,
+            &cache.stamp(wood, textures.get(wood).unwrap()).unwrap()
+        ));
+        assert!(cache.stamp(gone, textures.get(gone).unwrap()).is_none());
         assert_eq!(status(&cache, &textures, gone), "missing");
         assert_eq!(status(&cache, &textures, broken), "failed");
         assert_eq!(status(&cache, &textures, logo), "ready 2");
@@ -510,6 +537,7 @@ mod tests {
         textures.get_mut(wood).unwrap().source = TextureSource::Linked(dir.join("gone.png"));
         cache.wait(&textures);
         assert_eq!(status(&cache, &textures, wood), "ready 8");
+        assert_eq!(cache.stamp(wood, textures.get(wood).unwrap()).unwrap().width, 8);
         textures.remove(logo);
         cache.update(&textures);
         assert!(!cache.entries.contains_key(&logo));

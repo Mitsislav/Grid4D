@@ -9,6 +9,10 @@ may grow in a minor version and change only in a major one.
 
 ### Added
 
+- The Sculpt layout adds a Brushes panel with twelve tools and named
+  presets. Clay, Layer, Flatten, Fill, Scrape, Pinch, Crease and Erase join
+  the first four brushes. Strokes support rotating texture stamps, custom
+  falloff, lazy motion and accumulation controls.
 - Mesh ▸ Sculpt provides Draw, Smooth, Inflate and Grab on editable polygon
   objects. A stroke adds local offsets to the Sculpt tag. Press Esc to
   cancel or undo the entire stroke in one step.

@@ -142,6 +142,7 @@ impl Default for ViewDefaults {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub brush_presets: Vec<crate::brushes::BrushPreset>,
     pub units: Units,
     /// Undo steps kept.
     pub undo_depth: usize,
@@ -159,6 +160,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            brush_presets: Vec::new(),
             units: Units::default(),
             undo_depth: crate::History::DEFAULT_LIMIT,
             autosave: true,
@@ -178,6 +180,7 @@ impl Preferences {
     /// from another version).
     #[must_use]
     pub fn checked(mut self) -> Self {
+        self.brush_presets.retain(|p| p.settings().is_some());
         self.undo_depth = self
             .undo_depth
             .clamp(*Self::UNDO_DEPTH.start(), *Self::UNDO_DEPTH.end());
@@ -278,6 +281,7 @@ mod tests {
     #[test]
     fn stored_preferences_round_trip_and_bad_values_are_brought_into_range() {
         let preferences = Preferences {
+            brush_presets: Vec::new(),
             units: Units::Feet,
             undo_depth: 25,
             autosave: false,

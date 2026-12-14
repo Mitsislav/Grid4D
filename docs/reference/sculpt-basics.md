@@ -52,6 +52,7 @@ level, accounting for animated strengths. Feed it to generators and deformers.
 - [x] A refused cut leaves history unchanged. Undo and redo of a bake
       restore exactly the same topology, offsets and level choices.
 
-Step 19.3 leaves layer strengths unanimated (a later step adds them as
-object parameters) and builds generator inputs in exports at the View
-level.
+Layer strengths remain unanimated. A later step will add them as object
+parameters. The 19.4 review fixed hard-edge cache invalidation and
+propagated the Render level to nested generator inputs during export
+and Make Editable.

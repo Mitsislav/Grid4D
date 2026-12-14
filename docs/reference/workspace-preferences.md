@@ -57,6 +57,13 @@ look. They are the same for every document and survive a restart.
   the next start; values from a newer or older version that are missing or
   out of range take their defaults.
 
+## Brush presets (19.4)
+
+The Brushes pane and Edit ▸ Preferences share named [brush
+presets](sculpt-brushes.md). Save, update or recall settings in either
+place. Remove presets in Preferences. Earlier preferences open with an
+empty list. A stamp refers to a document texture by name and occurrence.
+
 ## Grid4D mapping
 
 | Piece | Where |

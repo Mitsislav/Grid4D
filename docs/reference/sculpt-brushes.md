@@ -74,6 +74,10 @@ buffers. Esc discards the entire stroke, including any provisional tag.
 - [x] Splitting a straight motion into more input events preserves dab locations.
 - [x] Ctrl reverses Draw and Shift smooths without changing the preset.
 - [x] Grab keeps the original set.
-- [ ] Erase leaves other layers unchanged (19.4).
+- [x] Erase leaves other layers unchanged (19.4).
+- [x] A stamp rotates with travel and multiplies the custom falloff.
+- [x] Lazy filtering precedes spacing. Non-accumulating strokes reset on release.
+- [x] The Sculpt layout exposes the palette. Saving and loading presets
+      leaves document bytes unchanged.
 - [x] Undo and redo restore exact values. A warm dab allocates nothing.
       See the [performance budget](../performance.md).

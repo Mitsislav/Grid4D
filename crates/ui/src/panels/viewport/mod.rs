@@ -887,7 +887,10 @@ impl ViewportPanel {
         let target = self.component_target(editor);
         self.update_hover(target, &response, rect, editor, navigating);
         self.paint_view(ui, &painter, rect, doc, editor, index, gizmo_geo.as_ref());
-        self.sculpt_cursor(&painter, editor.sculpt);
+        self.sculpt_cursor(
+            &painter,
+            editor.brushes.effective(editor.sculpt, ui.input(|i| i.modifiers.shift)),
+        );
         let view_proj = self.camera.view_projection(rect.aspect_ratio());
         match &self.gesture {
             Gesture::Frame { start, end } => overlay::marquee(&painter, Rect::from_two_pos(*start, *end)),
@@ -1961,6 +1964,39 @@ mod tests {
         let full = peak(1.);
         assert!(full > 0.);
         assert!((peak(0.25) - full * 0.25).abs() < 0.00001);
+    }
+
+    #[test]
+    fn erase_at_a_fine_level_only_changes_the_active_layer_and_undo_is_exact() {
+        use grid4d_scene::{MeshHandle, Node, Sculpt, Tag, Tags};
+        let mut h = Harness::new();
+        h.doc = Document::new("Details");
+        let base = MeshHandle::new(grid4d_geom::primitives::plane(200., 200., 4, 4));
+        let mut obj = Node::new("Plane", ObjectKind::polygon(base));
+        let mut tag = Sculpt::zero(25).subdivided(81).with_layer("Fine".into()).unwrap();
+        tag.layers[1].strength = 0.4;
+        *tag.layers[0].levels[1].get_mut(12).unwrap() = Vec3::Y * 3.;
+        *tag.layers[1].levels[0].get_mut(0).unwrap() = Vec3::X;
+        *tag.layers[1].levels[1].get_mut(12).unwrap() = Vec3::Y * 5.;
+        obj.data.tags.push(Tag::Sculpt(tag.clone().into()));
+        let id = h.doc.scene.insert(obj);
+        h.editor.selection.set_single(id);
+        h.editor.tool = Tool::Sculpt;
+        h.editor.sculpt.brush = grid4d_geom::sculpt::Brush::Erase;
+        h.editor.sculpt.strength = 1.;
+        h.frame(vec![]);
+        let centre = h.viewport.evaluated.sculpted(id).unwrap().mesh().points()[12];
+        let pos = h.viewport.screen_position(centre).unwrap();
+        h.frame(vec![Event::PointerMoved(pos), Harness::button(pos, true)]);
+        h.frame(vec![Harness::button(pos, false)]);
+        let edited = h.doc.scene.get(id).unwrap().data.tags.sculpt().unwrap();
+        assert!(edited.layers[1].levels[1].get(12).unwrap().length() < 0.001);
+        assert_eq!(edited.layers[0], tag.layers[0]);
+        assert_eq!(edited.layers[1].levels[0], tag.layers[1].levels[0]);
+        assert_eq!(edited.layers[1].strength, 0.4);
+        h.editor.commands.push(EditorCommand::Undo);
+        h.frame(vec![]);
+        assert_eq!(**h.doc.scene.get(id).unwrap().data.tags.sculpt().unwrap(), tag);
     }
 
     #[test]

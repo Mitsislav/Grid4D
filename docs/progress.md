@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 19 — Sculpting and painting (v1.5), started 2026-12-13 |
 | Last release | 1.4.0, tag `v1.4.0` on 6f9d03d (2026-12-01) |
-| Current step | 19.3 — sculpt levels, layers and the locked base; R12 and R13 open |
-| Next implementation | 19.4 — the brush set |
-| Tests | 1153 workspace tests passed, 29 ignored. Clippy and rustfmt clean. |
+| Current step | 19.4 — the brush set, presets and layout. R12 and R13 remain open |
+| Next implementation | 19.5 — masks and symmetry |
+| Tests | 1164 workspace tests passed, 29 ignored. Clippy and rustfmt clean. |
 
 ---
 
@@ -3877,6 +3877,7 @@ risks R5 – R8 go with it.
 | 19.1 | Seven [behaviour specs](reference/README.md), names and modifier keys reviewed, the v8 writer and v7 upgrade with golden archives and property tests, chunked point data, a pressure probe and the [sculpting budget](performance.md#sculpting) | 1125 |
 | 19.2 | Level-zero Sculpt tag in v8, four brushes, a live viewport session with a refitted BVH, incremental normals, GPU page updates and chunked undo | 1138 |
 | 19.3 | `grid4d_geom::multires` levels with offsets in local frames, Edit / View / Render levels, sculpt layers, Subdivide / Remove Highest Level / Apply to Base / Bake Level to Object, the locked base, renders / export / Make Editable / Current State at the Render level, v8 levels and layers | 1153 |
+| 19.4 | Review of 19.3, eight new brushes, rotating stamps, custom falloff, lazy strokes and accumulation, Brushes pane, named preferences presets, Sculpt layout and Greek UI | 1164 |
 
 **19.1 — Preparing for the first brush stroke**
 
@@ -3961,6 +3962,33 @@ risks R5 – R8 go with it.
   fixture holds two levels and a second layer at 40 %.
 - **Memory.** The first full test run failed to link with "the paging
   file is too small"; it passed with `cargo test --workspace -j 4`.
+
+**19.4 — Brush set and review of 19.3 (2026-12-14)**
+
+- **Review of `7f2e917`.** A change to hard edges alone could leave a
+  previous level in the cache. The key now includes hard edges as well
+  as creases. Export, Current State and Make Editable pass the requested
+  level through nested generator inputs before cache comparison. The
+  scene also checks strength and level ranges and the base point count.
+  Animation of layer strengths is still deferred.
+- **Shapes.** Clay builds towards a plane. Layer limits height from the
+  stroke's start. Flatten, Fill and Scrape share a local plane. Pinch
+  and Crease pull across it. Erase works back towards the position
+  without the active layer's contribution. A viewport test exercises
+  a layer at 40% on level 1 and compares the other offsets and undo.
+- **Stroke.** The lazy filter precedes spacing. Stamp coordinates follow
+  pointer travel and sample the cached luminance of a texture. Custom
+  falloff interpolates three interior values. Without accumulation each
+  point remembers its strongest influence until release. The warm
+  allocation test now exercises all twelve brushes.
+- **Interface.** The Sculpt layout opens the Brushes pane and the tool's
+  options. Named presets are shared with Preferences. A stamp is resolved
+  by name and occurrence in the document. Missing pictures suspend the
+  brush. The status bar shows edit level and point count. Mask status
+  belongs to 19.5.
+- **Verification.** Both the icon and the text exposed the same accessible
+  name. The interface test selects the button by role and name, switches
+  brushes, saves and reloads a preset and checks unchanged document bytes.
 
 ---
 

@@ -156,10 +156,13 @@ impl Sculpt {
         !self.layers.is_empty()
             && self.layers.len() <= MAX_SCULPT_LAYERS
             && self.active < self.layers.len()
+            && [self.edit, self.view, self.render]
+                .into_iter()
+                .all(|level| usize::from(level) < counts.len())
             && self.layers.iter().all(|layer| {
                 layer.levels.len() == counts.len()
                     && layer.levels.iter().zip(counts).all(|(o, &n)| o.len() == n)
-                    && layer.strength.is_finite()
+                    && (0.0..=1.0).contains(&layer.strength)
             })
     }
 
@@ -302,6 +305,12 @@ mod tests {
         // A tag for another mesh does not fit.
         assert!(!up.fits(&MeshHandle::new(grid4d_geom::primitives::plane(2., 2., 3, 3))));
         let mut broken = tag;
+        broken.render = 2;
+        assert!(!broken.fits(&mesh));
+        broken.render = 1;
+        broken.layers[0].strength = 1.1;
+        assert!(!broken.fits(&mesh));
+        broken.layers[0].strength = 0.5;
         broken.active = 5;
         assert!(!broken.fits(&mesh));
     }

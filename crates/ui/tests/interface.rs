@@ -349,3 +349,32 @@ fn the_uv_editor_selects_with_the_viewport_and_moves_uvs_in_one_undo_step() {
     undo(&mut harness);
     assert_eq!(uvs(&harness), before);
 }
+
+#[test]
+fn sculpt_layout_changes_brush_and_recalls_a_preset_without_editing_the_document() {
+    use grid4d_geom::sculpt::Brush;
+    use grid4d_ui::workspace::{Layout, Pane};
+    let mut h = harness();
+    let before = grid4d_io::to_bytes(&h.state().doc).unwrap();
+    h.state_mut().editor.panes.layout = Some(Layout::Sculpt);
+    h.run_steps(5);
+    assert!(h.state().editor.panes.is_shown(Pane::Brushes));
+    assert_eq!(h.state().editor.tool, grid4d_ui::Tool::Sculpt);
+    h.get_by_role_and_label(Role::Button, "Clay").click();
+    h.run_steps(3);
+    assert_eq!(h.state().editor.sculpt.brush, Brush::Clay);
+    h.state_mut().editor.brushes.name = "My Clay".into();
+    h.state_mut().editor.sculpt.strength = 0.37;
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Save Preset").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Pinch").click();
+    h.run_steps(2);
+    assert_eq!(h.state().editor.sculpt.brush, Brush::Pinch);
+    h.get_by_role_and_label(Role::Button, "My Clay").click();
+    h.run_steps(3);
+    assert_eq!(h.state().editor.sculpt.brush, Brush::Clay);
+    assert_eq!(h.state().editor.sculpt.strength, 0.37);
+    assert_eq!(h.state().editor.preferences.brush_presets.len(), 1);
+    assert_eq!(grid4d_io::to_bytes(&h.state().doc).unwrap(), before);
+}

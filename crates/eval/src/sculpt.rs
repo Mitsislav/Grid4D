@@ -105,10 +105,9 @@ impl SculptMesh {
         framed: bool,
         old: Option<Self>,
     ) -> Self {
-        let mut frames = old.as_ref().map(|o| o.frames.clone()).unwrap_or_default();
+        let (mut frames, mut levels) = old.map(|o| (o.frames, o.levels)).unwrap_or_default();
         frames.clear();
         let mut shown = 0;
-        let mut levels = old.and_then(|o| o.levels);
         let mesh = match tag {
             None => base.mesh().clone(),
             Some(tag) => {
@@ -165,7 +164,8 @@ impl SculptMesh {
             && (self.framed == framed || level == 0)
             && (level == 0
                 || self.components.same(components)
-                || self.components.state().creases == components.state().creases)
+                || (self.components.state().creases == components.state().creases
+                    && self.components.state().hard == components.state().hard))
             && match (self.tag.as_ref(), tag) {
                 (None, None) => true,
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),

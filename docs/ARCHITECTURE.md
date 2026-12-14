@@ -113,6 +113,16 @@ mesh and tag, and the renderer re-keys the existing buffers. Component
 editing keeps the original mesh. Generator inputs include the Sculpt tag
 so a change invalidates their results too.
 
+**Brush settings.** `ui::brushes::BrushBank` remembers settings and a
+stamp choice per brush for the session. Named presets live in
+`Preferences`. They identify a texture by name and occurrence, so no
+document ID enters preferences. `TextureCache` converts the selected
+picture once per texture version. Pointer motion is filtered before
+spacing and supplies the orientation of the image. `Surface::apply`
+reads a stamp and a callback for the active layer's contribution. Erase
+subtracts that contribution from each touched point's initial position.
+Layer and non-accumulating strokes track peak influence until release.
+
 **Sculpt levels.** `grid4d_geom::multires::Levels` subdivides a base mesh
 up to six times (Catmull-Clark, creases and hard edges kept, old points
 first) and keeps each level's topology, crease sharpness and faces;
@@ -125,7 +135,9 @@ sculpted object (its `Levels` reused while base and creases stay) at the
 level its use asks for: View in the editor, Render for renders and
 whatever `EvaluatedScene::set_sculpt_level` says (export, Current State),
 Edit for the object being sculpted. The UI's `sculpting.rs` turns the
-tag's commands into document edits.
+tag's commands into document edits. Generator inputs, including nested
+generators and Fracture pieces, use the requested sculpt level before
+the cache lookup. Hard edge changes invalidate the subdivision cache.
 
 **Files.** A released `.g4d` version never changes. The current module
 (`io/src/v8.rs`) reads and writes. Older archives pass through JSON

@@ -544,7 +544,7 @@ The first run exposed a buffer limit. Six million corners need
 the adapter allows it. An individual mesh exceeding the available
 buffer limit cannot be drawn.
 
-`steady_frame.rs` checks all four warm brushes, refitting, partial
+`steady_frame.rs` checks all twelve warm brushes as of 19.4, refitting, partial
 normals and cancellation with a counting allocator. The test covers
 CPU work. GPU driver allocations and the setup of a session are outside
 that assertion.

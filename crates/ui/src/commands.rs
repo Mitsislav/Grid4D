@@ -3029,6 +3029,7 @@ fn make_editable_edits(
             }
             let eval = evaluated.get_or_insert_with(|| {
                 let mut eval = grid4d_eval::EvaluatedScene::new();
+                eval.set_sculpt_level(grid4d_scene::SculptLevel::Render);
                 eval.set_frame(frame);
                 eval.set_overrides(simulated);
                 eval.set_pictures(pictures);
@@ -3059,6 +3060,7 @@ fn make_editable_edits(
         if matches!(&*kind, ObjectKind::Trails(_)) {
             let eval = evaluated.get_or_insert_with(|| {
                 let mut eval = grid4d_eval::EvaluatedScene::new();
+                eval.set_sculpt_level(grid4d_scene::SculptLevel::Render);
                 eval.set_frame(frame);
                 eval.set_overrides(simulated);
                 eval.set_pictures(pictures);
@@ -3105,7 +3107,9 @@ fn make_editable_edits(
             if enabled_generator(id).is_none() {
                 continue;
             }
-            let Some(built) = grid4d_eval::generator_built_with(&doc.scene, id, frame, pictures) else {
+            let Some(built) =
+                grid4d_eval::generator_at_level(&doc.scene, id, frame, pictures, grid4d_scene::SculptLevel::Render)
+            else {
                 continue;
             };
             // A Boolean's cut edges come selected, ready for a bevel.

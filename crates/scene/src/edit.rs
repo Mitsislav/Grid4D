@@ -212,7 +212,7 @@ fn sculpt_fits(old: &NodeData, new: &NodeData) -> bool {
     };
     if let (Some(_), ObjectKind::Polygon { mesh: before, .. }) = (old.tags.sculpt(), &old.kind)
         && before.id() != mesh.id()
-        && !before.mesh().same_faces(mesh.mesh())
+        && (before.mesh().point_count() != mesh.mesh().point_count() || !before.mesh().same_faces(mesh.mesh()))
     {
         return false;
     }

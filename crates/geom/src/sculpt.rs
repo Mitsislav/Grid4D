@@ -1,4 +1,4 @@
-//! Level-zero sculpting. The surface owns the working positions. It keeps
+//! Sculpting at the active edit level. The surface owns the working positions. It keeps
 //! connectivity and triangle indices fixed throughout the session.
 use crate::{Bvh, PolyMesh, Smoothing, Topology, bvh::Refit, soft::Falloff, u32_index, us};
 use glam::{Mat3, Vec2, Vec3};
@@ -10,21 +10,50 @@ pub enum Brush {
     Smooth,
     Inflate,
     Grab,
+    Clay,
+    Layer,
+    Flatten,
+    Fill,
+    Scrape,
+    Pinch,
+    Crease,
+    Erase,
 }
 
 impl Brush {
-    pub const ALL: [Self; 4] = [Self::Draw, Self::Smooth, Self::Inflate, Self::Grab];
+    pub const ALL: [Self; 12] = [
+        Self::Draw,
+        Self::Smooth,
+        Self::Inflate,
+        Self::Grab,
+        Self::Clay,
+        Self::Layer,
+        Self::Flatten,
+        Self::Fill,
+        Self::Scrape,
+        Self::Pinch,
+        Self::Crease,
+        Self::Erase,
+    ];
     pub const fn label(self) -> &'static str {
         match self {
             Self::Draw => "Draw",
             Self::Smooth => "Smooth",
             Self::Inflate => "Inflate",
             Self::Grab => "Grab",
+            Self::Clay => "Clay",
+            Self::Layer => "Layer",
+            Self::Flatten => "Flatten",
+            Self::Fill => "Fill",
+            Self::Scrape => "Scrape",
+            Self::Pinch => "Pinch",
+            Self::Crease => "Crease",
+            Self::Erase => "Erase",
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub brush: Brush,
     pub radius: f32,
@@ -34,6 +63,10 @@ pub struct Settings {
     pub falloff: Falloff,
     pub pressure_strength: bool,
     pub pressure_radius: bool,
+    pub lazy: bool,
+    pub accumulate: bool,
+    /// Optional values at 25%, 50% and 75% of the radius.
+    pub curve: Option<[f32; 3]>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -46,15 +79,32 @@ impl Default for Settings {
             falloff: Falloff::Smooth,
             pressure_strength: true,
             pressure_radius: false,
+            lazy: false,
+            accumulate: true,
+            curve: None,
         }
     }
 }
 impl Settings {
+    #[must_use]
+    pub fn weight(self, t: f32) -> f32 {
+        weight(self.falloff, self.curve, t)
+    }
+
     /// Radius and signed strength. Missing pressure (including mouse) is full.
     pub fn dab(self, force: Option<f32>, invert: bool, smooth: bool) -> Dab {
         let pressure = force.filter(|v| v.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
         let brush = if smooth { Brush::Smooth } else { self.brush };
-        let sign = if invert && matches!(brush, Brush::Draw | Brush::Inflate) {
+        let brush = match (brush, invert) {
+            (Brush::Fill, true) => Brush::Scrape,
+            (Brush::Scrape, true) => Brush::Fill,
+            _ => brush,
+        };
+        let sign = if invert
+            && matches!(
+                brush,
+                Brush::Draw | Brush::Inflate | Brush::Clay | Brush::Layer | Brush::Pinch | Brush::Crease
+            ) {
             -1.0
         } else {
             1.0
@@ -62,6 +112,8 @@ impl Settings {
         Dab {
             brush,
             falloff: self.falloff,
+            curve: self.curve,
+            accumulate: self.accumulate,
             radius: self.radius * if self.pressure_radius { pressure } else { 1.0 },
             strength: sign * self.strength.clamp(0.0, 1.0) * if self.pressure_strength { pressure } else { 1.0 },
         }
@@ -72,8 +124,43 @@ impl Settings {
 pub struct Dab {
     pub brush: Brush,
     pub falloff: Falloff,
+    pub curve: Option<[f32; 3]>,
+    pub accumulate: bool,
     pub radius: f32,
     pub strength: f32,
+}
+
+fn weight(falloff: Falloff, curve: Option<[f32; 3]>, t: f32) -> f32 {
+    let Some([a, b, c]) = curve else {
+        return falloff.weight(t);
+    };
+    if !t.is_finite() || t >= 1. {
+        return 0.;
+    }
+    let y = [1., a, b, c, 0.];
+    let x = t.max(0.) * 4.;
+    let i = x as usize;
+    (y[i] + (y[i + 1] - y[i]) * x.fract()).clamp(0., 1.)
+}
+
+/// Screen-aligned image axes in world space, turned with pointer travel.
+#[derive(Clone, Copy)]
+pub struct Stamp<'a> {
+    pub picture: &'a crate::deformers::GreyPicture,
+    pub right: Vec3,
+    pub down: Vec3,
+}
+
+impl Stamp<'_> {
+    fn sample(self, relative: Vec3) -> f32 {
+        let uv = Vec2::new(relative.dot(self.right), relative.dot(self.down)) * 0.5 + Vec2::splat(0.5);
+        // Keep a single imprint. Repeating the opposite edge would leave a seam.
+        let margin = Vec2::new(
+            0.5 / self.picture.width.max(1) as f32,
+            0.5 / self.picture.height.max(1) as f32,
+        );
+        self.picture.sample(uv.clamp(margin, Vec2::ONE - margin)).clamp(0., 1.)
+    }
 }
 
 /// Distance along the pointer path, in the same units as the sample positions.
@@ -81,11 +168,33 @@ pub struct Dab {
 pub struct Stroke {
     last: Option<(Vec2, f32)>,
     remaining: f32,
+    filtered: Option<Vec2>,
+    direction: Vec2,
 }
 impl Stroke {
     pub fn break_path(&mut self) {
         self.last = None;
+        self.filtered = None;
+        self.direction = Vec2::X;
     }
+    /// Follow the pointer on a leash of length lag. Apply before spacing.
+    pub fn motion(&mut self, pos: Vec2, lag: f32) -> (Vec2, Vec2) {
+        let Some(last) = self.filtered else {
+            self.filtered = Some(pos);
+            self.direction = Vec2::X;
+            return (pos, self.direction);
+        };
+        let delta = pos - last;
+        let lag = lag.max(0.);
+        if delta.length_squared() <= lag * lag {
+            return (last, self.direction);
+        }
+        self.direction = delta.normalize_or_zero();
+        let at = pos - self.direction * lag;
+        self.filtered = Some(at);
+        (at, self.direction)
+    }
+
     pub fn sample(&mut self, pos: Vec2, pressure: f32, step: f32, mut dab: impl FnMut(Vec2, f32)) {
         if !pos.is_finite() || !step.is_finite() {
             self.break_path();
@@ -164,6 +273,11 @@ pub struct Surface {
     // Snapshot only a point's first pre-stroke position.
     touched: Set,
     original: Vec<Vec3>,
+    // Index into original when touched, so Layer and Erase have O(1) access.
+    slot: Vec<u32>,
+    // Without accumulation only a stronger pass adds influence.
+    peak: Vec<f32>,
+    covered: Vec<u32>,
     caught: Vec<(u32, f32, Vec3)>,
     seen: Set,
     samples: Vec<(u32, f32)>,
@@ -199,6 +313,9 @@ impl Surface {
             point_pages: Set::new(n.div_ceil(PAGE)),
             touched: Set::new(n),
             original: Vec::new(),
+            slot: vec![0; n],
+            peak: vec![0.; n],
+            covered: Vec::new(),
             caught: Vec::new(),
             seen: Set::new(n),
             samples: Vec::new(),
@@ -318,6 +435,7 @@ impl Surface {
             return;
         }
         if self.touched.insert(p) {
+            self.slot[us(p)] = u32_index(self.original.len());
             self.original.push(*point);
         }
         *point = at;
@@ -335,6 +453,10 @@ impl Surface {
             self.refresh();
         }
         self.caught.clear();
+        for &p in &self.covered {
+            self.peak[us(p)] = 0.;
+        }
+        self.covered.clear();
         self.original.clear();
         self.touched.clear();
     }
@@ -342,6 +464,12 @@ impl Surface {
     /// One dab centred on an object-space hit, with radius in world cm.
     /// Grab captures the press and subsequently uses grab_to.
     pub fn dab(&mut self, centre: Vec3, dab: Dab) {
+        self.apply(centre, dab, None, |_| Vec3::ZERO);
+    }
+
+    /// The caller supplies only the active layer's contribution in object
+    /// space at stroke start. Erase never needs a second reconstructed mesh.
+    pub fn apply(&mut self, centre: Vec3, dab: Dab, stamp: Option<Stamp<'_>>, layer: impl Fn(usize) -> Vec3) {
         if !(dab.radius > 0.0
             && dab.radius.is_finite()
             && centre.is_finite()
@@ -362,11 +490,33 @@ impl Surface {
             .sqrt();
         self.bvh.sphere(points, centre, dab.radius * bound, |p| {
             if self.seen.insert(p) {
-                let t = (self.world * (points[us(p)] - centre)).length() / dab.radius;
-                let weight = dab.falloff.weight(t) * dab.strength;
-                if weight != 0.0 {
-                    self.samples.push((p, weight));
+                let i = us(p);
+                let delta = self.world * (points[i] - centre);
+                let mut w = weight(dab.falloff, dab.curve, delta.length() / dab.radius) * dab.strength;
+                if let Some(stamp) = stamp {
+                    w *= stamp.sample(delta / dab.radius);
                 }
+                if !w.is_finite() || w == 0. {
+                    return;
+                }
+                if !dab.accumulate || dab.brush == Brush::Layer {
+                    let old = self.peak[i];
+                    if w.abs() <= old {
+                        return;
+                    }
+                    if old == 0. {
+                        self.covered.push(p);
+                    }
+                    self.peak[i] = w.abs();
+                    // Additive brushes use the difference. Target brushes
+                    // interpolate the fraction still missing from the target.
+                    w = match dab.brush {
+                        Brush::Layer => w,
+                        Brush::Draw | Brush::Inflate | Brush::Crease | Brush::Pinch => w.signum() * (w.abs() - old),
+                        _ => w.signum() * (w.abs() - old) / (1. - old),
+                    };
+                }
+                self.samples.push((p, w));
             }
         });
         match dab.brush {
@@ -396,6 +546,24 @@ impl Surface {
                     }
                 }
             }
+            Brush::Erase => {
+                for i in 0..self.samples.len() {
+                    let (p, w) = self.samples[i];
+                    let index = us(p);
+                    let here = self.mesh.points()[index];
+                    let target = self.start(index) - layer(index);
+                    self.put(p, here + (target - here) * w);
+                }
+            }
+            Brush::Clay
+            | Brush::Layer
+            | Brush::Flatten
+            | Brush::Fill
+            | Brush::Scrape
+            | Brush::Pinch
+            | Brush::Crease => {
+                self.shape(centre, dab);
+            }
             Brush::Inflate | Brush::Draw => {
                 let inverse = self.inverse;
                 let normal = |v: Vec3| inverse * (inverse.transpose() * v).normalize_or_zero();
@@ -418,6 +586,53 @@ impl Surface {
         self.refresh();
     }
 
+    fn start(&self, i: usize) -> Vec3 {
+        if self.touched.flags[i] {
+            self.original[us(self.slot[i])]
+        } else {
+            self.mesh.points()[i]
+        }
+    }
+
+    fn shape(&mut self, centre: Vec3, dab: Dab) {
+        // Fit a weighted plane relative to the hit, in world centimetres.
+        let mut sum = Vec3::ZERO;
+        let mut normal = Vec3::ZERO;
+        let mut total = 0.;
+        for &(p, w) in &self.samples {
+            normal += self.normal(p) * w.abs();
+            sum += (self.mesh.points()[us(p)] - centre) * w.abs();
+            total += w.abs();
+        }
+        let Some(n) = (self.inverse.transpose() * normal).try_normalize() else {
+            return;
+        };
+        let mean = n.dot(self.world * (sum / total));
+        let height = dab.radius * 0.1;
+        for i in 0..self.samples.len() {
+            let (p, w) = self.samples[i];
+            let here = self.mesh.points()[us(p)];
+            let v = self.world * (here - centre);
+            let above = v.dot(n);
+            let plane = mean - above;
+            let radial = v - n * above;
+            let displacement = match dab.brush {
+                Brush::Clay => n * (height - above * w.signum()).max(0.) * w,
+                Brush::Layer => {
+                    let raised = n.dot(self.world * (here - self.start(us(p))));
+                    n * (height * w - raised)
+                }
+                Brush::Flatten => n * (plane * w),
+                Brush::Fill => n * (plane.max(0.) * w),
+                Brush::Scrape => n * (plane.min(0.) * w),
+                Brush::Pinch => -radial * (0.25 * w),
+                Brush::Crease => -(radial * 0.25 + n * height) * w,
+                Brush::Draw | Brush::Inflate | Brush::Grab | Brush::Smooth | Brush::Erase => return,
+            };
+            self.put(p, here + self.inverse * displacement);
+        }
+    }
+
     /// Displacement from the press in object space, even outside the mesh.
     pub fn grab_to(&mut self, delta: Vec3) {
         for i in 0..self.caught.len() {
@@ -435,6 +650,153 @@ mod tests {
         normals::{NormalScratch, corner_normals},
         primitives,
     };
+
+    #[test]
+    fn lazy_motion_precedes_spacing_and_resets_on_a_miss() {
+        let mut path = Stroke::default();
+        assert_eq!(path.motion(Vec2::ZERO, 3.), (Vec2::ZERO, Vec2::X));
+        assert_eq!(path.motion(Vec2::Y * 2., 3.).0, Vec2::ZERO);
+        assert_eq!(path.motion(Vec2::Y * 9., 3.), (Vec2::Y * 6., Vec2::Y));
+        path.break_path();
+        assert_eq!(path.motion(Vec2::X * 100., 3.).0, Vec2::X * 100.);
+    }
+
+    #[test]
+    fn layer_caps_height_and_accumulation_resets_on_release() {
+        for brush in [Brush::Layer, Brush::Draw] {
+            let mut s = Surface::new(primitives::plane(8., 8., 8, 8));
+            let mut d = dab(brush, 2.);
+            d.accumulate = brush == Brush::Layer;
+            s.dab(Vec3::ZERO, d);
+            let peak = s.mesh.points()[40].y;
+            assert!((peak - 0.2).abs() < 1e-5);
+            s.dab(Vec3::Y * peak, d);
+            assert!((s.mesh.points()[40].y - peak).abs() < 1e-5);
+            s.finish(false);
+            s.dab(Vec3::Y * peak, d);
+            assert!(s.mesh.points()[40].y > peak);
+        }
+        let mut s = Surface::new(primitives::plane(8., 8., 8, 8));
+        s.dab(Vec3::ZERO, dab(Brush::Draw, 2.));
+        s.dab(Vec3::Y * 0.2, dab(Brush::Draw, 2.));
+        assert!((s.mesh.points()[40].y - 0.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn plane_brushes_select_the_correct_side() {
+        for (height, brush, moves) in [
+            (0.5, Brush::Scrape, true),
+            (0.5, Brush::Fill, false),
+            (-0.5, Brush::Fill, true),
+            (-0.5, Brush::Scrape, false),
+            (0.5, Brush::Flatten, true),
+            (-0.5, Brush::Flatten, true),
+        ] {
+            let mut mesh = primitives::plane(8., 8., 8, 8);
+            mesh.points_mut()[40].y = height;
+            let mut s = Surface::new(mesh);
+            s.dab(Vec3::ZERO, dab(brush, 3.));
+            assert_eq!(
+                s.mesh.points()[40].y.abs() < height.abs(),
+                moves,
+                "{brush:?} at {height}"
+            );
+        }
+        let mut s = Surface::new(primitives::plane(8., 8., 8, 8));
+        s.dab(Vec3::ZERO, dab(Brush::Clay, 3.));
+        assert!((s.mesh.points()[40].y - 0.3).abs() < 1e-5);
+        assert!(s.mesh.points()[41].y > 0.);
+        s.dab(Vec3::ZERO, dab(Brush::Clay, 3.));
+        assert!((s.mesh.points()[40].y - 0.3).abs() < 1e-5);
+        assert_eq!(
+            Settings {
+                brush: Brush::Fill,
+                ..Settings::default()
+            }
+            .dab(None, true, false)
+            .brush,
+            Brush::Scrape
+        );
+    }
+
+    #[test]
+    fn pinch_and_crease_reverse_their_pull_and_depth() {
+        for brush in [Brush::Pinch, Brush::Crease] {
+            let mut s = Surface::new(primitives::plane(8., 8., 8, 8));
+            let settings = Settings {
+                brush,
+                radius: 3.,
+                ..Settings::default()
+            };
+            for invert in [false, true] {
+                s.dab(Vec3::ZERO, settings.dab(None, invert, false));
+                assert_eq!(s.mesh.points()[41].x > 1., invert);
+                let centre = s.mesh.points()[40].y;
+                if brush == Brush::Crease {
+                    assert_eq!(centre > 0., invert);
+                } else {
+                    assert_eq!(centre, 0.);
+                }
+                s.finish(true);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rotated_stamp_and_custom_falloff_multiply_the_influence() {
+        let picture = crate::deformers::GreyPicture {
+            width: 2,
+            height: 1,
+            values: vec![0., 1.].into(),
+            colours: Default::default(),
+        };
+        let mut s = Surface::new(primitives::plane(8., 8., 8, 8));
+        let settings = Settings {
+            curve: Some([1., 0.75, 0.5]),
+            radius: 2.,
+            strength: 1.,
+            ..Settings::default()
+        };
+        let d = settings.dab(None, false, false);
+        for (right, down) in [(Vec3::X, Vec3::Z), (Vec3::Z, -Vec3::X)] {
+            s.apply(
+                Vec3::ZERO,
+                d,
+                Some(Stamp {
+                    picture: &picture,
+                    right,
+                    down,
+                }),
+                |_| Vec3::ZERO,
+            );
+            for (p, expected) in [(right, 0.15), (-right, 0.), (Vec3::ZERO, 0.1)] {
+                assert!(
+                    s.mesh
+                        .points()
+                        .iter()
+                        .any(|&v| v.distance(p + Vec3::Y * expected) < 1e-5)
+                );
+            }
+            s.finish(true);
+        }
+    }
+
+    #[test]
+    fn erase_uses_a_fixed_target_and_does_not_cross_it() {
+        let mut s = Surface::new(primitives::plane(8., 8., 8, 8));
+        let d = Dab {
+            strength: 0.5,
+            ..dab(Brush::Erase, 5.)
+        };
+        for _ in 0..10 {
+            s.apply(Vec3::ZERO, d, None, |i| if i == 40 { Vec3::Y } else { Vec3::ZERO });
+        }
+        assert_eq!(s.changed().count(), 1);
+        assert!((-1.0..-0.99).contains(&s.mesh.points()[40].y));
+        s.finish(true);
+        s.dab(Vec3::ZERO, d);
+        assert_eq!(s.changed().count(), 0);
+    }
 
     #[test]
     fn spacing_carries_across_events_and_resets_after_a_miss() {
@@ -478,6 +840,8 @@ mod tests {
             radius,
             strength: 1.,
             falloff: Falloff::Smooth,
+            curve: None,
+            accumulate: true,
         }
     }
 

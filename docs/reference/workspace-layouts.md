@@ -38,6 +38,8 @@ arrangement back with one click.
     Object Manager, a short timeline;
   - **Animate** — the F-Curve editor tall under the viewport, with the timeline
     and Material Manager as its tabs.
+  - **Sculpt** opens Brushes on the left and the Object and Attribute
+    Managers on the right. Choosing this layout activates Sculpt.
   **Window ▸ Reset Layout** puts the current layout back as it was before any
   dragging.
 - **Remembered.** The arrangement (and which layout it came from) is saved
@@ -77,7 +79,7 @@ arrangement back with one click.
 - [x] Panes dock as tabs or splits by dragging their tabs, resize by their
       dividing lines, close by their **×** (not the Viewport) and reopen from
       the Window menu.
-- [x] Standard, Modeling and Animate each hold every pane once; Reset Layout
+- [x] Standard, Modeling, Animate and Sculpt each hold every pane once; Reset Layout
       restores the current one.
 - [x] The arrangement survives a restart; a broken saved arrangement is
       repaired.

@@ -34,10 +34,11 @@ pub enum Pane {
     Materials,
     Textures,
     UvEditor,
+    Brushes,
 }
 
 impl Pane {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Viewport,
         Self::Objects,
         Self::Takes,
@@ -49,6 +50,7 @@ impl Pane {
         Self::Materials,
         Self::Textures,
         Self::UvEditor,
+        Self::Brushes,
     ];
 
     /// Its tab's title.
@@ -66,6 +68,7 @@ impl Pane {
             Self::Materials => "Materials",
             Self::Textures => "Textures",
             Self::UvEditor => "UV Editor",
+            Self::Brushes => "Brushes",
         }
     }
 
@@ -84,6 +87,7 @@ impl Pane {
             Self::Materials => "Material Manager",
             Self::Textures => "Texture Manager",
             Self::UvEditor => "UV Editor",
+            Self::Brushes => "Brushes",
         }
     }
 
@@ -100,6 +104,7 @@ impl Pane {
             Self::FCurve => &[Self::Timeline, Self::Materials],
             Self::Materials => &[Self::Timeline, Self::FCurve, Self::Objects],
             Self::Textures => &[Self::Materials, Self::Timeline, Self::Objects],
+            Self::Brushes => &[Self::Attributes, Self::Objects],
             Self::UvEditor => &[Self::Viewport, Self::Timeline, Self::Materials],
         }
     }
@@ -116,10 +121,11 @@ pub enum Layout {
     Standard,
     Modeling,
     Animate,
+    Sculpt,
 }
 
 impl Layout {
-    pub const ALL: [Self; 3] = [Self::Standard, Self::Modeling, Self::Animate];
+    pub const ALL: [Self; 4] = [Self::Standard, Self::Modeling, Self::Animate, Self::Sculpt];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -127,6 +133,7 @@ impl Layout {
             Self::Standard => "Standard",
             Self::Modeling => "Modeling",
             Self::Animate => "Animate",
+            Self::Sculpt => "Sculpt",
         }
     }
 }
@@ -317,6 +324,10 @@ impl Workspace {
         let requests = &mut editor.panes;
         if let Some(layout) = requests.layout.take() {
             self.use_layout(layout);
+            if layout == Layout::Sculpt {
+                editor.tool = crate::Tool::Sculpt;
+                editor.brushes.show_options = true;
+            }
         }
         if std::mem::take(&mut requests.reset) {
             self.use_layout(self.layout);
@@ -374,6 +385,7 @@ impl Behavior<Pane> for Dispatch<'_> {
                         Pane::Takes => panels.takes.show(ui, doc, editor),
                         Pane::Layers => panels.layers.show(ui, doc, editor),
                         Pane::UvEditor => panels.uv_editor.show(ui, doc, editor),
+                        Pane::Brushes => crate::panels::brushes::show(ui, editor),
                         Pane::Viewport => {}
                     }
                 });
@@ -476,7 +488,8 @@ fn linear(tiles: &mut Tiles<Pane>, horizontal: bool, children: &[(TileId, f32)])
 /// The tree of a preset layout.
 fn preset(layout: Layout) -> Tree<Pane> {
     use Pane::{
-        Attributes, Coordinates, FCurve, Layers, Materials, Objects, Takes, Textures, Timeline, UvEditor, Viewport,
+        Attributes, Brushes, Coordinates, FCurve, Layers, Materials, Objects, Takes, Textures, Timeline, UvEditor,
+        Viewport,
     };
     let mut tiles = Tiles::default();
     let t = &mut tiles;
@@ -486,7 +499,7 @@ fn preset(layout: Layout) -> Tree<Pane> {
             let bottom = tabs(t, &[Timeline, FCurve, Materials, Textures, UvEditor]);
             let left = linear(t, false, &[(viewport, 0.8), (bottom, 0.2)]);
             let objects = tabs(t, &[Objects, Takes]);
-            let attributes = tabs(t, &[Attributes, Coordinates, Layers]);
+            let attributes = tabs(t, &[Attributes, Coordinates, Layers, Brushes]);
             let right = linear(t, false, &[(objects, 0.47), (attributes, 0.53)]);
             linear(t, true, &[(left, 0.64), (right, 0.36)])
         }
@@ -495,18 +508,26 @@ fn preset(layout: Layout) -> Tree<Pane> {
             let bottom = tabs(t, &[Timeline, FCurve]);
             let left = linear(t, false, &[(viewport, 0.86), (bottom, 0.14)]);
             let objects = tabs(t, &[Objects, Takes, Layers, Materials, Textures]);
-            let attributes = tabs(t, &[Attributes]);
+            let attributes = tabs(t, &[Attributes, Brushes]);
             let coordinates = tabs(t, &[Coordinates]);
             let managers = linear(t, true, &[(attributes, 0.55), (coordinates, 0.45)]);
             let right = linear(t, false, &[(objects, 0.4), (managers, 0.6)]);
             linear(t, true, &[(left, 0.58), (right, 0.42)])
+        }
+        Layout::Sculpt => {
+            let brushes = tabs(t, &[Brushes, Materials, Textures]);
+            let viewport = tabs(t, &[Viewport, UvEditor, Timeline, FCurve]);
+            let objects = tabs(t, &[Objects, Takes, Layers]);
+            let attributes = tabs(t, &[Attributes, Coordinates]);
+            let right = linear(t, false, &[(objects, 0.35), (attributes, 0.65)]);
+            linear(t, true, &[(brushes, 0.16), (viewport, 0.55), (right, 0.29)])
         }
         Layout::Animate => {
             let viewport = tabs(t, &[Viewport]);
             let bottom = tabs(t, &[FCurve, Timeline, Materials, Textures, UvEditor]);
             let left = linear(t, false, &[(viewport, 0.55), (bottom, 0.45)]);
             let objects = tabs(t, &[Objects, Takes, Layers]);
-            let attributes = tabs(t, &[Attributes, Coordinates]);
+            let attributes = tabs(t, &[Attributes, Coordinates, Brushes]);
             let right = linear(t, false, &[(objects, 0.5), (attributes, 0.5)]);
             linear(t, true, &[(left, 0.7), (right, 0.3)])
         }

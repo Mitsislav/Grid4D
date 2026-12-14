@@ -140,8 +140,8 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 18.8 | [`mograph-history.md`](mograph-history.md) — the history cache, the Delay effector, Delay and Decay field layers | implemented 2026-12-01 (18.8; layers in effectors' lists) |
 | 18.8 | [`mograph-trails.md`](mograph-trails.md) — Trails: paths of objects and clones, or clones joined, as a curve generator | implemented 2026-12-01 (18.8; live generator input later) |
 | 19.1 | [File format v8 and the v7 upgrade](app-format-v8.md) | header, upgrade and level-zero offsets implemented 2026-12-13 |
-| 19.2, 19.3 | [Sculpt tag, levels, layers and the topology lock](sculpt-basics.md) | level zero implemented 2026-12-13, levels and layers pending |
-| 19.2, 19.4 | [Strokes, brush actions, modifier keys and pressure](sculpt-brushes.md) | Draw, Smooth, Inflate and Grab implemented 2026-12-13, pen check open |
+| 19.2, 19.3 | [Sculpt tag, levels, layers and the topology lock](sculpt-basics.md) | levels and layers implemented 2026-12-14, animated strength pending |
+| 19.2, 19.4 | [Strokes, brush actions, modifier keys and pressure](sculpt-brushes.md) | twelve brushes, presets and layout implemented 2026-12-14, pen check open |
 | 19.5 | [Protection, transfer and mirrored dabs](sculpt-masks-symmetry.md) | draft 2026-12-13 |
 | 19.6 | [Normal and displacement baking](sculpt-bake.md) | draft 2026-12-13 |
 | 19.7 | [Vertex Colour tags, painting, materials and exchange](paint-vertex-colour.md) | draft 2026-12-13 |

@@ -115,6 +115,11 @@ impl AttributesPanel {
             editor.materials.shown = false;
         }
 
+        if std::mem::take(&mut editor.brushes.show_options) && editor.tool == Tool::Sculpt {
+            self.view = View::Tool;
+            editor.materials.shown = false;
+        }
+
         egui::Frame::new().inner_margin(Margin::symmetric(4, 1)).show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button(tr("Mode"), |ui| {
@@ -1460,8 +1465,12 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
             }
             Tool::Sculpt => {
                 use grid4d_geom::{sculpt::Brush, soft::Falloff};
+                let mut selected = editor.sculpt.brush;
+                choice_row(ui, "Brush", &mut selected, &Brush::ALL, |v| tr(v.label()));
+                if selected != editor.sculpt.brush {
+                    editor.brushes.select(&mut editor.sculpt, selected);
+                }
                 let settings = &mut editor.sculpt;
-                choice_row(ui, "Brush", &mut settings.brush, &Brush::ALL, |v| tr(v.label()));
                 check_row(ui, "World Units", &mut settings.world_units);
                 attr_label(ui, "Radius", LABEL_WIDTH);
                 let field = ui.add_sized(
@@ -1476,7 +1485,65 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
                 fraction_row(ui, "Strength", &mut settings.strength);
                 fraction_row(ui, "Spacing", &mut settings.spacing);
                 settings.spacing = settings.spacing.max(0.01);
-                choice_row(ui, "Falloff", &mut settings.falloff, &Falloff::ALL, |v| tr(v.label()));
+                let mut custom = settings.curve.is_some();
+                check_row(ui, "Custom Falloff", &mut custom);
+                if custom {
+                    let [a, b, c] = settings
+                        .curve
+                        .get_or_insert_with(|| [0.25, 0.5, 0.75].map(|t| settings.falloff.weight(t)));
+                    fraction_row(ui, "At 25%", a);
+                    fraction_row(ui, "At 50%", b);
+                    fraction_row(ui, "At 75%", c);
+                    *b = b.min(*a);
+                    *c = c.min(*b);
+                } else {
+                    settings.curve = None;
+                    choice_row(ui, "Falloff", &mut settings.falloff, &Falloff::ALL, |v| tr(v.label()));
+                }
+                check_row(ui, "Lazy Stroke", &mut settings.lazy);
+                check_row(ui, "Accumulate", &mut settings.accumulate);
+                attr_label(ui, "Stamp", LABEL_WIDTH);
+                let textures = doc.scene.textures();
+                let mut chosen = editor.brushes.stamp(selected).cloned();
+                ui.horizontal(|ui| {
+                    let shown = chosen.as_ref().map_or_else(|| tr("None"), |s| s.name.as_str());
+                    egui::ComboBox::from_id_salt("sculpt.stamp")
+                        .selected_text(shown)
+                        .width(FIELD_WIDTH)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut chosen, None, tr("None"));
+                            for (id, tex) in textures.iter() {
+                                if ui
+                                    .selectable_label(
+                                        chosen.as_ref().and_then(|k| k.find(textures)) == Some(id),
+                                        &tex.name,
+                                    )
+                                    .clicked()
+                                {
+                                    chosen = crate::brushes::StampKey::of(textures, id);
+                                }
+                            }
+                        });
+                    if ui.small_button(tr("Add…")).clicked() {
+                        editor.commands.push(EditorCommand::AddTextures);
+                    }
+                });
+                ui.end_row();
+                if let Some(key) = &chosen
+                    && !key.find(textures).is_some_and(|id| {
+                        textures.get(id).is_some_and(|texture| {
+                            matches!(
+                                editor.textures.status(id, texture),
+                                crate::textures::Status::Ready { .. }
+                            )
+                        })
+                    })
+                {
+                    ui.label("");
+                    ui.colored_label(p().warning, tr("Stamp unavailable"));
+                    ui.end_row();
+                }
+                editor.brushes.set_stamp(selected, chosen);
                 check_row(ui, "Pressure Strength", &mut settings.pressure_strength);
                 check_row(ui, "Pressure Radius", &mut settings.pressure_radius);
             }

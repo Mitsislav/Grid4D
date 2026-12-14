@@ -2370,5 +2370,8 @@ surface's local frames), Edit / View / Render levels, sculpt layers with
 switches and strengths, Subdivide / Remove Highest Level / Apply to Base /
 Bake Level to Object, the locked base (a scene invariant and an alert)
 and renders, export, Make Editable and Current State at the Render level.
-Animated layer strengths and generator inputs at the Render level in
-export wait for later. Next is 19.4, the brush set.
+Generator inputs now follow the requested sculpt level in export and
+Make Editable. Animated layer strengths remain deferred. Step 19.4 adds
+the eight remaining shape brushes, stamp rotation, lazy strokes, control
+of accumulation, custom falloff, the Brushes pane, named preferences
+presets and the Sculpt layout. Next is 19.5, masks and symmetry.
