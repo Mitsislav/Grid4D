@@ -9,6 +9,9 @@ may grow in a minor version and change only in a major one.
 
 ### Added
 
+- Bake Sculpt Maps projects fine detail onto a lower level's UVs as
+  tangent normals and signed displacement. Keep the results embedded or
+  linked, optionally assign a UV material and undo the bake in one step.
 - Sculpt masks protect points across layers and levels. Paint, blur or
   invert protection and exchange it with point selections and stored
   Vertex Maps. Mirror strokes across any local axis and optionally

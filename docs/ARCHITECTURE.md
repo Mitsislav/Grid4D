@@ -137,6 +137,24 @@ against the local camera. All copies sample before the first write.
 edge and face weights upwards. Transfers and whole-mask operations use
 the same undoable tag commands as levels and layers.
 
+**Sculpt baking.** `ui::baking` snapshots the polygon object and validates
+the level pair, UVs and image size before starting a worker. It builds both
+levels through `grid4d_eval::sculpt_surface`, sharing the renderer's
+level-zero hard edges and hidden faces. `geom::bake::project` samples the
+low mesh at pixel centres using the renderer's corner normals and UV
+tangents. The high mesh BVH supplies triangle indices and barycentric
+weights for the closer of the two opposite rays. Padding grows from hits
+into empty pixels and leaves misses neutral. The worker reports progress
+and checks for cancellation between stages, during projection and while
+growing the padding.
+
+`io::picture` encodes linear 16-bit PNGs and signed float EXR heights.
+The existing texture table carries both embedded and linked outputs.
+Only the completion command can apply results. It checks the input object
+again, groups texture, material and node edits into one atomic history
+step and releases ownership of the new files. Dropping a rejected result
+removes files created for that job. Undo keeps accepted files for Redo.
+
 **Sculpt levels.** `grid4d_geom::multires::Levels` subdivides a base mesh
 up to six times (Catmull-Clark, creases and hard edges kept, old points
 first) and keeps each level's topology, crease sharpness and faces;

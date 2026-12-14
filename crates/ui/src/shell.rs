@@ -115,6 +115,7 @@ impl Shell {
         preferences_window::show(&ctx, &mut self.editor);
         recovery::show(&ctx, &mut self.editor);
         optimize::show(&ctx, &mut self.editor);
+        crate::panels::bake::show(&ctx, &self.doc, &mut self.editor);
         plugin_command::show(&ctx, &mut self.editor);
         script_manager::show(&ctx, &mut self.editor);
         unsaved_changes::show(&ctx, &self.doc, &mut self.editor);

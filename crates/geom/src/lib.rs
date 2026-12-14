@@ -20,6 +20,7 @@
 //! to (right-handed), like the rest of Grid4D. A face is a simple polygon of three
 //! or more distinct points; it may be non-convex and slightly non-planar.
 
+pub mod bake;
 mod bitset;
 pub mod boolean;
 mod bvh;

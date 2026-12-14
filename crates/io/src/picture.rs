@@ -47,6 +47,82 @@ pub fn png_bytes(width: u32, height: u32, channels: Channels, pixels: &[u8]) -> 
     Ok(bytes)
 }
 
+/// Linear data PNG. Avoid the sRGB chunk used by colour pictures.
+fn data_png(
+    width: u32,
+    height: u32,
+    rgb: bool,
+    samples: impl Iterator<Item = f32>,
+    scale: Option<f32>,
+) -> Result<Vec<u8>, IoError> {
+    let count = u64::from(width) * u64::from(height);
+    if count == 0 || count > u64::from(grid4d_geom::bake::Settings::MAX_PIXELS) {
+        return Err(IoError::Invalid("Invalid bake size".into()));
+    }
+    let raw: Vec<u8> = samples
+        .flat_map(|v| ((v.clamp(0., 1.) * 65535.).round() as u16).to_be_bytes())
+        .collect();
+    if raw.len() as u64 != count * if rgb { 6 } else { 2 } {
+        return Err(IoError::Invalid("Wrong map size".into()));
+    }
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_depth(png::BitDepth::Sixteen);
+    encoder.set_color(if rgb {
+        png::ColorType::Rgb
+    } else {
+        png::ColorType::Grayscale
+    });
+    if let Some(scale) = scale {
+        encoder
+            .add_text_chunk("Grid4D.MidLevel".into(), "0.5".into())
+            .map_err(encoding)?;
+        encoder
+            .add_text_chunk("Grid4D.ScaleCm".into(), scale.to_string())
+            .map_err(encoding)?;
+    }
+    let mut writer = encoder.write_header().map_err(encoding)?;
+    writer.write_image_data(&raw).map_err(encoding)?;
+    writer.finish().map_err(encoding)?;
+    Ok(bytes)
+}
+
+/// Tangent space, +Y up, encoded from [-1,1] into linear RGB.
+pub fn normal_png(width: u32, height: u32, normals: &[glam::Vec3]) -> Result<Vec<u8>, IoError> {
+    data_png(
+        width,
+        height,
+        true,
+        normals.iter().flat_map(|v| v.to_array()).map(|v| v * 0.5 + 0.5),
+        None,
+    )
+}
+
+/// Decode with (sample - 0.5) * (2 * distance) in centimetres.
+pub fn displacement_png(width: u32, height: u32, values: &[f32], distance: f32) -> Result<Vec<u8>, IoError> {
+    let scale = distance * 2.;
+    if !scale.is_finite() || scale <= 0. {
+        return Err(IoError::Invalid("Invalid displacement range".into()));
+    }
+    data_png(
+        width,
+        height,
+        false,
+        values.iter().map(|&v| 0.5 + v / scale),
+        Some(scale),
+    )
+}
+
+/// Signed 32-bit centimetres, repeated across RGB for texture readers.
+pub fn displacement_exr(width: u32, height: u32, values: &[f32]) -> Result<Vec<u8>, IoError> {
+    let channels = ["R", "G", "B"].map(|name| ExrChannel {
+        name: name.into(),
+        float: true,
+        values: values.to_vec(),
+    });
+    exr_layers_bytes(width, height, &channels, &[("Grid4D.Units", "cm")])
+}
+
 /// Saves a picture (see [`png_bytes`]) to `path`, atomically like documents.
 pub fn save_png(path: &Path, width: u32, height: u32, channels: Channels, pixels: &[u8]) -> Result<(), IoError> {
     write_atomic(path, &png_bytes(width, height, channels, pixels)?)
@@ -315,6 +391,32 @@ mod tests {
             })
             .collect();
         (layer.size, channels)
+    }
+
+    #[test]
+    fn baked_height_formats_keep_sign_precision_and_png_calibration() {
+        let values = [-1.012345, 0., 1.012345];
+        let bytes = displacement_exr(3, 1, &values).unwrap();
+        let (_, channels) = decode(bytes.clone());
+        assert_eq!(channels.len(), 3);
+        assert!(channels.iter().all(|(_, v)| v == &values));
+        crate::decode_texture(&bytes, grid4d_scene::ColorSpace::Linear).unwrap();
+        let png = displacement_png(3, 1, &values, 2.).unwrap();
+        let reader = png::Decoder::new(std::io::Cursor::new(&png)).read_info().unwrap();
+        assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
+        assert!(reader.info().srgb.is_none());
+        let meta = &reader.info().uncompressed_latin1_text;
+        assert_eq!(meta[0].text, "0.5");
+        assert_eq!(meta[1].text, "4");
+        let decoded = image::load_from_memory(&png).unwrap().to_luma16();
+        for (raw, expected) in decoded.into_raw().iter().zip(values) {
+            assert!(((f32::from(*raw) / 65535. - 0.5) * 4. - expected).abs() <= 2.01 / 65535.);
+        }
+        let png = normal_png(1, 1, &[glam::Vec3::Z]).unwrap();
+        assert_eq!(
+            image::load_from_memory(&png).unwrap().to_rgb16().into_raw(),
+            [32768, 32768, 65535]
+        );
     }
 
     #[test]

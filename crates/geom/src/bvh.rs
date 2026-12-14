@@ -396,11 +396,23 @@ impl Bvh {
         dir: Vec3,
         accept: impl Fn(u32) -> bool,
     ) -> Option<RayHit> {
+        self.cast(point, origin, dir, accept).map(|(hit, _, _)| hit)
+    }
+
+    /// The hit triangle and its barycentric weights for interpolating attributes.
+    pub(crate) fn cast(
+        &self,
+        point: impl Fn(u32) -> Vec3,
+        origin: Vec3,
+        dir: Vec3,
+        accept: impl Fn(u32) -> bool,
+    ) -> Option<(RayHit, [u32; 3], Vec3)> {
         if self.nodes.is_empty() {
             return None;
         }
         let inv = dir.recip();
         let mut best: Option<RayHit> = None;
+        let mut detail = ([0; 3], Vec3::ZERO);
         let root = self.nodes[0];
         let entry = box_entry(root.min, root.max, origin, inv, f32::INFINITY)?;
         // Nodes waiting, with where the ray enters their box: the nearer
@@ -428,10 +440,11 @@ impl Bvh {
                     let [a, b, c] = triangle.map(&point);
                     // Equal distances go to the lower polygon, whatever the
                     // order the boxes were visited in.
-                    if let Some(t) = ray_triangle(origin, dir, a, b, c)
+                    if let Some((t, weights)) = ray_triangle(origin, dir, a, b, c)
                         && best.is_none_or(|hit| t < hit.t || (t == hit.t && face < hit.face))
                     {
                         best = Some(RayHit { t, face });
+                        detail = (*triangle, weights);
                     }
                 }
             } else if len + 2 <= MAX_DEPTH {
@@ -458,7 +471,7 @@ impl Bvh {
                 }
             }
         }
-        best
+        best.map(|hit| (hit, detail.0, detail.1))
     }
 }
 
@@ -565,7 +578,7 @@ fn box_entry(min: Vec3, max: Vec3, origin: Vec3, inv_dir: Vec3, limit: f32) -> O
 const EDGE_TOLERANCE: f32 = 1e-5;
 
 /// Möller–Trumbore, two-sided: the ray parameter of the hit, if any.
-fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f32, Vec3)> {
     let (e1, e2) = (b - a, c - a);
     let p = dir.cross(e2);
     let det = e1.dot(p);
@@ -584,7 +597,7 @@ fn ray_triangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f3
         return None;
     }
     let t = e2.dot(q) * inv_det;
-    (t >= 0.0).then_some(t)
+    (t >= 0.0).then_some((t, Vec3::new(1. - u - v, u, v)))
 }
 
 /// The point of triangle `a b c` nearest to `p` (Ericson's regions).
@@ -633,7 +646,7 @@ mod tests {
             .iter()
             .filter_map(|t| {
                 let [a, b, c] = t.map(|p| mesh.points()[us(p)]);
-                ray_triangle(origin, dir, a, b, c)
+                ray_triangle(origin, dir, a, b, c).map(|(t, _)| t)
             })
             .min_by(f32::total_cmp)
     }

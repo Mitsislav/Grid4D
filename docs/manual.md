@@ -1608,6 +1608,52 @@ level to an object, or remove the tag, to model the faces again. Press
 **C** (**Make Editable**) to turn a sculpted object into plain polygons at
 its Render Level.
 
+### 11.14 Bake sculpt maps
+
+Use **Bake Sculpt Maps…** to put fine sculpt detail on a lower level of
+the same object. Start with a polygon object that has UVs and at least
+one subdivision on its Sculpt tag. Lay out the UV islands inside the
+unit square without overlaps. Where islands overlap, the first triangle
+covering a pixel wins.
+
+1. Select the **Sculpt** tag in the Object Manager. In the Attribute
+   Manager click **Bake Sculpt Maps…**. Choose a **Source Level** above
+   the **Target Level**. The defaults are the finest level and level 0.
+2. Choose **Normal**, **Displacement** or **Both**. A normal map changes
+   the shading. Displacement can change the silhouette in a final render.
+3. Set **Resolution** in pixels. Start with 2048 × 2048. The limit is
+   16,777,216 pixels in total and 16,384 along either side.
+   **Edge Padding** extends island colours into empty pixels to prevent
+   seams when filtering the map. The default is 8 pixels.
+4. Set **Search Distance** to cover the deepest recess or highest ridge.
+   The search starts at the target surface and takes the nearest hit
+   within that distance in either direction along its normal. If the
+   result reports misses, try increasing the distance from the default
+   10 cm. A missed pixel keeps a neutral normal or zero height.
+5. Choose **Embedded** to keep the maps in the document or **Linked** to
+   choose a folder when you click **Bake**. Existing files are preserved.
+   New files get numbered names when necessary.
+6. Optionally enable **Connect Material**. This assigns a new UV material
+   based on the object's current material and changes **Render Level** to
+   the target. It leaves the original material available for other objects.
+   To preview the low mesh, also set **View Level** to the target and
+   switch out of Sculpt. The viewport shows displacement as bump.
+
+Click **Bake** and follow the progress bar. **Cancel** or **Esc** discards
+the job. On success the Texture Manager lists the maps. A single **Undo**
+removes the textures and restores the previous material assignment and
+render level. Linked files stay on disk so **Redo** can use them.
+
+All maps use **Linear** colour space. The tangent-space normal map is a
+16-bit RGB PNG with positive Y pointing up the picture. For manual
+connection, put it in **Normal**. Put the height map in **Bump** and
+enable **Displace**. Use these settings for the height format you chose.
+
+| Height format | Mid Level | Bump Height |
+|---|---:|---:|
+| EXR 32-bit, signed centimetres | 0% | 1 cm |
+| PNG 16-bit, grey midpoint | 50% | Twice the search distance |
+
 ## 12. Generators: Subdivision Surface, Boolean, Symmetry, Instance, Join and Reduce
 
 A **generator** is an object that builds its shape from its children. This

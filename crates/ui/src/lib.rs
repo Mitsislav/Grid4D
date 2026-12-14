@@ -16,6 +16,7 @@
 //!   offscreen target; this crate only shows that target as an egui texture.
 
 pub mod autosave;
+pub mod baking;
 pub mod brushes;
 pub mod commands;
 pub mod crash;

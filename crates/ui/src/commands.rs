@@ -310,6 +310,9 @@ pub enum EditorCommand {
     /// visible ones when none), with the editor's UV settings: its UVs or its
     /// seams change. One undo step if anything changed.
     UvCommand(crate::uv_tools::UvOp),
+    /// Open the map settings, then attach a completed worker result in one undo step.
+    BakeSculpt(NodeId),
+    FinishSculptBake,
     /// A Sculpt tag command on polygon object `node` (one undo step; an alert
     /// says why when it cannot be done). Bake Level to Object inserts the
     /// level as a new object after it and selects that.
@@ -1210,6 +1213,8 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 );
             }
         }
+        EditorCommand::BakeSculpt(node) => editor.bake.open(doc, node),
+        EditorCommand::FinishSculptBake => crate::baking::finish(doc, editor),
         EditorCommand::SculptCommand { node, op } => sculpt_command(doc, editor, node, op),
         EditorCommand::UvCommand(op) => {
             let edges_cut = editor.mode == EditMode::Edges;
@@ -1947,7 +1952,7 @@ fn texture_command(command: EditorCommand, doc: &mut Document, editor: &mut Edit
     }
 }
 
-fn commit(
+pub(crate) fn commit(
     doc: &mut Document,
     editor: &mut EditorState,
     label: &'static str,

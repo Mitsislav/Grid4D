@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 19 — Sculpting and painting (v1.5), started 2026-12-13 |
 | Last release | 1.4.0, tag `v1.4.0` on 6f9d03d (2026-12-01) |
-| Current step | 19.5 — masks and symmetry. R12 and R13 remain open |
-| Next implementation | 19.6 — baking normal and displacement maps |
-| Tests | 1171 workspace tests passed, 29 ignored. Clippy and rustfmt clean. |
+| Current step | 19.6 — baking normal and displacement maps. R12 and R13 remain open |
+| Next implementation | 19.7 — vertex colours |
+| Tests | 1182 workspace tests passed, 29 ignored. Clippy and rustfmt clean. |
 
 ---
 
@@ -3878,7 +3878,8 @@ risks R5 – R8 go with it.
 | 19.2 | Level-zero Sculpt tag in v8, four brushes, a live viewport session with a refitted BVH, incremental normals, GPU page updates and chunked undo | 1138 |
 | 19.3 | `grid4d_geom::multires` levels with offsets in local frames, Edit / View / Render levels, sculpt layers, Subdivide / Remove Highest Level / Apply to Base / Bake Level to Object, the locked base, renders / export / Make Editable / Current State at the Render level, v8 levels and layers | 1153 |
 | 19.4 | Review of 19.3, eight new brushes, rotating stamps, custom falloff, lazy strokes and accumulation, Brushes pane, named preferences presets, Sculpt layout and Greek UI | 1164 |
-| 19.5 | Mask brush and filters, shared level masks in v8, selection and Vertex Map transfers, shaded preview, local mirror planes and front-face filtering | 1171 |
+| 19.5 | `382ae63` Mask brush and filters, shared level masks in v8, selection and Vertex Map transfers, shaded preview, local mirror planes and front-face filtering | 1171 |
+| 19.6 | Bake Sculpt Maps, tangent normals and signed heights on a worker, edge padding, linear 16-bit PNG and float EXR, linked or embedded textures and optional material assignment | 1182 |
 
 **19.1 — Preparing for the first brush stroke**
 
@@ -4017,6 +4018,31 @@ risks R5 – R8 go with it.
   All thirteen warm brushes pass the CPU allocation check. The complete
   workspace including doctests passed after regenerating the v8 fixture
   and rebuilding together.
+
+**19.6 — Baking sculpt maps (2026-12-14)**
+
+- **Projection.** The BVH used to report the polygon and distance alone.
+  Its internal ray query now also returns the triangle and barycentric
+  weights for interpolating the source's corner normals. At level zero
+  the target shares the renderer's hard-edge splits and hidden faces.
+  Padding grows into unused UV space and leaves missed rays neutral.
+- **Output.** The worker checks cancellation while projecting and
+  padding. A linked bake creates fresh files and removes them if the
+  job fails, is cancelled or the object has changed. Accepted files
+  stay on disk for Redo. PNG heights include midpoint and scale metadata.
+  EXR stores signed centimetres.
+- **Scene and UI.** Selecting a tag on the current object now switches
+  the Attribute Manager from tool options to the tag. Connect Material
+  copies the effective material, including inherited settings, and sets
+  the Render level to the target. Textures, material and tag edits share
+  one undo step.
+- **Verification.** Tests compare a high-level slope render with its
+  normal-mapped base, decode positive and negative heights in both
+  formats, reopen the document and check byte-exact Undo and Redo.
+  The interface test opens the dialog, selects both maps and cancels.
+  A fully unoptimised run exceeded the time limits for Boolean rebuilds
+  and several render tests. The full workspace passed with the geometry
+  crate at its usual optimisation level 1 and other crates at level 0.
 
 ---
 

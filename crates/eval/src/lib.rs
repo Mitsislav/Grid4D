@@ -49,5 +49,5 @@ pub use history::{DelayState, History, HistoryFrame, needs_history};
 pub use key::{MeshKey, Ratio};
 pub use material_layer::{MaterialLayer, MaterialLayers};
 pub use overrides::Overrides;
-pub use sculpt::sculpt_mesh;
+pub use sculpt::{sculpt_mesh, sculpt_surface};
 pub use sky::{Ambient, EvaluatedEnvironment, PictureSurround, SkyModel, Sun, Surround};

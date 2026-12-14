@@ -77,6 +77,20 @@ pub fn sculpt_mesh(base: &MeshHandle, components: &Components, tag: &Sculpt, lev
     reconstruct(base, &creases, tag, level.min(tag.highest()), None, None).map(|(mesh, _)| mesh)
 }
 
+/// Reconstruct the visible surface at a sculpt level for map baking.
+/// Only level zero shares the base polygon and corner indices.
+#[must_use]
+pub fn sculpt_surface(base: &MeshHandle, components: &Components, tag: &Sculpt, level: usize) -> Option<PolyMesh> {
+    let mesh = sculpt_mesh(base, components, tag, level)?;
+    let hidden = &components.hidden().polygons;
+    let hard = &components.state().hard;
+    if level.min(tag.highest()) == 0 && !(hidden.is_empty() && hard.is_empty()) {
+        Some(crate::evaluated::shown_surface(&mesh, base, hidden, hard))
+    } else {
+        Some(mesh)
+    }
+}
+
 /// A sculpted object's shown mesh, kept while its base, tag, creases and
 /// level stay the same (also the object being sculpted, tag or not: it gets
 /// a mesh of its own the brush may change).

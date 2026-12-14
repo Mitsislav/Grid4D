@@ -2835,6 +2835,28 @@ struct Shown {
     mesh: MeshHandle,
 }
 
+/// Level-zero sculpt offsets move points but preserve the base topology.
+/// Use the same corner splits and visible faces for rendering and baking.
+pub(crate) fn shown_surface(
+    mesh: &grid4d_geom::PolyMesh,
+    topology_of: &MeshHandle,
+    hidden: &BitSet,
+    hard: &BitSet,
+) -> grid4d_geom::PolyMesh {
+    let split = if hard.is_empty() {
+        mesh.clone()
+    } else {
+        let topology = topology_of.topology();
+        let edges = grid4d_geom::selection::edges_from_corners(hard, topology);
+        grid4d_geom::split_hard_edges(mesh, topology, &edges)
+    };
+    if hidden.is_empty() {
+        split
+    } else {
+        split.with_faces_where(|f| !hidden.contains(f))
+    }
+}
+
 /// The cached shown mesh of `id`, rebuilt if its mesh, hidden polygons or
 /// hard edges (by corner) changed.
 fn shown_mesh<'a>(
@@ -2844,23 +2866,11 @@ fn shown_mesh<'a>(
     hidden: &BitSet,
     hard: &BitSet,
 ) -> &'a Shown {
-    let build = || {
-        let split = if hard.is_empty() {
-            mesh.mesh().clone()
-        } else {
-            let edges = grid4d_geom::selection::edges_from_corners(hard, mesh.topology());
-            grid4d_geom::split_hard_edges(mesh.mesh(), mesh.topology(), &edges)
-        };
-        Shown {
-            source: mesh.id(),
-            hidden: hidden.clone(),
-            hard: hard.clone(),
-            mesh: MeshHandle::new(if hidden.is_empty() {
-                split
-            } else {
-                split.with_faces_where(|f| !hidden.contains(f))
-            }),
-        }
+    let build = || Shown {
+        source: mesh.id(),
+        hidden: hidden.clone(),
+        hard: hard.clone(),
+        mesh: MeshHandle::new(shown_surface(mesh.mesh(), mesh, hidden, hard)),
     };
     shown
         .entry(id)

@@ -351,6 +351,39 @@ fn the_uv_editor_selects_with_the_viewport_and_moves_uvs_in_one_undo_step() {
 }
 
 #[test]
+fn sculpt_tag_opens_the_bake_dialog_and_cancel_keeps_the_scene() {
+    use grid4d_scene::{MeshHandle, Node, Sculpt, Tag};
+    let mut h = harness();
+    let mut node = Node::new(
+        "Patch",
+        ObjectKind::polygon(MeshHandle::new(grid4d_geom::primitives::plane(4., 4., 1, 1))),
+    );
+    node.data.tags.push(Tag::Sculpt(Sculpt::zero(4).subdivided(9).into()));
+    let tag = {
+        let shell = h.state_mut();
+        let id = shell.doc.scene.insert(node);
+        shell.editor.selection.set_single(id);
+        grid4d_ui::TagRef::at(id, &shell.doc.scene.get(id).unwrap().data.tags, 0)
+    };
+    h.run_steps(3);
+    h.state_mut().editor.tool = grid4d_ui::Tool::Sculpt;
+    h.run_steps(3);
+    h.state_mut().editor.tag_selection = tag;
+    h.run_steps(3);
+    let before = grid4d_io::to_bytes(&h.state().doc).unwrap();
+    h.get_by_role_and_label(Role::Button, "Bake Sculpt Maps…").click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "Both").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "PNG 16-bit").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Target Level").is_none());
+    assert_eq!(grid4d_io::to_bytes(&h.state().doc).unwrap(), before);
+}
+
+#[test]
 fn sculpt_layout_changes_brush_and_recalls_a_preset_without_editing_the_document() {
     use grid4d_geom::sculpt::Brush;
     use grid4d_ui::workspace::{Layout, Pane};

@@ -87,6 +87,7 @@ pub struct AttributesPanel {
     /// The tool and active object last frame, to switch views when they change.
     seen_tool: Option<Tool>,
     seen_active: Option<NodeId>,
+    seen_tag: Option<crate::TagRef>,
     tab: Tab,
     node_edit: LiveEdit<NodeId, NodeData>,
     material_edit: LiveEdit<MaterialId, Material>,
@@ -109,11 +110,14 @@ impl AttributesPanel {
             self.seen_tool = Some(editor.tool);
             editor.materials.shown = false;
         }
-        if self.seen_active != editor.selection.active() {
+        if self.seen_active != editor.selection.active()
+            || (self.seen_tag != editor.tag_selection && editor.tag_selection.is_some())
+        {
             self.view = View::Objects;
             self.seen_active = editor.selection.active();
             editor.materials.shown = false;
         }
+        self.seen_tag = editor.tag_selection;
 
         if std::mem::take(&mut editor.brushes.show_options) && editor.tool == Tool::Sculpt {
             self.view = View::Tool;
@@ -432,6 +436,9 @@ impl AttributesPanel {
                 && matches!(data.kind, ObjectKind::Polygon { .. })
             {
                 ui.add_space(4.0);
+                if ui.button(tr("Bake Sculpt Maps…")).clicked() {
+                    commands.push(EditorCommand::BakeSculpt(id));
+                }
                 sculpt_buttons(ui, id, sculpt, &data.tags, commands);
             }
             self.finish_node_edit(ui, doc, id, &data, key("Edit Tag"), commands);

@@ -2376,5 +2376,7 @@ the eight remaining shape brushes, stamp rotation, lazy strokes, control
 of accumulation, custom falloff, the Brushes pane, named preferences
 presets and the Sculpt layout. Step 19.5 adds shared level masks, mask
 strokes and commands, selection and stored Vertex Map transfers, viewport
-shading, local symmetry and front-face filtering. Next is 19.6, baking
-normal and displacement maps.
+shading, local symmetry and front-face filtering. Step 19.6 bakes tangent
+normals and signed displacement on a cancellable worker, with edge padding,
+embedded or linked textures and optional material assignment in one undo
+step. Next is 19.7, vertex colours.

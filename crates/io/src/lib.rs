@@ -81,7 +81,8 @@ pub use crate::{
     },
     obj::{export_obj, import_obj, obj_text},
     picture::{
-        Channels, ExrChannel, exr_beauty, exr_bytes, exr_layers_bytes, png_bytes, save_exr, save_exr_layers, save_png,
+        Channels, ExrChannel, displacement_exr, displacement_png, exr_beauty, exr_bytes, exr_layers_bytes, normal_png,
+        png_bytes, save_exr, save_exr_layers, save_png,
     },
     texture::{
         Level, MAX_TEXTURE_SIDE, Pixels, TEXTURE_EXTENSIONS, TextureImage, decode_texture, is_texture_extension,
