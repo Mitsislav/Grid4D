@@ -134,6 +134,10 @@ impl Document {
                 })
             }
             SceneEdit::SetData { id, data } => {
+                let node = self.scene.get(id).ok_or(SceneError::NodeNotFound)?;
+                if !sculpt_fits(&node.data, &data) {
+                    return Err(SceneError::SculptedMesh);
+                }
                 let node = self.scene.get_mut(id).ok_or(SceneError::NodeNotFound)?;
                 let old = std::mem::replace(&mut node.data, data);
                 Ok(SceneEdit::SetData { id, data: old })
@@ -193,12 +197,94 @@ impl Document {
     }
 }
 
+/// Whether `new` may replace `old` as far as a Sculpt tag goes (the locked
+/// base, spec `docs/reference/sculpt-basics.md`): a sculpted polygon
+/// object's faces never change while it keeps its tag, and a tag always fits
+/// its mesh. Moving points, changing UVs, adding, removing or changing the
+/// tag are free.
+fn sculpt_fits(old: &NodeData, new: &NodeData) -> bool {
+    use crate::{ObjectKind, Tags};
+    let Some(tag) = new.tags.sculpt() else {
+        return true;
+    };
+    let ObjectKind::Polygon { mesh, .. } = &new.kind else {
+        return false;
+    };
+    if let (Some(_), ObjectKind::Polygon { mesh: before, .. }) = (old.tags.sculpt(), &old.kind)
+        && before.id() != mesh.id()
+        && !before.mesh().same_faces(mesh.mesh())
+    {
+        return false;
+    }
+    tag.fits(mesh)
+}
+
 #[cfg(test)]
 mod tests {
     use glam::Vec3;
 
     use super::*;
     use crate::{ObjectKind, ObjectKindTag, test_util::Rng};
+
+    #[test]
+    fn a_sculpted_mesh_keeps_its_faces_until_the_tag_goes() {
+        use crate::{MeshHandle, Sculpt, Tag};
+        let mut doc = Document::new("Sculpt");
+        let cube = MeshHandle::new(grid4d_geom::primitives::cube(Vec3::splat(2.0), [1, 1, 1]));
+        let id = doc.scene.insert(Node::new("Cube", ObjectKind::polygon(cube.clone())));
+        let mut data = doc.scene.get(id).unwrap().data.clone();
+        data.tags.push(Tag::Sculpt(Sculpt::zero(8).subdivided(26).into()));
+        let tagged = data.clone();
+        doc.apply(SceneEdit::SetData {
+            id,
+            data: tagged.clone(),
+        })
+        .unwrap();
+        // Points move freely; a new face list or a tag for another mesh is refused.
+        let mut moved = tagged.clone();
+        let points: Vec<Vec3> = cube.mesh().points().iter().map(|p| *p * 2.0).collect();
+        moved.kind = ObjectKind::polygon(cube.with_points(&points));
+        doc.apply(SceneEdit::SetData {
+            id,
+            data: moved.clone(),
+        })
+        .unwrap();
+        let mut cut = moved.clone();
+        let other = grid4d_geom::primitives::cube(Vec3::splat(2.0), [2, 1, 1]);
+        cut.kind = ObjectKind::polygon(MeshHandle::new(other.clone()));
+        assert_eq!(
+            doc.apply(SceneEdit::SetData { id, data: cut }),
+            Err(SceneError::SculptedMesh)
+        );
+        let mut flipped = moved.clone();
+        let faces: Vec<Vec<u32>> = cube.mesh().faces().map(|f| f.iter().rev().copied().collect()).collect();
+        flipped.kind = ObjectKind::polygon(MeshHandle::new(
+            grid4d_geom::PolyMesh::from_faces(points, faces).unwrap(),
+        ));
+        assert_eq!(
+            doc.apply(SceneEdit::SetData { id, data: flipped }),
+            Err(SceneError::SculptedMesh)
+        );
+        assert_eq!(doc.scene.get(id).unwrap().data, moved);
+        // Without the tag anything goes, and the tag cannot come back on it.
+        let mut plain = moved.clone();
+        plain.tags.clear();
+        plain.kind = ObjectKind::polygon(MeshHandle::new(other));
+        let inverse = doc
+            .apply(SceneEdit::SetData {
+                id,
+                data: plain.clone(),
+            })
+            .unwrap();
+        let mut again = plain;
+        again.tags = tagged.tags;
+        assert_eq!(
+            doc.apply(SceneEdit::SetData { id, data: again }),
+            Err(SceneError::SculptedMesh)
+        );
+        doc.apply(inverse).unwrap();
+        assert_eq!(doc.scene.get(id).unwrap().data, moved);
+    }
 
     /// Everything a user can observe: names, settings and the attached hierarchy
     /// (pre-order with parent and depth fully determines the tree and its order).

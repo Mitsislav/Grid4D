@@ -1,14 +1,9 @@
 //! File-level tests: the golden fixture pins the on-disk format, older fixtures
 //! must keep loading, and save/load go through the real filesystem.
 //!
-//! Version 7 is frozen with Grid4D 1.4: its golden files (`demo_v7.g4d`,
-//! `full_v7.g4d`) change only if a wrong fixture is found, never for a format
-//! change — that needs a new format version, a migration and fixtures of its
-//! own (`GRID4D_UPDATE_FIXTURES=1 cargo test -p grid4d-io --test format`
-//! writes the current version's). Older fixtures (`demo_v1.oc4d`,
-//! `demo_v2.g4d`, the `_v3` files frozen with 1.0, the `_v4` files frozen with
-//! 1.1, the `_v5` files frozen with 1.2, the `_v6` files frozen with 1.3) are
-//! never regenerated.
+//! Version 8 is open until Grid4D 1.5. Regenerate only its fixtures with
+//! `GRID4D_UPDATE_FIXTURES=1 cargo test -p grid4d-io --test format`.
+//! Versions 1 through 7 are frozen.
 //!
 //! The golden archive is compared entry by entry, decompressed: the compressed
 //! bytes may legitimately change with the deflate library.
@@ -30,9 +25,13 @@ use grid4d_scene::{
 use grid4d_scene::{Channel, ColorSpace, Texture, TextureSlot, TextureSource};
 
 /// Written by the current format version (an archive).
-const GOLDEN: &str = "tests/fixtures/demo_v7.g4d";
+const GOLDEN: &str = "tests/fixtures/demo_v8.g4d";
 /// Everything the current version can hold (see `full_document`).
-const FULL: &str = "tests/fixtures/full_v7.g4d";
+const FULL: &str = "tests/fixtures/full_v8.g4d";
+/// `golden_document` as Grid4D 1.4 wrote it (format version 7, frozen).
+const DEMO_V7: &str = "tests/fixtures/demo_v7.g4d";
+/// Everything version 7 can hold (see `full_v7_document`), frozen with 1.4.
+const FULL_V7: &str = "tests/fixtures/full_v7.g4d";
 /// `golden_document` as Grid4D 1.3 wrote it (format version 6, frozen).
 const DEMO_V6: &str = "tests/fixtures/demo_v6.g4d";
 /// Everything version 6 can hold (see `full_v6_document`), frozen with 1.3.
@@ -137,7 +136,7 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
     ObjectKindTag::Explode,
 ];
 
-/// The kinds of object version 7 adds ([`full_document`] has them).
+/// The kinds of object version 7 adds ([`full_v7_document`] has them).
 const VERSION_7_KINDS: [ObjectKindTag; 26] = [
     ObjectKindTag::LinearField,
     ObjectKindTag::SphereField,
@@ -167,8 +166,45 @@ const VERSION_7_KINDS: [ObjectKindTag; 26] = [
     ObjectKindTag::DelayEffector,
 ];
 
+/// Extend this document as Phase 19 adds data.
+fn full_document() -> (Document, SimulationCache) {
+    let (mut doc, cache) = full_v7_document();
+    let (id, n) = doc
+        .scene
+        .iter()
+        .find_map(|(id, node)| match &node.data.kind {
+            ObjectKind::Polygon { mesh, .. } if mesh.mesh().point_count() > 0 => Some((id, mesh.mesh().point_count())),
+            _ => None,
+        })
+        .unwrap();
+    // 19.2: a level-0 offset. 19.3: two levels, a second layer at 40 % and
+    // the three level choices.
+    let node = doc.scene.get(id).unwrap();
+    let ObjectKind::Polygon { mesh, .. } = &node.data.kind else {
+        unreachable!()
+    };
+    let count = |level| grid4d_geom::multires::count_at(mesh.mesh(), mesh.topology(), level).unwrap();
+    let mut sculpt = grid4d_scene::Sculpt::zero(n)
+        .subdivided(count(1))
+        .subdivided(count(2))
+        .with_layer("Scars".into())
+        .unwrap();
+    *sculpt.layers[0].levels[0].get_mut(0).unwrap() = Vec3::new(0.25, -0.5, 1.25);
+    *sculpt.layers[0].levels[2].get_mut(1).unwrap() = Vec3::new(0.0, 0.75, 0.0);
+    *sculpt.layers[1].levels[1].get_mut(2).unwrap() = Vec3::new(-0.5, 0.125, 0.5);
+    sculpt.layers[1].strength = 0.4;
+    (sculpt.edit, sculpt.view, sculpt.render) = (2, 1, 2);
+    doc.scene
+        .get_mut(id)
+        .unwrap()
+        .data
+        .tags
+        .push(Tag::Sculpt(sculpt.into()));
+    (doc, cache)
+}
+
 /// Everything a version 7 file can hold (see `docs/FILE_FORMAT.md`): version
-/// 6's, and what Phase 18 adds as it arrives — a field object of every
+/// 6's, and what Phase 18 added — a field object of every
 /// kind with its settings changed, one with a remap curve and its Strength
 /// keyed, and an effector whose field list has every kind of layer (18.2);
 /// a Picture field linking a texture, a Bend weighted by a field list with a
@@ -180,7 +216,7 @@ const VERSION_7_KINDS: [ObjectKindTag; 26] = [
 /// changed (18.6); a Fracture of cells with every setting changed, its
 /// source, inner material and effector (18.7); a Delay effector in Spring
 /// mode whose list has Delay and Decay layers, Trails of two objects (18.8).
-fn full_document() -> (Document, SimulationCache) {
+fn full_v7_document() -> (Document, SimulationCache) {
     use glam::Vec2;
     use grid4d_geom::field::{
         Blend, Contour, Field, FieldKind, FieldLayer, Interpolation, LayerSource, Modifier, NoiseSpace, NoiseType,
@@ -1181,17 +1217,18 @@ fn the_golden_document_matches_the_golden_file() {
     if std::env::var_os("GRID4D_UPDATE_FIXTURES").is_some() {
         fs::write(&path, &bytes).unwrap();
     }
-    let (written, golden) = (entries(&bytes), entries(&fs::read(&path).unwrap()));
-    let names = |e: &[(String, Vec<u8>)]| e.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&written), names(&golden));
-    // The JSON as text, so a failure shows a readable diff.
-    let text = |e: &[(String, Vec<u8>)]| String::from_utf8(e[0].1.clone()).unwrap();
-    assert_eq!(
-        text(&written),
-        text(&golden),
-        "the current file format changed; see the note at the top of this file"
-    );
-    assert_eq!(written, golden, "a mesh file changed");
+    // Check reading here too. A separate reader test can race the first
+    // generation of this fixture when the format version changes.
+    assert_same_entries(&bytes, &fs::read(&path).unwrap());
+    let doc = grid4d_io::load(&path).unwrap();
+    assert_eq!(outline(&doc), DEMO_OUTLINE.map(|(d, n)| (d, n.to_owned())));
+    assert_eq!(doc.time.fps(), 30);
+    let reference = golden_document();
+    let kind = |doc: &Document| {
+        let node = doc.scene.iter().find(|(_, n)| n.data.name == "Box").unwrap().1;
+        node.data.kind.clone()
+    };
+    assert_eq!(kind(&doc), kind(&reference), "the mesh, point for point");
 }
 
 /// Compares an archive with a fixture entry by entry (the JSON as text, for a
@@ -1212,7 +1249,7 @@ fn assert_same_entries(bytes: &[u8], fixture: &[u8]) {
 }
 
 #[test]
-fn everything_version_7_holds_matches_its_golden_file_and_round_trips() {
+fn everything_version_8_holds_matches_its_golden_file_and_round_trips() {
     let (doc, cache) = full_document();
     let bytes = grid4d_io::to_bytes_with_cache(&doc, Some(&cache)).unwrap();
     let path = fixture_path(FULL);
@@ -1222,6 +1259,7 @@ fn everything_version_7_holds_matches_its_golden_file_and_round_trips() {
     let fixture = fs::read(&path).unwrap();
     assert_same_entries(&bytes, &fixture);
     let json = String::from_utf8(entries(&fixture)[0].1.clone()).unwrap();
+    assert!(json.contains("\"version\": 8"), "the current fixture is version 8");
     for kind in ObjectKindTag::ALL {
         let name = format!("\"name\": \"{}\"", kind.label());
         assert!(json.contains(&name), "{name} is in the fixture");
@@ -1236,16 +1274,29 @@ fn everything_version_7_holds_matches_its_golden_file_and_round_trips() {
 }
 
 #[test]
-fn the_golden_file_loads() {
-    let doc = grid4d_io::load(&fixture_path(GOLDEN)).unwrap();
+fn everything_version_7_held_still_loads_the_same() {
+    // Read from the frozen file and saved: exactly what the current version
+    // writes for the same document, so version 7's meaning has not moved.
+    // From bytes, without a folder: the linked texture's path stays relative.
+    let fixture = fs::read(fixture_path(FULL_V7)).unwrap();
+    let (loaded, cache) = grid4d_io::from_bytes_with_cache(&fixture).unwrap();
+    let (doc, expected_cache) = full_v7_document();
+    assert_same_entries(
+        &grid4d_io::to_bytes_with_cache(&loaded, cache.as_ref()).unwrap(),
+        &grid4d_io::to_bytes_with_cache(&doc, Some(&expected_cache)).unwrap(),
+    );
+    let json = String::from_utf8(entries(&fixture)[0].1.clone()).unwrap();
+    assert!(json.contains("\"version\": 7"), "the frozen file is version 7");
+}
+
+#[test]
+fn the_version_7_golden_file_still_loads_the_same() {
+    let doc = grid4d_io::load(&fixture_path(DEMO_V7)).unwrap();
     assert_eq!(outline(&doc), DEMO_OUTLINE.map(|(d, n)| (d, n.to_owned())));
-    assert_eq!(doc.time.fps(), 30);
-    let reference = golden_document();
-    let kind = |doc: &Document| {
-        let node = doc.scene.iter().find(|(_, n)| n.data.name == "Box").unwrap().1;
-        node.data.kind.clone()
-    };
-    assert_eq!(kind(&doc), kind(&reference), "the mesh, point for point");
+    assert_same_entries(
+        &grid4d_io::to_bytes(&doc).unwrap(),
+        &grid4d_io::to_bytes(&golden_document()).unwrap(),
+    );
 }
 
 #[test]

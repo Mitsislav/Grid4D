@@ -290,6 +290,8 @@ pub struct ViewportRenderer {
     shadow_faces: u32,
     ssao_on: bool,
     meshes: HashMap<DrawKey, GpuMesh>,
+    sculpt: Option<grid4d_scene::MeshId>,
+    page_scratch: Vec<u32>,
     /// Reused while generating meshes for new keys.
     tessellation: TessellationScratch,
     vertex_scratch: Vec<Vertex>,
@@ -305,6 +307,18 @@ pub struct ViewportRenderer {
     /// This frame's display mode: how surfaces are filled, whether lines are drawn.
     fill: Fill,
     draw_lines: bool,
+}
+
+/// One write per contiguous run of dirty pages, including the short tail.
+fn page_ranges<'a>(scratch: &'a mut Vec<u32>, pages: &[u32], count: usize) -> impl Iterator<Item = Range<usize>> + 'a {
+    use grid4d_geom::sculpt::PAGE;
+    scratch.clear();
+    scratch.extend_from_slice(pages);
+    scratch.sort_unstable();
+    scratch.chunk_by(|a, b| *b == *a + 1).map(move |run| {
+        let start = run[0] as usize * PAGE;
+        start..(start + run.len() * PAGE).min(count)
+    })
 }
 
 impl ViewportRenderer {
@@ -477,6 +491,8 @@ impl ViewportRenderer {
             shadow_faces: 0,
             ssao_on: false,
             meshes: HashMap::new(),
+            sculpt: None,
+            page_scratch: Vec::new(),
             tessellation: TessellationScratch::default(),
             vertex_scratch: Vec::new(),
             index_scratch: Vec::new(),
@@ -621,13 +637,14 @@ impl ViewportRenderer {
         let (faces, lines) = (self.fill != Fill::None, self.draw_lines);
         for (mesh_key, shading, geometry, instances) in frame.draw_batches() {
             let curve = matches!(mesh_key, MeshKey::Curve(_));
+            let sculpt = self.sculpt.is_some_and(|id| mesh_key == MeshKey::Polygon(id));
             let key = DrawKey {
                 mesh: mesh_key,
                 shading,
                 // A curve is a curve in every style.
-                boxed: boxed && !curve,
-                uvs: geometry.uvs,
-                tangents: geometry.material.is_some_and(crate::frame::MaterialData::bends_normals),
+                boxed: boxed && !curve && !sculpt,
+                uvs: if sculpt { UvKey::Own } else { geometry.uvs },
+                tangents: !sculpt && geometry.material.is_some_and(crate::frame::MaterialData::bends_normals),
             };
             let ready = if curve {
                 self.ensure_curve(device, key, geometry.curve)
@@ -691,6 +708,80 @@ impl ViewportRenderer {
             mesh.faces = Part::Empty;
         }
         mesh.lines.get().is_some()
+    }
+
+    /// During sculpting the surface uses its own UVs. Projected UVs and
+    /// tangent frames depend on final positions and resume on tool exit.
+    pub fn set_sculpt_target(&mut self, mesh: Option<grid4d_scene::MeshId>) {
+        self.sculpt = mesh;
+    }
+
+    /// Update only the pages touched since the last refresh. On commit move
+    /// the cache entry (including its unchanged indices) to the adopted mesh.
+    pub fn patch_mesh(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        source: &MeshHandle,
+        shading: Shading,
+        surface: &grid4d_geom::sculpt::Surface,
+        adopt: Option<grid4d_scene::MeshId>,
+    ) {
+        let key = DrawKey {
+            mesh: MeshKey::Polygon(source.id()),
+            shading,
+            boxed: false,
+            uvs: UvKey::Own,
+            tangents: false,
+        };
+        // A press can arrive on the first frame the tool is active.
+        self.ensure_mesh(device, key, Some(source), true, self.draw_lines);
+        let Some(gpu) = self.meshes.get(&key) else {
+            return;
+        };
+        let mesh = surface.mesh();
+        if let Some(part) = gpu.faces.get() {
+            let smoothing = shading.smoothing();
+            for Range { start, end } in page_ranges(&mut self.page_scratch, surface.corner_pages(), mesh.corner_count())
+            {
+                self.vertex_scratch.clear();
+                self.vertex_scratch.extend((start..end).map(|c| Vertex {
+                    position: mesh.points()[mesh.corner_points()[c] as usize].to_array(),
+                    normal: surface.corner_normal(c, smoothing).to_array(),
+                    uv: mesh.uvs().map_or([0.0; 2], |uv| uv[c].to_array()),
+                    tangent: [0.0; 4],
+                }));
+                queue.write_buffer(
+                    &part.vertices,
+                    (start * size_of::<Vertex>()) as u64,
+                    bytemuck::cast_slice(&self.vertex_scratch),
+                );
+            }
+        }
+        if let Some(part) = gpu.lines.get() {
+            for Range { start, end } in page_ranges(&mut self.page_scratch, surface.point_pages(), mesh.point_count()) {
+                self.line_scratch.clear();
+                self.line_scratch
+                    .extend(mesh.points()[start..end].iter().map(|p| p.to_array()));
+                queue.write_buffer(
+                    &part.vertices,
+                    (start * size_of::<[f32; 3]>()) as u64,
+                    bytemuck::cast_slice(&self.line_scratch),
+                );
+            }
+        }
+        if let Some(id) = adopt
+            && let Some(part) = self.meshes.remove(&key)
+        {
+            self.meshes.insert(
+                DrawKey {
+                    mesh: MeshKey::Polygon(id),
+                    ..key
+                },
+                part,
+            );
+            self.sculpt = Some(id);
+        }
     }
 
     /// Makes sure the parts of `key`'s mesh this frame draws — its surface
@@ -975,14 +1066,15 @@ impl ViewportRenderer {
 /// Uploads vertices and indices (`label`: what they are); [`Part::Empty`] without
 /// indices.
 fn upload<T: Pod>(device: &wgpu::Device, label: &'static str, vertices: &[T], indices: &[u32]) -> Part {
-    if indices.is_empty() {
+    let limit = device.limits().max_buffer_size;
+    if indices.is_empty() || size_of_val(vertices) as u64 > limit || size_of_val(indices) as u64 > limit {
         return Part::Empty;
     }
     Part::Ready(GpuGeometry {
         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(label),
             contents: bytemuck::cast_slice(vertices),
-            usage: wgpu::BufferUsages::VERTEX,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         }),
         indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(label),
@@ -1230,6 +1322,9 @@ fn create_overlay_pipeline(
 }
 
 #[cfg(test)]
+mod sculpt_budget;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1251,6 +1346,14 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         }
+    }
+
+    #[test]
+    fn dirty_pages_merge_adjacent_runs_and_clip_the_last_page() {
+        let mut scratch = Vec::new();
+        let runs: Vec<_> = page_ranges(&mut scratch, &[4, 0, 3, 1], 515).collect();
+        assert_eq!(runs, [0..256, 384..515]);
+        assert_eq!(page_ranges(&mut scratch, &[], 515).count(), 0);
     }
 
     #[test]

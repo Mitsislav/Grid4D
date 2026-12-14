@@ -77,7 +77,125 @@ pub struct Bvh {
     faces: Vec<u32>,
 }
 
+/// Reverse references needed only by editable BVHs. Each point addresses
+/// a run of leaves, each node knows its parent (which always precedes it).
+#[derive(Debug)]
+pub(crate) struct Refit {
+    starts: Vec<usize>,
+    leaves: Vec<u32>,
+    parent: Vec<u32>,
+    marked: Vec<bool>,
+    work: Vec<u32>,
+}
+
 impl Bvh {
+    pub(crate) fn refit_index(&self, points: usize) -> Refit {
+        let mut starts = vec![0; points + 1];
+        for &p in self.triangles.iter().flatten() {
+            starts[us(p) + 1] += 1;
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut leaves = vec![0; starts[points]];
+        let mut next = starts.clone();
+        let mut parent = vec![0; self.nodes.len()];
+        for (i, node) in self.nodes.iter().enumerate() {
+            let first = us(node.first);
+            if node.count == 0 {
+                parent[first..first + 2].fill(u32_index(i));
+            } else {
+                for &p in self.triangles[first..first + us(node.count)].iter().flatten() {
+                    let slot = &mut next[us(p)];
+                    leaves[*slot] = u32_index(i);
+                    *slot += 1;
+                }
+            }
+        }
+        Refit {
+            starts,
+            leaves,
+            parent,
+            marked: vec![false; self.nodes.len()],
+            work: Vec::new(),
+        }
+    }
+
+    /// Recompute just the affected leaves and their ancestors, bottom up.
+    pub(crate) fn refit(&mut self, points: &[Vec3], moved: &[u32], index: &mut Refit) {
+        let Refit {
+            starts,
+            leaves,
+            parent,
+            marked,
+            work,
+        } = index;
+        work.clear();
+        for &p in moved {
+            for &leaf in &leaves[starts[us(p)]..starts[us(p) + 1]] {
+                let mut n = leaf;
+                while !marked[us(n)] {
+                    marked[us(n)] = true;
+                    work.push(n);
+                    n = parent[us(n)];
+                }
+            }
+        }
+        work.sort_unstable();
+        for &n in work.iter().rev() {
+            let node = self.nodes[us(n)];
+            let f = us(node.first);
+            let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+            if node.count == 0 {
+                min = self.nodes[f].min.min(self.nodes[f + 1].min);
+                max = self.nodes[f].max.max(self.nodes[f + 1].max);
+            } else {
+                for &p in self.triangles[f..f + us(node.count)].iter().flatten() {
+                    min = min.min(points[us(p)]);
+                    max = max.max(points[us(p)]);
+                }
+            }
+            self.nodes[us(n)].min = min;
+            self.nodes[us(n)].max = max;
+            marked[us(n)] = false;
+        }
+    }
+
+    /// Visit triangle corners within the sphere. Shared vertices can appear
+    /// more than once. Callers applying weights deduplicate by point index.
+    pub fn sphere(&self, points: &[Vec3], centre: Vec3, radius: f32, mut visit: impl FnMut(u32)) {
+        if self.nodes.is_empty() || radius < 0.0 {
+            return;
+        }
+        let mut stack = [0usize; MAX_DEPTH];
+        let mut len = 1;
+        let r2 = radius * radius;
+        while len > 0 {
+            len -= 1;
+            let node = self.nodes[stack[len]];
+            if (node.min - centre)
+                .max(centre - node.max)
+                .max(Vec3::ZERO)
+                .length_squared()
+                > r2
+            {
+                continue;
+            }
+            let first = us(node.first);
+            if node.count == 0 {
+                stack[len] = first;
+                stack[len + 1] = first + 1;
+                len += 2;
+            } else {
+                for &p in self.triangles[first..first + us(node.count)].iter().flatten() {
+                    if points.get(us(p)).is_some_and(|x| x.distance_squared(centre) <= r2) {
+                        visit(p);
+                    }
+                }
+            }
+        }
+    }
+
     /// Builds the hierarchy over `mesh`'s triangles (n-gons triangulated like the
     /// GPU mesh, so hits match what is drawn).
     #[must_use]

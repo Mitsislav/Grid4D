@@ -237,7 +237,9 @@ pub enum EditorCommand {
     DeleteSelected,
     /// Turns the selected primitives into polygon objects that look the same
     /// (C4D's "Make Editable", `C`), and the selected generators into polygon
-    /// objects holding their result (their cage goes); others are left alone.
+    /// objects holding their result (their cage goes), and sculpted polygon
+    /// objects into their Sculpt tag's Render level (the tag goes); others
+    /// are left alone.
     MakeEditable,
     /// Simulate ▸ Bake Simulation: the whole range now (Esc stops).
     BakeSimulation,
@@ -308,6 +310,13 @@ pub enum EditorCommand {
     /// visible ones when none), with the editor's UV settings: its UVs or its
     /// seams change. One undo step if anything changed.
     UvCommand(crate::uv_tools::UvOp),
+    /// A Sculpt tag command on polygon object `node` (one undo step; an alert
+    /// says why when it cannot be done). Bake Level to Object inserts the
+    /// level as a new object after it and selects that.
+    SculptCommand {
+        node: NodeId,
+        op: crate::sculpting::SculptOp,
+    },
     /// Mesh ▸ Normals: the active polygon object's hard edges (one undo step).
     HardEdges(crate::modeling::HardOp),
     /// Mesh ▸ Vertex Map on the active polygon object's selected Vertex Map
@@ -527,6 +536,13 @@ pub fn apply_pending(doc: &mut Document, editor: &mut EditorState, viewport: &mu
 }
 
 fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, viewport: &mut ViewportPanel) {
+    // A sculpted object's faces stay as they are (its levels are built on them).
+    if let Some(id) = changes_faces(&command, doc, editor)
+        && sculpted(doc, id)
+    {
+        locked_alert(editor);
+        return;
+    }
     match command {
         EditorCommand::NewDocument => file::request(FileAction::New, doc, editor, viewport),
         EditorCommand::Open => file::request(FileAction::Open, doc, editor, viewport),
@@ -709,6 +725,9 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 .iter()
                 .filter_map(|&id| {
                     let data = &doc.scene.get(id)?.data;
+                    if kind == grid4d_scene::TagKind::Sculpt && !matches!(data.kind, ObjectKind::Polygon { .. }) {
+                        return None;
+                    }
                     if !kind.repeats() && data.tags.iter().any(|t| t.kind() == kind) {
                         return None;
                     }
@@ -1191,6 +1210,7 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 );
             }
         }
+        EditorCommand::SculptCommand { node, op } => sculpt_command(doc, editor, node, op),
         EditorCommand::UvCommand(op) => {
             let edges_cut = editor.mode == EditMode::Edges;
             let data = editor.selection.active().and_then(|id| {
@@ -1947,7 +1967,95 @@ fn commit(
                 .history
                 .record(doc, label, inverses, selection_before, selection_after);
         }
+        Err(grid4d_scene::SceneError::SculptedMesh) => locked_alert(editor),
         Err(err) => log::warn!("{label} rejected: {err}"),
+    }
+}
+
+/// The message when a command would change a sculpted object's faces.
+pub(crate) const SCULPT_LOCKED: &str =
+    key("The faces of an object with a Sculpt tag cannot change: bake a level to an object, or remove the tag, first");
+
+fn locked_alert(editor: &mut EditorState) {
+    editor.file.alert = Some(file::Alert {
+        title: key("The Mesh Is Sculpted"),
+        message: tr(SCULPT_LOCKED).to_owned(),
+    });
+}
+
+/// Object `id` is a polygon object with a Sculpt tag.
+fn sculpted(doc: &Document, id: NodeId) -> bool {
+    doc.scene.get(id).is_some_and(|n| {
+        matches!(n.data.kind, ObjectKind::Polygon { .. })
+            && n.data.tags.iter().any(|t| matches!(t, grid4d_scene::Tag::Sculpt(_)))
+    })
+}
+
+/// The active object, when it is a polygon object with a Sculpt tag.
+pub(crate) fn sculpted_active(doc: &Document, editor: &EditorState) -> Option<NodeId> {
+    editor.selection.active().filter(|&id| sculpted(doc, id))
+}
+
+/// The object whose faces `command` would change, if it changes any.
+fn changes_faces(command: &EditorCommand, doc: &Document, editor: &EditorState) -> Option<NodeId> {
+    match command {
+        EditorCommand::PenPolygon { node, .. }
+        | EditorCommand::LoopCut { node, .. }
+        | EditorCommand::LineCut { node, .. }
+        | EditorCommand::Bridge { node, .. }
+        | EditorCommand::Weld { node, .. } => Some(*node),
+        EditorCommand::DeleteSelected if editor.mode != EditMode::Model && spline_target(doc, editor).is_none() => {
+            editor.selection.active()
+        }
+        EditorCommand::MeltSelected
+        | EditorCommand::DissolveSelected
+        | EditorCommand::ConnectSelected
+        | EditorCommand::BridgeSelected
+        | EditorCommand::Optimize => editor.selection.active(),
+        EditorCommand::ApplyMeshTool if editor.tool.rebuilds_mesh() => editor.selection.active(),
+        // Every other command keeps faces as they are.
+        _ => None,
+    }
+}
+
+/// A Sculpt tag command on `node` (see [`EditorCommand::SculptCommand`]).
+fn sculpt_command(doc: &mut Document, editor: &mut EditorState, node: NodeId, op: crate::sculpting::SculptOp) {
+    use crate::sculpting::Outcome;
+    let Some(data) = doc.scene.get(node).map(|n| &n.data) else {
+        return;
+    };
+    match crate::sculpting::apply(data, op) {
+        Ok(None) => {}
+        Ok(Some(Outcome::Changed(data))) => {
+            commit(
+                doc,
+                editor,
+                op.label(),
+                vec![SceneEdit::SetData { id: node, data }],
+                |_, _| {},
+            );
+        }
+        Ok(Some(Outcome::Baked(data))) => {
+            let parent = doc.scene.get(node).and_then(Node::parent);
+            let index = doc.scene.index_in_parent(node).map_or(usize::MAX, |i| i + 1);
+            commit(
+                doc,
+                editor,
+                op.label(),
+                vec![SceneEdit::Insert { parent, index, data }],
+                |inverses, selection| {
+                    if let Some(id) = inverses.first().and_then(SceneEdit::node) {
+                        selection.set_all(vec![id]);
+                    }
+                },
+            );
+        }
+        Err(message) => {
+            editor.file.alert = Some(file::Alert {
+                title: key(op.label()),
+                message: tr(message).to_owned(),
+            });
+        }
     }
 }
 
@@ -2208,6 +2316,7 @@ fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base: &str) -> 
     use grid4d_scene::Tag;
     let taken = |name: &str| {
         data.tags.iter().filter(|t| t.kind() == kind).any(|t| match t {
+            Tag::Sculpt(_) => false,
             Tag::VertexMap(map) => map.name == name,
             Tag::CloneSelection(selection) => selection.name == name,
             Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) => {
@@ -2230,6 +2339,12 @@ fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base: &str) -> 
 fn new_tag(tag: grid4d_scene::Tag, data: &NodeData) -> grid4d_scene::Tag {
     use grid4d_scene::{CloneSelection, MapSource, Tag, TagKind, VertexMap};
     let mut map = match tag {
+        Tag::Sculpt(_) => {
+            if let ObjectKind::Polygon { mesh, .. } = &data.kind {
+                return Tag::Sculpt(grid4d_scene::Sculpt::zero(mesh.mesh().point_count()).into());
+            }
+            return tag;
+        }
         Tag::VertexMap(map) => map,
         Tag::CloneSelection(mut selection) => {
             if selection.name.is_empty() {
@@ -2977,6 +3092,11 @@ fn make_editable_edits(
                 data: without_lost_tracks(data),
             });
             cages.extend(inputs(node));
+            continue;
+        }
+        // A sculpted object keeps the level its renders show, the tag gone.
+        if let Some(data) = crate::sculpting::baked_for_render(&node.data) {
+            edits.push(SceneEdit::SetData { id, data });
             continue;
         }
         let mut state = ComponentState::default();
@@ -6924,5 +7044,98 @@ mod tests {
         let objects = file::exportable_at(&doc, &simulated);
         let exported = objects.nodes.iter().find(|e| e.data.name == "Cube").unwrap();
         assert!((exported.data.transform.position.y - y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn sculpt_levels_are_undo_steps_the_base_is_locked_and_levels_bake() {
+        use crate::sculpting::SculptOp;
+        use grid4d_scene::{Tag, TagKind, Tags};
+        let mut doc = Document::new("sculpt");
+        let id = doc.scene.insert(Node::new("Cube", ObjectKindTag::Cube.default_kind()));
+        let mut editor = EditorState::default();
+        let mut vp = viewport();
+        editor.selection.set_single(id);
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[
+                EditorCommand::MakeEditable,
+                EditorCommand::AddTag(TagKind::Sculpt.default_tag()),
+            ],
+        );
+        let sculpt = |doc: &Document| doc.scene.get(id).unwrap().data.tags.sculpt().cloned().unwrap();
+        let command = |op| EditorCommand::SculptCommand { node: id, op };
+
+        // Two levels, each one undo step.
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[command(SculptOp::Subdivide), command(SculptOp::Subdivide)],
+        );
+        assert_eq!(sculpt(&doc).highest(), 2);
+        assert_eq!(editor.history.undo_label(), Some("Subdivide"));
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert_eq!(sculpt(&doc).highest(), 1);
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Redo]);
+        assert_eq!(sculpt(&doc).highest(), 2);
+
+        // A layer; the Base layer cannot go (an alert says so).
+        run(&mut doc, &mut editor, &mut vp, &[command(SculptOp::AddLayer)]);
+        assert_eq!((sculpt(&doc).layers.len(), sculpt(&doc).active), (2, 1));
+        let mut data = doc.scene.get(id).unwrap().data.clone();
+        if let Some(Tag::Sculpt(tag)) = data.tags.iter_mut().find(|t| matches!(t, Tag::Sculpt(_))) {
+            std::sync::Arc::make_mut(tag).active = 0;
+        }
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[EditorCommand::Edit {
+                edit: SceneEdit::SetData { id, data },
+                label: "Edit Tag",
+            }],
+        );
+        run(&mut doc, &mut editor, &mut vp, &[command(SculptOp::RemoveLayer)]);
+        assert_eq!(sculpt(&doc).layers.len(), 2);
+        assert!(editor.file.alert.take().is_some());
+
+        // The base's faces are locked: a cut is refused with an alert.
+        editor.mode = EditMode::Polygons;
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::SelectAll]);
+        let state = editor.history.state_id();
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::DeleteSelected]);
+        assert_eq!(mesh_of(&doc, id).mesh().face_count(), 6);
+        assert_eq!(editor.history.state_id(), state, "nothing recorded");
+        assert!(editor.file.alert.take().is_some());
+        editor.mode = EditMode::Model;
+
+        // Export and Make Editable use the Render level (2), Bake the Edit level.
+        let exported = file::exportable(&doc);
+        let entry = exported.nodes.iter().find(|e| e.data.name == "Cube").unwrap();
+        let ObjectKind::Polygon { mesh, .. } = &entry.data.kind else {
+            panic!("a polygon object")
+        };
+        assert_eq!(mesh.mesh().point_count(), 98);
+        run(&mut doc, &mut editor, &mut vp, &[command(SculptOp::BakeLevelToObject)]);
+        let baked = editor.selection.active().unwrap();
+        assert_ne!(baked, id);
+        assert_eq!(mesh_of(&doc, baked).mesh().point_count(), 98);
+        assert!(doc.scene.get(baked).unwrap().data.tags.sculpt().is_none());
+        editor.selection.set_single(id);
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::MakeEditable]);
+        assert_eq!(mesh_of(&doc, id).mesh().point_count(), 98);
+        assert!(doc.scene.get(id).unwrap().data.tags.sculpt().is_none());
+        let made = doc.scene.get(id).unwrap().data.clone();
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert_eq!(mesh_of(&doc, id).mesh().point_count(), 8);
+        let kept = sculpt(&doc);
+        assert_eq!(
+            (kept.highest(), kept.layers.len(), kept.edit, kept.render),
+            (2, 2, 2, 2)
+        );
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Redo]);
+        assert_eq!(doc.scene.get(id).unwrap().data, made);
     }
 }

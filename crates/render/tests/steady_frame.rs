@@ -307,3 +307,68 @@ fn clones_under_field_lists_allocate_nothing() {
     });
     assert_eq!(playing.count_total, 0, "playing allocated: {playing:?}");
 }
+
+#[test]
+fn warm_sculpt_dabs_and_dirty_normals_allocate_nothing() {
+    use grid4d_geom::{
+        Smoothing, primitives,
+        sculpt::{Brush, PAGE, Settings, Surface},
+    };
+    let mut surface = Surface::new(primitives::plane(256., 256., 256, 256));
+    let mut stroke = || {
+        for brush in Brush::ALL {
+            let centre = surface.hit(Vec3::Y * 20., -Vec3::Y).unwrap();
+            let settings = Settings {
+                brush,
+                radius: 12.,
+                ..Settings::default()
+            };
+            surface.dab(centre, settings.dab(None, false, false));
+            if brush == Brush::Grab {
+                surface.grab_to(Vec3::Y);
+            }
+            for &page in surface.corner_pages() {
+                let start = page as usize * PAGE;
+                for c in start..start + PAGE {
+                    std::hint::black_box(surface.corner_normal(c, Smoothing::Smooth));
+                }
+            }
+            surface.clear_pages();
+            surface.finish(true);
+            surface.clear_pages();
+        }
+    };
+    stroke();
+    let measured = allocation_counter::measure(|| {
+        for _ in 0..5 {
+            stroke();
+        }
+    });
+    assert_eq!(measured.count_total, 0, "warm stroke allocated {measured:?}");
+}
+
+/// Keep the complete undo history alive. A 51 by 51 area on a mesh with
+/// 501 points per row crosses seven or eight chunks depending on alignment.
+#[test]
+fn a_hundred_sculpt_snapshots_retain_only_the_changed_chunks() {
+    use grid4d_scene::Sculpt;
+    use std::sync::Arc;
+    let mut history = Vec::with_capacity(101);
+    history.push(Arc::new(Sculpt::zero(1_500_002)));
+    let retained = allocation_counter::measure(|| {
+        for step in 0..100 {
+            let mut next = history[step].clone();
+            let offsets = &mut Arc::make_mut(&mut next).layers[0].levels[0];
+            for row in 0..51 {
+                for col in 0..51 {
+                    *offsets.get_mut((row + step) * 501 + col).unwrap() += Vec3::Y;
+                }
+            }
+            history.push(next);
+        }
+    });
+    println!("100 Sculpt steps retained {} bytes", retained.bytes_current);
+    assert!(retained.bytes_current > 0 && retained.bytes_current < 40 * 1024 * 1024);
+    assert_eq!(history[0].layers[0].levels[0].get(0), Some(&Vec3::ZERO));
+    assert_eq!(history[100].layers[0].levels[0].get(50 * 501), Some(&(Vec3::Y * 51.)));
+}

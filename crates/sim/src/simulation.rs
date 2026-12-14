@@ -435,6 +435,7 @@ fn dynamics(tags: &[Tag]) -> Option<Body> {
         | Tag::Target { .. }
         | Tag::Material(_)
         | Tag::VertexMap(_)
+        | Tag::Sculpt(_)
         | Tag::CloneSelection(_) => None,
     })
 }

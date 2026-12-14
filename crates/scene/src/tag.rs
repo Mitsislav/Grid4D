@@ -7,7 +7,7 @@
 use glam::{Affine2, Mat4, Vec2, Vec3};
 pub use grid4d_geom::uv::Projection;
 
-use crate::{MaterialId, NodeId, Transform};
+use crate::{MaterialId, NodeId, Sculpt, Transform};
 
 /// Grid4D's smoothing for objects without a Phong tag: 80° (radians).
 pub const DEFAULT_PHONG_ANGLE: f32 = 80.0 * std::f32::consts::PI / 180.0;
@@ -15,6 +15,9 @@ pub const DEFAULT_PHONG_ANGLE: f32 = 80.0 * std::f32::consts::PI / 180.0;
 /// A tag on an object.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tag {
+    /// A polygon object's sculpted levels and layers (shared: a stroke copies
+    /// only the offsets it changes).
+    Sculpt(std::sync::Arc<Sculpt>),
     /// How the object's mesh is smoothed. With `angle_limit` off everything
     /// connected is smooth; otherwise edges sharper than `angle` (radians) stay hard.
     /// `weighted`: weighted normals (large faces stay flat, step 17.8).
@@ -108,10 +111,11 @@ pub enum TagKind {
     Dynamics,
     VertexMap,
     CloneSelection,
+    Sculpt,
 }
 
 impl TagKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Phong,
         Self::Protection,
         Self::Target,
@@ -119,6 +123,7 @@ impl TagKind {
         Self::Dynamics,
         Self::VertexMap,
         Self::CloneSelection,
+        Self::Sculpt,
     ];
 
     /// An object may carry several of these.
@@ -137,6 +142,7 @@ impl TagKind {
             Self::Dynamics => "Rigid Body",
             Self::VertexMap => "Vertex Map",
             Self::CloneSelection => "Clone Selection",
+            Self::Sculpt => "Sculpt",
         }
     }
 
@@ -165,6 +171,7 @@ impl TagKind {
                 name: String::new(),
                 source: MapSource::Stored(None),
             }),
+            Self::Sculpt => Tag::Sculpt(Default::default()),
             Self::CloneSelection => Tag::CloneSelection(CloneSelection {
                 name: String::new(),
                 clones: std::sync::Arc::new(grid4d_geom::BitSet::new()),
@@ -184,6 +191,7 @@ impl Tag {
             Self::Dynamics(_) => TagKind::Dynamics,
             Self::VertexMap(_) => TagKind::VertexMap,
             Self::CloneSelection(_) => TagKind::CloneSelection,
+            Self::Sculpt(_) => TagKind::Sculpt,
         }
     }
 }
@@ -331,6 +339,7 @@ pub struct Aim {
 
 /// Reading an object's tags.
 pub trait Tags {
+    fn sculpt(&self) -> Option<&std::sync::Arc<Sculpt>>;
     /// The object's smoothing angle (radians): its Phong tag's, 180° with the
     /// angle limit off, or [`DEFAULT_PHONG_ANGLE`] without a tag.
     fn smoothing_angle(&self) -> f32;
@@ -355,6 +364,15 @@ pub trait Tags {
 }
 
 impl Tags for [Tag] {
+    fn sculpt(&self) -> Option<&std::sync::Arc<Sculpt>> {
+        self.iter().find_map(|tag| {
+            if let Tag::Sculpt(layer) = tag {
+                Some(layer)
+            } else {
+                None
+            }
+        })
+    }
     fn smoothing_angle(&self) -> f32 {
         self.iter()
             .find_map(|tag| match *tag {
@@ -368,6 +386,7 @@ impl Tags for [Tag] {
                 | Tag::Material(_)
                 | Tag::Dynamics(_)
                 | Tag::VertexMap(_)
+                | Tag::Sculpt(_)
                 | Tag::CloneSelection(_) => None,
             })
             .unwrap_or(DEFAULT_PHONG_ANGLE)
@@ -398,6 +417,7 @@ impl Tags for [Tag] {
             | Tag::Material(_)
             | Tag::Dynamics(_)
             | Tag::VertexMap(_)
+            | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => p,
         })
     }
@@ -410,6 +430,7 @@ impl Tags for [Tag] {
             | Tag::Material(_)
             | Tag::Dynamics(_)
             | Tag::VertexMap(_)
+            | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => None,
         })
     }
@@ -430,6 +451,7 @@ impl Tags for [Tag] {
             | Tag::Target { .. }
             | Tag::Dynamics(_)
             | Tag::VertexMap(_)
+            | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => None,
         })
     }
@@ -456,6 +478,7 @@ impl Tags for [Tag] {
             | Tag::Target { .. }
             | Tag::Dynamics(_)
             | Tag::VertexMap(_)
+            | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => None,
         })
     }

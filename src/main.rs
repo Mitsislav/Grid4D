@@ -50,13 +50,24 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
 
-    let native_options = eframe::NativeOptions {
+    let mut native_options = eframe::NativeOptions {
         viewport,
         // The 3D viewport renders into its own target with its own MSAA and depth,
         // so the window surface (egui's 2D only) needs neither.
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+
+    // Six million corners at 48 bytes exceed WebGPU's default 256 MiB.
+    // Keep eframe's other requirements and respect smaller adapters.
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native_options.wgpu_options.wgpu_setup {
+        let descriptor = std::sync::Arc::clone(&setup.device_descriptor);
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut desc = descriptor(adapter);
+            desc.required_limits.max_buffer_size = adapter.limits().max_buffer_size.min(512 << 20);
+            desc
+        });
+    }
 
     let started = eframe::run_native(
         "Grid4D",

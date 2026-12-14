@@ -54,6 +54,7 @@ pub(crate) fn offset_mut(tool: Tool, settings: &mut ModelingSettings) -> Option<
         | Tool::PolygonPen
         | Tool::ExtrudeAlongSpline
         | Tool::Mirror
+        | Tool::Sculpt
         | Tool::Array => None,
     }
 }
@@ -81,6 +82,12 @@ pub(crate) fn rebuilt_data(data: &NodeData, rebuilt: Rebuilt, fresh: Fresh) -> O
     let ObjectKind::Polygon { mesh, components } = &data.kind else {
         return None;
     };
+    // Level-zero offsets are indexed by the original points.
+    if data.tags.iter().any(|t| matches!(t, grid4d_scene::Tag::Sculpt(_)))
+        && (rebuilt.mesh.point_count() != mesh.mesh().point_count() || rebuilt.mesh.faces().ne(mesh.mesh().faces()))
+    {
+        return None;
+    }
     if rebuilt.mesh == *mesh.mesh() {
         return None;
     }

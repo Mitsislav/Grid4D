@@ -322,6 +322,7 @@ impl OutlinerPanel {
                 | Tag::Target { .. }
                 | Tag::Dynamics(_)
                 | Tag::VertexMap(_)
+                | Tag::Sculpt(_)
                 | Tag::CloneSelection(_) => None,
             };
             match material {

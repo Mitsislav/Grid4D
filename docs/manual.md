@@ -943,9 +943,10 @@ earlier version.
 **Files and Grid4D versions.** Each Grid4D opens every file an earlier one
 saved, unchanged, and saves in its own version of the format, which holds
 what it adds: Grid4D 1.1 saves version 4, Grid4D 1.2 version 5, Grid4D 1.3
-version 6, Grid4D 1.4 version 7. An older Grid4D cannot open a file saved
-by a newer one: it says the file comes from a newer Grid4D. To hand a document to
-someone on an older version, keep a copy saved by that version.
+version 6 and Grid4D 1.4 version 7. The 1.5 development build writes
+**version 8**. To keep working in 1.4 as well, use **Save As** in the
+development build and choose a different name. Grid4D 1.4 cannot open
+a version 8 file, even if you only changed the name of an object.
 
 ## 10. Timeline and playback
 
@@ -1460,6 +1461,74 @@ the selection's centre) and sized by **Scale** more than the last;
 **Copies** sets how many. **Weld** joins points of neighbouring copies that
 touch. The copies are new pieces of the same object, and they become the
 selection.
+
+### 11.12 Sculpt
+
+Start with a Plane with 100 segments in each direction. Press **C** to
+make it editable, select the polygon object and choose **Mesh ▸ Sculpt**.
+The outer circle shows the radius. The inner circle marks half strength.
+Drag across the surface. The brush moves existing points, so a coarse
+mesh may need a larger brush.
+
+In the Attribute Manager choose **Mode ▸ Tool** to return to the brush
+options. **Draw** raises points along a common normal. **Inflate** follows
+each point's own normal. Hold **Ctrl** with either brush to push in.
+**Smooth** evens out neighbouring points. Hold **Shift** to smooth
+temporarily. **Grab** moves the points under the initial press with the
+pointer, even if it leaves the surface.
+
+**Radius** starts at 50 screen pixels. Enable **World Units** to size the
+brush in centimetres. **Strength** starts at 50%. **Falloff** sets how
+quickly the effect fades towards the rim. **Spacing** sets the distance
+between dabs as a percentage of the radius. If a tablet reports pressure,
+**Pressure Strength** and **Pressure Radius** let it control either or
+both. A mouse always uses full pressure.
+
+Release to keep the stroke or press **Esc** while dragging to discard it.
+The first change adds the **Sculpt** tag. One **Undo** removes that stroke
+and its new tag together. Removing the tag restores the original mesh.
+Save as a version 8 document to keep the offsets.
+
+Sculpt works on unlocked polygon objects. Use a mesh without hidden
+faces, hard edges or active deformers. While sculpting, the viewport uses
+the object's own UVs. Switch tools to see projected textures and
+tangent-space shading again.
+
+### 11.13 Sculpt levels and layers
+
+A coarse mesh holds the large shapes; finer detail needs more points.
+Select the **Sculpt** tag in the Object Manager to see its page in the
+Attribute Manager.
+
+- **Subdivide** adds a finer level above the highest, smoothed like a
+  Subdivision Surface (creases and hard edges stay sharp). The brushes
+  then work on that level. A level has about four times the faces of the
+  one below, and up to six levels can be added.
+- **Edit Level** is the level the Sculpt tool works on, **View Level** the
+  one the viewport shows otherwise, **Render Level** the one renders,
+  exports, **Make Editable** and **Current State to Object** use. Lower
+  the Edit Level to change the large shapes: detail sculpted on finer
+  levels follows the surface as it turns and bends.
+- **Remove Highest Level** removes the finest level and its detail.
+- **Apply to Base** moves the object's own points to where the level-0
+  sculpting puts them; finer detail stays as it is.
+- **Bake Level to Object** adds a new polygon object holding the Edit
+  level as it shows, without the tag, right after the original.
+
+**Layers** keep separate pieces of work apart. The tag starts with
+**Base**; **Add Sculpt Layer** adds an empty one and makes it active (the
+round button), so the brushes change only it. Its switch turns it off
+and its percentage fades it in or out without changing the other layers.
+Rename the active layer in **Layer Name**. **Remove Sculpt Layer** removes the
+active layer; Base stays. **Enabled** turns the whole tag off and shows
+the original mesh.
+
+While an object has a Sculpt tag its faces cannot change: Delete, Melt,
+cuts, Extrude, Bridge, Weld, Optimize and the Polygon Pen are refused with
+a message. Moving points, selections and the other tags still work. Bake a
+level to an object, or remove the tag, to model the faces again. Press
+**C** (**Make Editable**) to turn a sculpted object into plain polygons at
+its Render Level.
 
 ## 12. Generators: Subdivision Surface, Boolean, Symmetry, Instance, Join and Reduce
 

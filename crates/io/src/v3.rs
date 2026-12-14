@@ -1,9 +1,8 @@
-//! Format version 3 (Grid4D 1.0), frozen: read only, through version 4 (and
-//! from there through versions 5, 6 and 7, `v4.rs`, `v5.rs` and `v6.rs`).
+//! Format version 3 (Grid4D 1.0), frozen. Read only, upgraded to version 4.
 //!
 //! Version 4 kept version 3's layout and only adds to it, so a version 3
 //! `document.json` is read by turning it into a version 4 one ([`upgrade`], a
-//! change of the JSON itself) and then through version 4's types. This module
+//! change of the JSON itself) and then on to the current version. This module
 //! is the whole difference between the two, and it keeps version 3's meaning
 //! fixed while version 4 grows:
 //!

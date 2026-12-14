@@ -2,7 +2,8 @@
 //! the same — saved again, they give the same bytes. Every kind of object with
 //! random parameters, a random hierarchy, transforms, switches, tags,
 //! animation, materials, layers and plugin values (see `docs/FILE_FORMAT.md`);
-//! the same documents labelled version 6 (Grid4D 1.3), version 5 (Grid4D
+//! the same documents labelled version 7 (Grid4D 1.4),
+//! version 6 (Grid4D 1.3), version 5 (Grid4D
 //! 1.2), version 4 (Grid4D 1.1) and, without what version 4 added, version 3
 //! (Grid4D 1.0) read the same.
 
@@ -329,6 +330,48 @@ fn document(objects: Vec<RandomObject>, materials: Vec<([f32; 3], f32)>, layers:
 // 256 documents a run (`PROPTEST_CASES` changes it).
 proptest! {
     #[test]
+    fn sculpt_offsets_round_trip_and_require_v8(
+        values in prop::collection::vec(-100.0f32..100., 25),
+        levels in 0usize..3,
+        layers in 0usize..3,
+        strength in 0.0f32..=1.,
+        choices in prop::array::uniform3(0u8..4),
+        seed in any::<u64>(),
+    ) {
+        let mut doc=Document::new("Offsets");
+        let mesh=grid4d_scene::MeshHandle::new(grid4d_geom::primitives::plane(4.,4.,4,4));
+        let counts=grid4d_geom::multires::point_counts(25, 40, 16, 64, levels).unwrap();
+        let mut node=Node::new("Plane",ObjectKind::polygon(mesh));
+        let mut tag=grid4d_scene::Sculpt::zero(values.len());
+        for &count in &counts[1..] {
+            tag=tag.subdivided(count);
+        }
+        for _ in 0..layers {
+            tag=tag.with_layer(tag.new_layer_name()).unwrap();
+        }
+        let mut state=seed | 1;
+        for layer in &mut tag.layers {
+            layer.strength=strength;
+            for offsets in &mut layer.levels {
+                for (i,d) in values.iter().enumerate() {
+                    state^=state<<13; state^=state>>7; state^=state<<17;
+                    let at=usize::try_from(state%u64::try_from(offsets.len()).unwrap()).unwrap();
+                    if i%3==0 {
+                        *offsets.get_mut(at).unwrap()=Vec3::new(*d, -d, d*0.1);
+                    }
+                }
+            }
+        }
+        [tag.edit,tag.view,tag.render]=choices.map(|c| c.min(u8::try_from(levels).unwrap()));
+        node.data.tags.push(Tag::Sculpt(tag.into()));
+        doc.scene.insert(node);
+        let bytes=grid4d_io::to_bytes(&doc).unwrap();
+        let loaded=grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap()==bytes);
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes,7)).is_err());
+    }
+
+    #[test]
     fn random_documents_save_load_and_save_to_the_same_bytes(
         objects in prop::collection::vec(object(), 0..24),
         materials in prop::collection::vec((colour(), 0.0f32..=1.0), 0..3),
@@ -409,6 +452,7 @@ proptest! {
             }
         }
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert_eq!(loaded.scene.len(), doc.scene.len());
         let names = |doc: &Document| {
@@ -575,6 +619,7 @@ proptest! {
             ));
         }
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert_eq!(&loaded.render, &doc.render);
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes);
@@ -663,6 +708,7 @@ proptest! {
         bend.data.fields = list.clone();
         doc.scene.insert(bend);
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
         let roots = loaded.scene.roots();
@@ -714,6 +760,7 @@ proptest! {
         };
         doc.scene.insert(Node::new("Trails", ObjectKind::Trails(trails.clone())));
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
         let roots = loaded.scene.roots();
@@ -754,6 +801,7 @@ proptest! {
         };
         doc.scene.insert(Node::new("Fracture", kind));
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
         let roots = loaded.scene.roots();
@@ -807,6 +855,7 @@ proptest! {
             },
         ));
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
         let roots = loaded.scene.roots();
@@ -898,6 +947,7 @@ proptest! {
         }
         doc.scene.insert(Node::new("Effector", kind.clone()));
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
         let roots = loaded.scene.roots();
@@ -981,6 +1031,7 @@ proptest! {
         }));
         doc.scene.insert(cloner);
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "saved again, the file changed");
         let roots = loaded.scene.roots();
@@ -1060,6 +1111,7 @@ proptest! {
         });
         doc.scene.insert(reducer);
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         let named = |name: &str| loaded.scene.iter().find(|(_, n)| n.data.name == name).unwrap().1;
         let back = named("Boolean");
@@ -1164,6 +1216,7 @@ proptest! {
             doc.scene.insert_child(host, Node::new(*name, kind.clone())).unwrap();
         }
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&bytes).unwrap();
         let named = |name: &str| loaded.scene.iter().find(|(_, n)| n.data.name == name).unwrap();
         let (new_host, _) = named("Host");
@@ -1198,9 +1251,20 @@ proptest! {
     ) {
         let doc = document(objects, materials, layers);
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        check_v7(&bytes)?;
         let loaded = grid4d_io::from_bytes(&labelled(&bytes, 3)).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes, "version 3 read differently");
     }
+}
+
+/// All the strategies for documents through 1.4 also exercise the v7 upgrade.
+fn check_v7(bytes: &[u8]) -> Result<(), TestCaseError> {
+    let upgraded = grid4d_io::from_bytes(&labelled(bytes, 7)).unwrap();
+    prop_assert!(
+        grid4d_io::to_bytes(&upgraded).unwrap() == bytes,
+        "version 7 read differently"
+    );
+    Ok(())
 }
 
 /// The archive `bytes` with its `document.json` labelled `version`.

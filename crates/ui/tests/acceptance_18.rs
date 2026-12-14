@@ -11,7 +11,7 @@
 //! - a Matrix grid a second Cloner fills with cubes.
 //!
 //! The history gives the same frames scrubbed as played; every step undoes
-//! and redoes; it is saved as version 7 and opens the same; it renders; and
+//! and redoes; it is saved in the current format and opens the same; it renders; and
 //! every 1.x file opens.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
@@ -421,7 +421,7 @@ fn phase_18_a_logo_reveal_made_saved_scrubbed_and_rendered() {
     }
     assert_eq!(grid4d_io::to_bytes(&e.doc).unwrap(), end, "redone to the end");
 
-    // 8. Saved as version 7, it opens the same.
+    // 8. Saved in the current format, it opens the same.
     let path = dir.join("reveal.g4d");
     grid4d_io::save(&e.doc, &path).unwrap();
     let again = grid4d_io::load(&path).unwrap();

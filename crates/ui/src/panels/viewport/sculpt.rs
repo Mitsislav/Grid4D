@@ -1,0 +1,398 @@
+//! Level-zero working surface. Only a completed stroke reaches the document.
+use std::sync::Arc;
+
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Response, TouchPhase, Ui};
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
+use grid4d_eval::{PickShape, Shading};
+use grid4d_geom::sculpt::{Brush, Settings, Stroke, Surface};
+use grid4d_render::OrbitCamera;
+use grid4d_scene::{Document, MeshHandle, NodeId, ObjectKind, SceneEdit, Sculpt, SculptLevel, Tag, Tags};
+
+use super::{ViewportPanel, overlay, p, to_ndc};
+use crate::{EditorCommand, EditorState, Tool};
+
+struct Target {
+    id: NodeId,
+    base: MeshHandle,
+    shown: MeshHandle,
+    /// The level `shown` is (its Sculpt tag's Edit level; 0 without a tag).
+    level: usize,
+    shading: Shading,
+    world: Mat4,
+}
+
+struct View<'a> {
+    camera: &'a OrbitCamera,
+    rect: Rect,
+    world: Mat4,
+    inverse: Mat4,
+}
+impl View<'_> {
+    fn hit(&self, surface: &Surface, pos: Pos2) -> Option<(Vec3, f32)> {
+        if !self.rect.contains(pos) {
+            return None;
+        }
+        let ray = self
+            .camera
+            .ray_from_ndc(to_ndc(pos, self.rect), self.rect.aspect_ratio());
+        let hit = surface.hit(
+            self.inverse.transform_point3(ray.origin),
+            self.inverse.transform_vector3(ray.dir),
+        )?;
+        let depth = (self.world.transform_point3(hit) - self.camera.eye()).dot(self.camera.forward());
+        let pixel = self.camera.world_units_per_pixel(depth, self.rect.height());
+        (pixel.is_finite() && pixel > 0.0).then_some((hit, pixel))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Session {
+    source: MeshHandle,
+    shading: Shading,
+    surface: Surface,
+    path: Stroke,
+    active: bool,
+    grab: Option<(Pos2, f32)>,
+    pressure: Option<f32>,
+    cursor: Option<(Pos2, f32)>,
+}
+
+impl Session {
+    fn new(target: &Target) -> Self {
+        Self {
+            source: target.shown.clone(),
+            shading: target.shading,
+            surface: Surface::new(target.shown.mesh().clone()),
+            path: Stroke::default(),
+            active: false,
+            grab: None,
+            pressure: None,
+            cursor: None,
+        }
+    }
+
+    fn sample(&mut self, view: &View<'_>, pos: Pos2, settings: Settings, modifiers: Modifiers, press: bool) {
+        if let Some((start, pixel)) = self.grab {
+            let d = pos - start;
+            let delta = (view.camera.right() * d.x - view.camera.up() * d.y) * pixel;
+            self.surface.grab_to(view.inverse.transform_vector3(delta));
+            return;
+        }
+        let Some((at, pixel)) = view.hit(&self.surface, pos) else {
+            self.path.break_path();
+            return;
+        };
+        let mut dab = settings.dab(self.pressure, modifiers.ctrl, modifiers.shift);
+        if dab.brush == Brush::Grab {
+            if press {
+                if !settings.world_units {
+                    dab.radius *= pixel;
+                }
+                self.surface.dab(at, dab);
+                self.grab = Some((pos, pixel));
+            }
+            return;
+        }
+        let radius = if settings.world_units {
+            dab.radius / pixel
+        } else {
+            dab.radius
+        };
+        let surface = &mut self.surface;
+        let mut missed = false;
+        self.path.sample(
+            Vec2::new(pos.x, pos.y),
+            self.pressure.unwrap_or(1.0),
+            radius * settings.spacing,
+            |xy, force| {
+                let Some((at, pixel)) = view.hit(surface, Pos2::new(xy.x, xy.y)) else {
+                    missed = true;
+                    return;
+                };
+                let mut dab = settings.dab(Some(force), modifiers.ctrl, modifiers.shift);
+                if !settings.world_units {
+                    dab.radius *= pixel;
+                }
+                surface.dab(at, dab);
+            },
+        );
+        if missed {
+            self.path.break_path();
+        }
+    }
+
+    fn finish(&mut self, cancel: bool) {
+        self.surface.finish(cancel);
+        self.active = false;
+        self.path.break_path();
+        self.pressure = None;
+        self.grab = None;
+    }
+
+    /// Writes the stroke into the active layer's offsets at the level shown
+    /// (moves turned into each point's frame, divided by the layer's
+    /// strength): one undo step. `frames`: the level's points' frames (empty
+    /// at level 0).
+    fn commit(
+        &self,
+        doc: &mut Document,
+        editor: &mut EditorState,
+        target: &Target,
+        frames: &[Quat],
+    ) -> Option<(Arc<Sculpt>, MeshHandle)> {
+        self.surface.changed().next()?;
+        let id = target.id;
+        let mut data = doc.scene.get(id)?.data.clone();
+        let base = target.base.mesh();
+        let slot = data
+            .tags
+            .iter_mut()
+            .find_map(|t| if let Tag::Sculpt(layer) = t { Some(layer) } else { None });
+        let mut sculpt = slot
+            .as_deref()
+            .map_or_else(|| Sculpt::zero(base.point_count()), |a| (**a).clone());
+        let level = sculpt.level(SculptLevel::Edit);
+        if level != target.level || (level > 0 && frames.len() != self.surface.mesh().point_count()) {
+            return None;
+        }
+        let active = sculpt.active;
+        let layer = sculpt.layers.get_mut(active).filter(|l| l.contributes())?;
+        let strength = layer.strength;
+        let offsets = layer.levels.get_mut(level)?;
+        for (i, before, after) in self.surface.changed() {
+            let moved = after - before;
+            let local = frames.get(i).map_or(moved, |q| q.inverse() * moved) / strength;
+            let slot = offsets.get_mut(i)?;
+            let offset = *slot + local;
+            if !offset.is_finite() {
+                return None;
+            }
+            *slot = offset;
+        }
+        let tag = Arc::new(sculpt);
+        if let Some(slot) = slot {
+            *slot = tag.clone();
+        } else {
+            data.tags.push(Tag::Sculpt(tag.clone()));
+        }
+        let inverse = doc.apply(SceneEdit::SetData { id, data }).ok()?;
+        editor.commands.push(EditorCommand::CommitLive {
+            inverse,
+            label: "Sculpt",
+        });
+        Some((tag, MeshHandle::new(self.surface.mesh().clone())))
+    }
+}
+
+/// Why the Sculpt tool cannot work on the active object, for the status bar.
+pub(super) fn blocked_hint(doc: &Document, editor: &EditorState) -> &'static str {
+    let tag = editor
+        .selection
+        .active()
+        .and_then(|id| doc.scene.get(id))
+        .and_then(|node| node.data.tags.sculpt().cloned());
+    match tag {
+        Some(tag) if !tag.enabled || !tag.active_layer().is_some_and(grid4d_scene::SculptLayer::contributes) => {
+            crate::i18n::key("Switch the Sculpt tag and its active layer on, with a strength above 0 %")
+        }
+        _ => crate::i18n::key("Select an unlocked polygon object without deformers, hidden faces or hard edges"),
+    }
+}
+
+impl ViewportPanel {
+    fn sculpt_target(&self, doc: &Document, editor: &EditorState) -> Option<Target> {
+        let id = editor.selection.active()?;
+        let (node, base, components) = self.evaluated.polygon(id)?;
+        let PickShape::Mesh(mesh) = node.pick else {
+            return None;
+        };
+        let ObjectKind::Polygon { mesh: original, .. } = &doc.scene.get(id)?.data.kind else {
+            return None;
+        };
+        let tag = doc.scene.get(id)?.data.tags.sculpt();
+        if tag.is_some_and(|t| !t.enabled || !t.active_layer().is_some_and(grid4d_scene::SculptLayer::contributes)) {
+            return None;
+        }
+        let level = self.evaluated.sculpt_level_shown(id).unwrap_or(0);
+        if tag.is_some_and(|t| t.level(SculptLevel::Edit) != level) {
+            return None;
+        }
+        if doc.scene.is_locked(id)
+            || original.id() != base.id()
+            || mesh == base.id()
+            || self.evaluated.deformed(id).is_some()
+            || !components.hidden().polygons.is_empty()
+            || !components.state().hard.is_empty()
+            || !node.world.inverse().is_finite()
+        {
+            return None;
+        }
+        Some(Target {
+            id,
+            base: base.clone(),
+            level,
+            shown: self.evaluated.mesh(mesh)?.clone(),
+            shading: node.drawable?.shading,
+            world: node.world,
+        })
+    }
+
+    pub(super) fn pause_sculpt(&mut self) {
+        if let Some(session) = &mut self.sculpt {
+            session.cursor = None;
+            if session.active {
+                session.finish(true);
+                if let Some(gpu) = &mut self.gpu {
+                    gpu.patch(&session.source, session.shading, &session.surface, None);
+                }
+                session.surface.clear_pages();
+            }
+        }
+    }
+
+    pub(super) fn end_sculpt(&mut self) {
+        self.pause_sculpt();
+        if self.sculpt.take().is_some()
+            && let Some(gpu) = &mut self.gpu
+        {
+            gpu.set_sculpt_target(None);
+        }
+    }
+
+    pub(super) fn sculpt_tool(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        rect: Rect,
+        doc: &mut Document,
+        editor: &mut EditorState,
+    ) -> bool {
+        if editor.tool != Tool::Sculpt {
+            return false;
+        }
+        let Some(target) = self.sculpt_target(doc, editor) else {
+            self.end_sculpt();
+            return true;
+        };
+        if self
+            .sculpt
+            .as_ref()
+            .is_some_and(|s| s.source.id() != target.shown.id() || s.shading != target.shading)
+        {
+            self.end_sculpt();
+        }
+        let session = self.sculpt.get_or_insert_with(|| Session::new(&target));
+        if let Some(gpu) = &mut self.gpu {
+            gpu.set_sculpt_target(Some(session.source.id()));
+        }
+        let view = View {
+            camera: &self.camera,
+            rect,
+            world: target.world,
+            inverse: target.world.inverse(),
+        };
+        session.surface.set_transform(Mat3::from_mat4(target.world));
+        let settings = editor.sculpt;
+        let mut released = false;
+        let mut cancel = false;
+        ui.input(|i| {
+            cancel = i.key_pressed(Key::Escape) || !i.focused;
+            if cancel {
+                return;
+            }
+            // winit emits pointer events as well as pen contact events.
+            let touch = i.events.iter().any(|e| matches!(e, Event::Touch { .. }));
+            for event in &i.events {
+                let (pos, press, up, mods) = match *event {
+                    Event::Touch { phase, pos, force, .. } => {
+                        if phase == TouchPhase::Cancel {
+                            cancel = true;
+                            break;
+                        }
+                        if phase != TouchPhase::End {
+                            session.pressure = force;
+                        }
+                        (pos, phase == TouchPhase::Start, phase == TouchPhase::End, i.modifiers)
+                    }
+                    Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers,
+                    } if !touch => {
+                        session.pressure = None;
+                        (pos, pressed, !pressed, modifiers)
+                    }
+                    Event::PointerMoved(pos) if !touch => (pos, false, false, i.modifiers),
+                    _ => continue,
+                };
+                if press
+                    && !mods.alt
+                    && rect.contains(pos)
+                    && (response.contains_pointer() || response.is_pointer_button_down_on())
+                {
+                    session.active = view.hit(&session.surface, pos).is_some();
+                }
+                if session.active {
+                    session.sample(&view, pos, settings, mods, press);
+                    if up {
+                        released = true;
+                        break;
+                    }
+                }
+            }
+            if session.active && !released && !touch && !i.pointer.primary_down() {
+                cancel = true;
+            }
+        });
+        let mut adopted = None;
+        if session.active && (released || cancel) {
+            let frames = self.evaluated.sculpt_frames(target.id);
+            if !cancel && let Some((tag, mesh)) = session.commit(doc, editor, &target, frames) {
+                self.evaluated
+                    .adopt_sculpt(target.id, target.base.id(), tag, mesh.clone());
+                adopted = Some(mesh);
+            }
+            session.finish(adopted.is_none());
+        }
+        if adopted.is_some() || !session.surface.point_pages().is_empty() {
+            if let Some(gpu) = &mut self.gpu {
+                gpu.patch(
+                    &session.source,
+                    target.shading,
+                    &session.surface,
+                    adopted.as_ref().map(MeshHandle::id),
+                );
+            }
+            session.surface.clear_pages();
+            if let Some(mesh) = adopted {
+                session.source = mesh;
+            }
+            ui.ctx().request_repaint();
+        }
+        session.cursor = response.hover_pos().and_then(|pos| {
+            let (_, pixel) = view.hit(&session.surface, pos)?;
+            let radius = settings.dab(session.pressure, false, false).radius;
+            Some((pos, if settings.world_units { radius / pixel } else { radius }))
+        });
+        true
+    }
+
+    pub(super) fn sculpt_cursor(&self, painter: &egui::Painter, settings: Settings) {
+        if let Some((pos, radius)) = self.sculpt.as_ref().and_then(|s| s.cursor) {
+            overlay::brush(painter, pos, radius);
+            // The inner ring is the half-strength contour of this falloff.
+            let mut lo = 0.0;
+            let mut hi = 1.0;
+            for _ in 0..10 {
+                let mid = (lo + hi) * 0.5;
+                if settings.falloff.weight(mid) > 0.5 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            painter.circle_stroke(pos, radius * lo, egui::Stroke::new(1.0, p().accent));
+        }
+    }
+}

@@ -112,7 +112,7 @@ pub(crate) fn corner_normals(mesh: &PolyMesh, smoothing: Smoothing, scratch: &mu
 }
 
 /// The angle of face `face`'s corner at point `point` (0 if it has none).
-fn corner_angle(mesh: &PolyMesh, face: usize, point: u32) -> f32 {
+pub(crate) fn corner_angle(mesh: &PolyMesh, face: usize, point: u32) -> f32 {
     let corners = mesh.face(face);
     let Some(i) = corners.iter().position(|&p| p == point) else {
         return 0.0;

@@ -1340,6 +1340,21 @@ fn paint_tag(c: &Canvas<'_>, kind: TagKind, soft: Color32) {
             }
             c.fill_with(&[(0.1, 0.9), (0.9, 0.9), (0.9, 0.82), (0.1, 0.82)], soft);
         }
+        TagKind::Sculpt => {
+            c.polyline(
+                &[
+                    (0.06, 0.78),
+                    (0.24, 0.67),
+                    (0.39, 0.37),
+                    (0.55, 0.32),
+                    (0.7, 0.6),
+                    (0.94, 0.74),
+                ],
+                false,
+            );
+            c.polyline(&[(0.15, 0.89), (0.85, 0.89)], false);
+            c.disc((0.5, 0.16), 0.09);
+        }
         TagKind::CloneSelection => {
             // Three small cubes in a row, the middle one picked (filled).
             for (i, x) in [0.08f32, 0.38, 0.68].into_iter().enumerate() {

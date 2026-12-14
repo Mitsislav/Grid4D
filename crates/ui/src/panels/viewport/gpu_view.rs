@@ -24,6 +24,20 @@ pub(super) struct GpuView {
 }
 
 impl GpuView {
+    pub(super) fn set_sculpt_target(&mut self, id: Option<grid4d_scene::MeshId>) {
+        self.renderer.set_sculpt_target(id);
+    }
+    pub(super) fn patch(
+        &mut self,
+        source: &grid4d_scene::MeshHandle,
+        shading: grid4d_eval::Shading,
+        surface: &grid4d_geom::sculpt::Surface,
+        adopt: Option<grid4d_scene::MeshId>,
+    ) {
+        let rs = &self.render_state;
+        self.renderer
+            .patch_mesh(&rs.device, &rs.queue, source, shading, surface, adopt);
+    }
     pub(super) fn new(render_state: &egui_wgpu::RenderState) -> Self {
         let samples = ViewportTarget::supported_samples(&render_state.adapter);
         let target = ViewportTarget::new(&render_state.device, [1, 1], samples);

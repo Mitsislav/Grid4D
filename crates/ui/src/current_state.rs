@@ -36,6 +36,8 @@ pub(crate) fn bake(
     eval.set_overrides(simulated);
     eval.set_pictures(pictures);
     eval.set_history(crate::history_cache::history_at(doc, frame, pictures));
+    // Sculpted objects at the level renders show.
+    eval.set_sculpt_level(grid4d_scene::SculptLevel::Render);
     eval.update(&doc.scene);
     let nodes = eval.nodes();
     let mut baked = Vec::new();
@@ -277,11 +279,12 @@ fn copy(
         })
         .cloned();
     data.kind = match &*kind {
-        ObjectKind::Polygon { mesh, components } => match eval.deformed(node.id) {
+        ObjectKind::Polygon { mesh, components } => match eval.deformed(node.id).or_else(|| eval.sculpted(node.id)) {
             None => kind.clone().into_owned(),
             Some(deformed) => {
-                // Deforming moves points only: selections still fit unless
-                // hidden polygons were left out of the shape.
+                // Deforming and sculpting at level 0 move points only:
+                // selections still fit unless hidden polygons were left out
+                // of the shape (or a finer level shows).
                 let fits = components.hidden().polygons.is_empty()
                     && deformed.mesh().face_count() == mesh.mesh().face_count()
                     && deformed.mesh().point_count() == mesh.mesh().point_count();
@@ -330,6 +333,16 @@ fn copy(
             None => other.clone(),
         },
     };
+    // A sculpted object's copy holds the level it shows: the tag is spent.
+    if eval.sculpted(node.id).is_some()
+        && let Some(index) = data.tags.iter().position(|t| matches!(t, Tag::Sculpt(_)))
+        && let ObjectKind::Polygon { mesh, .. } = &data.kind
+    {
+        let same_points = matches!(&*kind, ObjectKind::Polygon { mesh: base, .. }
+            if base.mesh().point_count() == mesh.mesh().point_count());
+        let mesh = mesh.clone();
+        data = crate::sculpting::without_tag(&data, index, mesh, same_points);
+    }
     data
 }
 

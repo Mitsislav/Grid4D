@@ -1,22 +1,18 @@
 # The `.g4d` file format
 
 The specification of Grid4D's document files, so that other programs can read
-and write them. This describes **format version 7**, which Grid4D 1.4
-writes (**frozen**). Version
-6 (Grid4D 1.3, **frozen**), version 5 (Grid4D 1.2, **frozen**), version 4
-(Grid4D 1.1, **frozen**) and version 3 (Grid4D 1.0, **frozen**) are the same
-format without the later versions' additions — see
+and write them. The 1.5 development build writes **format version 8**.
+Version 7 was frozen with Grid4D 1.4 on 2026-12-01. Versions 3 through 8
+share the same container. For the differences see
+[Version 8 and version 7](#version-8-and-version-7),
 [Version 7 and version 6](#version-7-and-version-6),
 [Version 6 and version 5](#version-6-and-version-5),
 [Version 5 and version 4](#version-5-and-version-4),
 [Version 4 and version 3](#version-4-and-version-3) and
 [Versions](#versions).
 
-> Version 7 was completed with Grid4D 1.4 (2026-12-01) and is **frozen**:
-> it never changes; later data will come in a version 8. Version 6 was
-> completed with Grid4D 1.3 (2026-11-26) and is **frozen** too. Version 5 was
-> completed with Grid4D 1.2 (2026-11-09) and version 4 with Grid4D 1.1
-> (2026-11-07); they never change either.
+> Version 8 is open to additions until Grid4D 1.5 ships. Every released
+> version remains frozen.
 
 ## The container
 
@@ -41,7 +37,7 @@ The top level:
 ```json
 {
   "format": "grid4d",
-  "version": 7,
+  "version": 8,
   "document": { … },
   "meshes": [ { "points": 8, "faces": 6, "corners": 24, "uvs": false } ]
 }
@@ -50,7 +46,7 @@ The top level:
 | Field | Type | Meaning |
 |-------|------|---------|
 | `format` | string | Always `"grid4d"` |
-| `version` | integer | `7` (`6`, `5`, `4` or `3` for an older file) |
+| `version` | integer | `8` (older archives use `3` through `7`) |
 | `document` | object | The document (below) |
 | `meshes` | array | One entry per `meshes/<n>.bin`, in order: its numbers of `points`, `faces`, `corners` and whether it has `uvs` |
 
@@ -354,6 +350,56 @@ memory). Indices out of range, a parent index not smaller than the object's
 own, mesh faces pointing past their points, and numbers that are not finite
 make the file invalid.
 
+## Version 8 and version 7
+
+At step 19.1 only the number in `document.json` changes. All entries,
+field defaults and references retain their version 7 meaning. The v7
+reader upgrades the JSON header to 8. As optional fields are added to
+v8, the upgrade drops them from v7 input. New values of closed sets
+remain errors in v7. Versions 3 through 6 first pass through the earlier
+upgrades in sequence.
+
+Step 19.2 adds one optional Sculpt tag per polygon object. The tag
+`{"type":"sculpt","sculpt":0}` refers to `sculpt/0.bin`. Its non-negative
+index is independent of the mesh index. A tag override in a take uses
+the same encoding and the polygon mesh for that override.
+
+Each entry holds exactly one local-space offset per base point, in point
+order, with no header. Each offset is three little-endian IEEE 754
+binary32 values (x, y, z) in centimetres. The entry length is the base
+point count times 12. Readers reject missing entries, wrong lengths,
+non-finite reconstructed points, duplicate tags and non-polygon hosts.
+The mesh entry keeps its original positions. A missing tag means no
+displacement. The v7 reader rejects the `sculpt` tag type.
+
+Step 19.3 adds levels and layers, all optional:
+
+| Field | Meaning | Absent |
+|-------|---------|--------|
+| `levels` | the Base layer's offsets on levels 1, 2, …, an entry index or `null` (all zero) each; their number is the highest level (at most 6) | no level above the base |
+| `enabled` | the tag's switch | `true` |
+| `edit`, `view`, `render` | the level the Sculpt tool edits, the viewport shows, renders and exports use; clamped to the highest | `0` |
+| `active` | the layer strokes change (0: Base, 1: the first of `layers`, …); clamped | `0` |
+| `base_enabled`, `strength` | the Base layer's switch and strength (0 – 1) | `true`, `1` |
+| `layers` | the layers after Base, each `{"name", "enabled", "strength", "levels"}`; `levels` lists one entry index or `null` per level from 0 (all zero when absent or `null`); at most 31 | none |
+
+Level 0 holds one offset per base point in object space. Level *n* + 1 is
+the Catmull-Clark subdivision of level *n* (creases and hard edges kept;
+the old points keep their numbers, then one point per edge, then one per
+face), and its entries hold one offset per point of that level in the
+point's own frame, measured on the plain subdivision of the level below
+as reconstructed (its offsets applied): y along the point's normal (the
+sum of its faces' Newell vectors, normalised), x along the direction to
+the point that follows it in the first face using it, projected onto the
+tangent plane (any tangent when that vanishes), z = x × y. A zero normal
+leaves the offset in object space. A level entry's length
+must be exactly its point count times 12; the counts are checked before
+anything is read, and a mesh whose next level would pass 16 777 216
+points cannot have it. Offsets that are not finite make the file invalid.
+
+See the [Phase 19 format plan](reference/app-format-v8.md) for later
+additions.
+
 ## Version 7 and version 6
 
 Version 7 keeps everything about version 6 — the container, every field and
@@ -480,7 +526,8 @@ its `version` says `3`.
 | 4 | the same archive with version 4's additions; Grid4D 1.1 (frozen) | yes, converted when opened |
 | 5 | the same archive with version 5's additions; Grid4D 1.2 (frozen) | yes, converted when opened |
 | 6 | the same archive with version 6's additions; Grid4D 1.3 (frozen) | yes, converted when opened |
-| 7 | the same archive with version 7's additions; Grid4D 1.4 (frozen) | yes; written |
+| 7 | the same archive with version 7's additions; Grid4D 1.4 (frozen) | yes, converted when opened |
+| 8 | the same archive, Grid4D 1.5 in development | read and written |
 
 A version grows during development only by optional fields and new types.
 **From Grid4D 1.0 a released version never changes:** new data means a new
@@ -488,4 +535,4 @@ version number, written by newer Grid4Ds and converted from every older
 version when opened. A Grid4D refuses files with a version newer than it
 knows, with a message naming both versions (Grid4D 1.0 refuses version 4
 files this way, Grid4D 1.1 version 5 files, Grid4D 1.2 version 6 files,
-Grid4D 1.3 version 7 files).
+Grid4D 1.3 version 7 files and Grid4D 1.4 version 8 files).

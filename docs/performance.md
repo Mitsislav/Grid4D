@@ -472,6 +472,91 @@ cost what they do only where they are used (the history is stepped within
 frame for 10 000 objects stays within 60 fps and the steady-frame test
 allocates nothing.
 
+## Sculpting
+
+Step 19.1 measured the point editing path on 2026-12-13 before brush work started.
+Reproduce on an idle machine with a native GPU using
+`cargo test --release -p grid4d-render --lib sculpt_budget -- --ignored --nocapture`.
+Use the median of five passes after one warm-up. Each pass moves the
+centre point by 0.1 cm on a 1,000 by 1,000 quad plane with UVs (1,002,001
+points and two million triangles). Scratch vectors keep their capacity.
+
+| Work on the reference machine, Vulkan | Median |
+|---------------------------------------|--------|
+| Copy points, move one, create a new MeshHandle and recompute bounds | 17.45 ms |
+| First ray cast on that handle, including the BVH build | 733.93 ms |
+| Rebuild the smooth surface with normals and UVs, no tangents | 210.04 ms |
+| Create the viewport vertex and index buffers, submit and wait | 154.16 ms |
+
+These are separate wall times. The drag measures the mesh part of PointEdit.
+The first pick pays for the tree once per handle. The upload uses the
+renderer function with four million 48-byte vertices and six million
+32-bit indices (216 MB). It includes host-side buffer initialization and
+queue synchronization. No window, draw, shading or presentation is timed.
+
+### Targets for the live stroke
+
+Measure a 200-pixel brush on the 1.5-million-polygon acceptance mesh.
+Time a whole refresh including all dabs since the last frame. Aim for
+16.7 ms (60 fps) and require at most 33.3 ms (30 fps). Initial targets
+for the stroke itself leave time for the rest of the viewport.
+
+| Work per refresh | Target |
+|------------------|--------|
+| Pick, find affected points, apply falloff and move points | 3 ms |
+| Refit affected BVH nodes and recompute local normals | 3 ms |
+| Prepare and submit dirty vertex pages | 2 ms |
+
+After warm-up, require zero allocations for dabs and steady frames.
+Track dirty bytes and pages. No full BVH build, tessellation or full
+upload during a stroke or on release. Measure undo memory over 100
+strokes separately, including the table and every detached chunk.
+
+### Level-zero Draw measurements (19.2)
+
+Run `cargo test --workspace --lib sculpt_patch_and_handover -- --ignored --nocapture`
+on an idle machine. The optimized test profile on the reference laptop
+(RTX 3050, Vulkan, 2026-12-13) used a 500 cm cube with 500 by 500
+quads on each side. The test asserts the 1,500,000 face count. It casts
+a ray at the top centre and applies one Draw dab with default strength,
+falloff and shading. One warm-up precedes seven timed samples at each
+radius. The table shows the sample with median total time.
+
+| Radius (cm) | Points moved | Pages of 128 corners | Bytes written | Pick, dab and refit | Normals, page writes and submit | Total |
+|-------------|-------------:|---------------------:|--------------:|--------------------:|-------------------------------:|------:|
+| 25 | 1,941 | 119 | 731,136 | 0.31 ms | 0.97 ms | 1.28 ms |
+| 50 | 7,817 | 363 | 2,230,272 | 1.26 ms | 3.06 ms | 4.32 ms |
+| 100 | 31,365 | 1,216 | 7,471,104 | 10.07 ms | 13.96 ms | 24.04 ms |
+
+At 0.5 cm per pixel, a 200 px diameter spans the middle row. At 1 cm
+per pixel it spans the last row, which exceeds the 8 ms stroke target.
+The screen-space cost depends on zoom, local point density and dabs
+per refresh. Keep R12 open. The final acceptance needs full viewport
+timing including drawing, presentation and continuous input.
+The measurements above exclude initial setup, window rendering and
+the wait for completion. Each sample starts from the same surface.
+Copying the positions, computing bounds and re-keying the same GPU
+buffer took 5.20 ms in a separate release check. Document history and
+the rest of scene evaluation are outside that timing.
+
+The first run exposed a buffer limit. Six million corners need
+288,000,000 bytes. Grid4D now requests up to 512 MiB per buffer where
+the adapter allows it. An individual mesh exceeding the available
+buffer limit cannot be drawn.
+
+`steady_frame.rs` checks all four warm brushes, refitting, partial
+normals and cancellation with a counting allocator. The test covers
+CPU work. GPU driver allocations and the setup of a session are outside
+that assertion.
+
+The 100-step history test keeps each version of a 1,500,002-point
+Sculpt layer alive. Each edit moves a 51 by 51 patch one row along a
+501-point grid. Its retained allocations totalled 35,600,416 bytes
+(33.95 MiB) for the new layers, chunk tables and detached chunks.
+The initial layer and the vector of history slots are preallocated.
+This measures offset storage only. Reproduce with
+`cargo test --workspace --test steady_frame a_hundred_sculpt_snapshots -- --nocapture`.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

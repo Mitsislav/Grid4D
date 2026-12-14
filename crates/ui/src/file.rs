@@ -948,6 +948,8 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
     evaluated.set_frame(f64::from(doc.time.frame()));
     evaluated.set_fps(doc.time.fps());
     evaluated.set_overrides(simulated);
+    // Sculpted objects at the level renders show.
+    evaluated.set_sculpt_level(grid4d_scene::SculptLevel::Render);
     evaluated.update(&doc.scene);
     while let Some(id) = stack.pop() {
         let Some(node) = doc.scene.get(id) else { continue };
@@ -991,6 +993,8 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
             data.kind = ObjectKind::polygon(MeshHandle::new(mesh));
         }
         if let Some(mesh) = evaluated.deformed(id) {
+            data.kind = ObjectKind::polygon(mesh.clone());
+        } else if let Some(mesh) = evaluated.sculpted(id) {
             data.kind = ObjectKind::polygon(mesh.clone());
         }
         // Hard edges: written as the split the viewport shows (points doubled

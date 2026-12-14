@@ -145,6 +145,7 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
             | Tag::Protection { .. }
             | Tag::Dynamics(_)
             | Tag::VertexMap(_)
+            | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => {}
         }
     }

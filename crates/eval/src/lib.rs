@@ -31,6 +31,7 @@ mod history;
 mod key;
 mod material_layer;
 mod overrides;
+mod sculpt;
 pub mod sky;
 mod text_clones;
 
@@ -47,4 +48,5 @@ pub use history::{DelayState, History, HistoryFrame, needs_history};
 pub use key::{MeshKey, Ratio};
 pub use material_layer::{MaterialLayer, MaterialLayers};
 pub use overrides::Overrides;
+pub use sculpt::sculpt_mesh;
 pub use sky::{Ambient, EvaluatedEnvironment, PictureSurround, SkyModel, Sun, Surround};

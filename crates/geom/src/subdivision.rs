@@ -78,41 +78,32 @@ pub fn subdivide_creased(mesh: &PolyMesh, options: &SubdivisionOptions, creases:
 /// previous edge point). New points follow: old points, edge points, face points.
 fn level(mesh: &PolyMesh, smooth: bool, boundary: Boundary, creases: &Creases) -> (PolyMesh, Creases) {
     let topology = Topology::build(mesh);
-    let points = mesh.points();
-    let face_points: Vec<Vec3> = (0..mesh.face_count()).map(|f| mesh.face_center(f)).collect();
-    let sharp = |e: usize| creases.get(&topology.edges()[e]).copied().unwrap_or(0.0);
+    let sharp = edge_sharpness(&topology, creases);
+    let mut points = Vec::new();
+    refine(mesh, &topology, mesh.points(), smooth, boundary, &sharp, &mut points);
+    let next = carried_creases(mesh.point_count(), &topology, smooth, &sharp);
+    match split(mesh, &topology, points) {
+        Some(result) => (result, next),
+        None => (mesh.clone(), Creases::new()), // cannot happen: every quad has four distinct points
+    }
+}
 
-    let edge_points: Vec<Vec3> = topology
+/// Each edge's sharpness (in `topology`'s edge order) from `creases`.
+pub(crate) fn edge_sharpness(topology: &Topology, creases: &Creases) -> Vec<f32> {
+    topology
         .edges()
         .iter()
-        .enumerate()
-        .map(|(e, &[a, b])| {
-            let middle = (points[us(a)] + points[us(b)]) * 0.5;
-            match topology.edge_faces(e) {
-                &[f, g] if smooth => {
-                    let soft = (middle * 2.0 + face_points[us(f)] + face_points[us(g)]) * 0.25;
-                    soft.lerp(middle, sharp(e).clamp(0.0, 1.0))
-                }
-                _ => middle,
-            }
-        })
-        .collect();
+        .map(|e| creases.get(e).copied().unwrap_or(0.0))
+        .collect()
+}
 
-    let moved: Vec<Vec3> = if smooth {
-        (0..mesh.point_count())
-            .map(|p| {
-                let soft = smoothed_point(mesh, &topology, &face_points, p, boundary);
-                creased_point(mesh, &topology, p, soft, &sharp)
-            })
-            .collect()
-    } else {
-        points.to_vec()
-    };
-    // The halves of a creased edge carry its sharpness, one level less.
-    let n_points = u32_index(mesh.point_count());
+/// The halves of a creased edge carry its sharpness, one level less (the same
+/// with a linear level).
+pub(crate) fn carried_creases(points: usize, topology: &Topology, smooth: bool, sharp: &[f32]) -> Creases {
+    let n_points = u32_index(points);
     let mut next = Creases::new();
     for (e, &[a, b]) in topology.edges().iter().enumerate() {
-        let s = sharp(e);
+        let s = sharp[e];
         let carried = if smooth { s - 1.0 } else { s };
         if carried > 0.0 {
             let middle = n_points + u32_index(e);
@@ -120,14 +111,60 @@ fn level(mesh: &PolyMesh, smooth: bool, boundary: Boundary, creases: &Creases) -
             next.insert([b.min(middle), b.max(middle)], carried);
         }
     }
+    next
+}
 
+/// The next level's points from `points` on `mesh`'s faces (`topology` their
+/// adjacency, `sharp` each edge's crease): old points (moved with `smooth`),
+/// then edge points, then face points, written to `out`. The rules are
+/// linear in the points, so a level's connectivity can be built once and its
+/// points made again from new ones (multi-resolution sculpting).
+pub(crate) fn refine(
+    mesh: &PolyMesh,
+    topology: &Topology,
+    points: &[Vec3],
+    smooth: bool,
+    boundary: Boundary,
+    sharp: &[f32],
+    out: &mut Vec<Vec3>,
+) {
+    let n = points.len();
+    let edges = topology.edge_count();
+    out.clear();
+    out.resize(n + edges + mesh.face_count(), Vec3::ZERO);
+    let (old, rest) = out.split_at_mut(n);
+    let (edge_points, face_points) = rest.split_at_mut(edges);
+    for (f, slot) in face_points.iter_mut().enumerate() {
+        let corners = mesh.face(f);
+        let sum: Vec3 = corners.iter().map(|&p| points[us(p)]).sum();
+        *slot = sum / f32::from(u16::try_from(corners.len()).unwrap_or(u16::MAX).max(1));
+    }
+    for (e, (&[a, b], slot)) in topology.edges().iter().zip(edge_points.iter_mut()).enumerate() {
+        let middle = (points[us(a)] + points[us(b)]) * 0.5;
+        *slot = match topology.edge_faces(e) {
+            &[f, g] if smooth => {
+                let soft = (middle * 2.0 + face_points[us(f)] + face_points[us(g)]) * 0.25;
+                soft.lerp(middle, sharp[e].clamp(0.0, 1.0))
+            }
+            _ => middle,
+        };
+    }
+    if smooth {
+        for (p, slot) in old.iter_mut().enumerate() {
+            let soft = smoothed_point(points, topology, face_points, p, boundary);
+            *slot = creased_point(points, topology, p, soft, sharp);
+        }
+    } else {
+        old.copy_from_slice(points);
+    }
+}
+
+/// The faces (and UVs) of the next level of `mesh`, holding `points` (made by
+/// [`refine`]); `None` if a face could not be made.
+pub(crate) fn split(mesh: &PolyMesh, topology: &Topology, points: Vec<Vec3>) -> Option<PolyMesh> {
     let n = mesh.point_count();
     let edge_index = |e: u32| u32_index(n + us(e));
     let face_index = |f: usize| u32_index(n + topology.edge_count() + f);
-    let mut new_points = moved;
-    new_points.extend_from_slice(&edge_points);
-    new_points.extend_from_slice(&face_points);
-
     let mut faces: Vec<[u32; 4]> = Vec::with_capacity(mesh.corner_count());
     let mut uvs: Vec<Vec2> = Vec::new();
     let source_uvs = mesh.uvs();
@@ -154,33 +191,36 @@ fn level(mesh: &PolyMesh, smooth: bool, boundary: Boundary, creases: &Creases) -
             }
         }
     }
-    let Ok(mut result) = PolyMesh::from_faces(new_points, faces) else {
-        return (mesh.clone(), Creases::new()); // cannot happen: every quad has four distinct points
-    };
+    let mut result = PolyMesh::from_faces(points, faces).ok()?;
     if source_uvs.is_some() {
-        let _ = result.set_uvs(Some(uvs));
+        result.set_uvs(Some(uvs)).ok()?;
     }
-    (result, next)
+    Some(result)
 }
 
 /// Where old point `p` moves with creases: on two creased edges along them
 /// (the crease rule), on three or more it stays (a corner), on fewer as
 /// `soft` — blended by the creases' mean sharpness below 1.
-fn creased_point(mesh: &PolyMesh, topology: &Topology, p: usize, soft: Vec3, sharp: &impl Fn(usize) -> f32) -> Vec3 {
-    let points = mesh.points();
-    let creased: Vec<(usize, f32)> = topology
-        .point_edges(p)
-        .iter()
-        .map(|&e| us(e))
-        .filter(|&e| topology.edge_faces(e).len() == 2)
-        .map(|e| (e, sharp(e)))
-        .filter(|&(_, s)| s > 0.0)
-        .collect();
-    if creased.len() < 2 {
+fn creased_point(points: &[Vec3], topology: &Topology, p: usize, soft: Vec3, sharp: &[f32]) -> Vec3 {
+    let mut creased = [(0usize, 0.0f32); 2];
+    let mut count = 0usize;
+    let mut total = 0.0f32;
+    for &e in topology.point_edges(p) {
+        let e = us(e);
+        let s = sharp[e];
+        if topology.edge_faces(e).len() == 2 && s > 0.0 {
+            if count < 2 {
+                creased[count] = (e, s);
+            }
+            count += 1;
+            total += s.min(1.0);
+        }
+    }
+    if count < 2 {
         return soft;
     }
     let position = points[p];
-    let sharp_rule = if creased.len() == 2 {
+    let sharp_rule = if count == 2 {
         let other = |e: usize| {
             let [a, b] = topology.edges()[e];
             points[us(if us(a) == p { b } else { a })]
@@ -189,15 +229,14 @@ fn creased_point(mesh: &PolyMesh, topology: &Topology, p: usize, soft: Vec3, sha
     } else {
         position
     };
-    let mean = creased.iter().map(|&(_, s)| s.min(1.0)).sum::<f32>() / creased.len() as f32;
+    let mean = total / count as f32;
     soft.lerp(sharp_rule, mean.clamp(0.0, 1.0))
 }
 
 /// Where old point `p` moves: the Catmull-Clark rule inside the surface, the
 /// border-curve rule on borders and non-manifold edges, unchanged at corners
 /// with [`Boundary::EdgeAndCorner`] and wherever the rules do not apply.
-fn smoothed_point(mesh: &PolyMesh, topology: &Topology, face_points: &[Vec3], p: usize, boundary: Boundary) -> Vec3 {
-    let points = mesh.points();
+fn smoothed_point(points: &[Vec3], topology: &Topology, face_points: &[Vec3], p: usize, boundary: Boundary) -> Vec3 {
     let position = points[p];
     let edges = topology.point_edges(p);
     let faces = topology.point_faces(p);
@@ -209,12 +248,17 @@ fn smoothed_point(mesh: &PolyMesh, topology: &Topology, face_points: &[Vec3], p:
         points[us(if us(a) == p { b } else { a })]
     };
     // Border edges (one face) and non-manifold edges (more than two).
-    let border: Vec<Vec3> = edges
-        .iter()
-        .filter(|&&e| topology.edge_faces(us(e)).len() != 2)
-        .map(|&e| other(e))
-        .collect();
-    if border.is_empty() {
+    let mut border = [Vec3::ZERO; 2];
+    let mut borders = 0usize;
+    for &e in edges {
+        if topology.edge_faces(us(e)).len() != 2 {
+            if borders < 2 {
+                border[borders] = other(e);
+            }
+            borders += 1;
+        }
+    }
+    if borders == 0 {
         let count = edges.len();
         let n = f32::from(u16::try_from(count).unwrap_or(u16::MAX));
         if count < 3 || faces.is_empty() {
@@ -228,9 +272,10 @@ fn smoothed_point(mesh: &PolyMesh, topology: &Topology, face_points: &[Vec3], p:
     if boundary == Boundary::EdgeAndCorner && faces.len() == 1 {
         return position; // a corner
     }
-    match border[..] {
-        [previous, next] => (previous + position * 6.0 + next) / 8.0,
-        _ => position,
+    if borders == 2 {
+        (border[0] + position * 6.0 + border[1]) / 8.0
+    } else {
+        position
     }
 }
 

@@ -143,7 +143,58 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(64) {
+    match rng.below(66) {
+        65 => {
+            use crate::sculpting::SculptOp;
+            // A Sculpt tag command on a sculpted object (few levels: they grow fast).
+            let Some((node, highest)) = ids.iter().find_map(|&id| {
+                let data = &doc.scene.get(id)?.data;
+                let tag = grid4d_scene::Tags::sculpt(data.tags.as_slice())?;
+                Some((id, tag.highest()))
+            }) else {
+                return EditorCommand::MakeEditable;
+            };
+            let op = match rng.below(6) {
+                0 if highest < 2 => SculptOp::Subdivide,
+                0 | 1 => SculptOp::RemoveHighestLevel,
+                2 => SculptOp::ApplyToBase,
+                3 => SculptOp::BakeLevelToObject,
+                4 => SculptOp::AddLayer,
+                _ => SculptOp::RemoveLayer,
+            };
+            EditorCommand::SculptCommand { node, op }
+        }
+        64 => {
+            use grid4d_scene::{Sculpt, Tag};
+            let Some((id, count)) = ids.iter().find_map(|&id| {
+                let ObjectKind::Polygon { mesh, .. } = &doc.scene.get(id)?.data.kind else {
+                    return None;
+                };
+                let n = mesh.mesh().point_count();
+                (n > 0).then_some((id, n))
+            }) else {
+                return EditorCommand::MakeEditable;
+            };
+            let mut data = doc.scene.get(id).unwrap().data.clone();
+            let at = data
+                .tags
+                .iter()
+                .position(|t| t.kind() == TagKind::Sculpt)
+                .unwrap_or_else(|| {
+                    data.tags.push(Tag::Sculpt(Sculpt::zero(count).into()));
+                    data.tags.len() - 1
+                });
+            if let Tag::Sculpt(layer) = &mut data.tags[at]
+                && let Some(d) = std::sync::Arc::make_mut(layer).layers[0].levels[0].get_mut(rng.below(count))
+            {
+                *d += rng.vec(1.);
+            }
+            let inverse = doc.apply(SceneEdit::SetData { id, data }).unwrap();
+            EditorCommand::CommitLive {
+                inverse,
+                label: "Sculpt",
+            }
+        }
         0..=2 => EditorCommand::CreateObject(tag(rng)),
         3 => EditorCommand::CreateObject(ObjectKindTag::Cube),
         4 => EditorCommand::CreateChild(tag(rng)),

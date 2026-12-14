@@ -39,8 +39,8 @@ references, no `unsafe`, no `unwrap`, exhaustive `match`, and
     · [Phase 14 — Stabilisation](#phase-14--stabilisation-v10)
 17. [After 1.0 — the road to a complete suite](#after-10--the-road-to-a-complete-suite)
     · [Phase 15 — Materials, UVs and textures](#phase-15--materials-uvs-and-textures-v11)
-    · Phases 16 – 18 (in detail): render quality, modelling 2, fields and motion graphics 2
-    · Phases 19 – 24 (outlines): sculpting and painting, characters and animation 2, simulation 2, nodes, GPU rendering, pipeline
+    · Phases 16 – 19 (in detail): render quality, modelling 2, fields and motion graphics 2, sculpting and painting
+    · Phases 20 – 24 (outlines): characters and animation 2, simulation 2, nodes, GPU rendering, pipeline
 18. [Cross-cutting: testing, performance, CI, docs](#cross-cutting-testing-performance-ci-docs)
 19. [Risks & open decisions](#risks--open-decisions)
 
@@ -2018,8 +2018,8 @@ undoes, everything is saved, and a million polygons stay interactive.
     selected layer's offsets);
   * **Mask** — paints the mask instead of moving points.
 
-  Modifier keys follow the reference (Ctrl inverts, Shift smooths) once
-  19.1 has verified them against Maxon's list. **Pressure** scales the
+  Modifier keys verified in [19.1](reference/sculpt-brushes.md) follow
+  the reference. Ctrl inverts and Shift smooths. **Pressure** scales the
   strength and/or the radius (D56). Dabs allocate nothing once the
   scratch has grown.
 * **Symmetry**: X, Y and Z mirror planes in the object's space (one or
@@ -2109,7 +2109,7 @@ undoes, everything is saved, and a million polygons stay interactive.
 
 | Step | Size | Work |
 |------|------|------|
-| 19.1 | M | Specs (`sculpt-basics.md` — the tag, levels, layers, the locked base —, `sculpt-brushes.md`, `sculpt-masks-symmetry.md`, `sculpt-bake.md`, `paint-vertex-colour.md`, `paint-weights.md`, `app-format-v8.md`); the names reviewed (R8) and the modifier keys verified; `.g4d` v8 (`v7.rs` read-only with `ADDED` / `NEW_VALUES`, `v8.rs`, `FILE_FORMAT.md`, golden fixtures, fuzz and property tests); `grid4d_geom::chunked`; a pen-pressure spike on Windows (R13); the sculpting budget measured (today's cost of a point drag, a BVH build and an upload on a million polygons) and targets set |
+| 19.1 | M | Specs ([sculpt-basics.md](reference/sculpt-basics.md) — the tag, levels, layers, the locked base —, [sculpt-brushes.md](reference/sculpt-brushes.md), [sculpt-masks-symmetry.md](reference/sculpt-masks-symmetry.md), [sculpt-bake.md](reference/sculpt-bake.md), [paint-vertex-colour.md](reference/paint-vertex-colour.md), [paint-weights.md](reference/paint-weights.md), [app-format-v8.md](reference/app-format-v8.md)); the names reviewed (R8) and the modifier keys verified; `.g4d` v8 (`v7.rs` read-only with `ADDED` / `NEW_VALUES`, `v8.rs`, `FILE_FORMAT.md`, golden fixtures, fuzz and property tests); `grid4d_geom::chunked`; a pen-pressure spike on Windows (R13); the sculpting budget measured (today's cost of a point drag, a BVH build and an upload on a million polygons) and targets set |
 | 19.2 | L | **The brush engine and the live stroke**: `grid4d_geom::sculpt` (dabs, spacing, falloff, pressure, BVH sphere queries, `Bvh::refit`, partial normals); the Sculpt tag at level 0 (added by the first stroke, in the same undo step); the sculpt session, GPU page patches and the hand-over; `Tool::Sculpt` with Draw, Smooth, Inflate and Grab; the cursor; undo by chunks |
 | 19.3 | L | **Multi-resolution**: `grid4d_geom::multires` (levels, topology cached, offsets in local frames, reconstruction), edit / view / render levels, Subdivide / Remove Highest Level / Apply to Base / Bake Level to Object, the locked base, sculpt layers (strength, switch), evaluation's cached result, renders / Make Editable / Current State / export at their level |
 | 19.4 | M | **The brush set**: Clay, Layer, Flatten, Fill, Scrape, Pinch, Crease, Erase; stamps (grey pictures, turned with the stroke), lazy strokes, accumulate; the **Brushes** pane, presets in Preferences, the **Sculpt** layout |
@@ -2329,7 +2329,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R10 | Fields on the hot path | Every clone or point samples every layer each frame: 10 000 clones × a few layers, or 100 000 deformed points, must stay within the frame budget — batched sampling, layers skipped outside their bounds, results kept while nothing they read changes; measured from 18.1 and guarded by `steady_frame.rs` | Phase 18 |
 | R11 | Scrubbing history | Jumping backwards through Delay, Decay or Trails recomputes from the start frame; stepped within a frame budget like the simulation, with progress in the status bar; a scene without them pays nothing | Phase 18 |
 | R12 | Brushes on millions | A dab on a million-polygon level must not rebuild the BVH, re-triangulate or re-upload the mesh: refits, partial normals and GPU page patches (D55), measured from 19.1 and guarded by `steady_frame.rs`; if a dab still exceeds its share, dabs are merged per refresh | Phase 19 |
-| R13 | Pen pressure across systems | winit reports a pen's pressure on Windows only; 19.1 checks it on a real pen, macOS and Linux sculpt at full pressure (the manual says so) until winit reports more | Phase 19 |
+| R13 | Pen pressure across systems | Windows probe added in 19.1. Real pen check pending. Use full pressure on macOS and Linux until winit supplies it | Phase 19 |
 | R14 | Memory | Levels of a million points, their layers, masks and undo steps: chunk sharing (D54), levels reconstructed rather than stored when not edited, Undo Depth applies; peak memory measured in the acceptance | Phase 19 |
 
 ---
@@ -2356,7 +2356,19 @@ faces apart); 18.8 is done (2026-12-01: the history of earlier frames in
 evaluation and editor state, the Delay effector, Delay and Decay layers,
 Trails); 18.9 is done (2026-12-01: the acceptance test, the manual's
 picture, the budget, release 1.4.0 with `.g4d` v7 frozen; tagged `v1.4.0`, 2026-12-01).
-Phase 19 (sculpting and painting, v1.5) is planned in detail (2026-12-01:
-D52 – D58, R12 – R14, nine steps and the acceptance). Next: 19.1 — the
-specs, the names and keys reviewed, `.g4d` v8, chunked storage, the pen
-spike and the sculpting budget.
+
+Phase 19 (sculpting and painting, v1.5) started on 2026-12-13. Step 19.1
+covers the [seven specs](reference/README.md), the names and modifier
+keys, the v8 writer and v7 upgrade, chunked point data and the
+[sculpting budget](performance.md#sculpting). The
+[physical pen check](reference/sculpt-brushes.md#windows-pressure-check-r13)
+remains open under R13. Step 19.2 adds the level-zero Sculpt tag,
+Draw, Smooth, Inflate and Grab, incremental surface updates and one
+undo step per stroke. Step 19.3 adds `grid4d_geom::multires` (up to six
+Catmull-Clark levels over cached topology, finer offsets in the smooth
+surface's local frames), Edit / View / Render levels, sculpt layers with
+switches and strengths, Subdivide / Remove Highest Level / Apply to Base /
+Bake Level to Object, the locked base (a scene invariant and an alert)
+and renders, export, Make Editable and Current State at the Render level.
+Animated layer strengths and generator inputs at the Render level in
+export wait for later. Next is 19.4, the brush set.

@@ -12,10 +12,11 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 18 — Fields and motion graphics 2 (v1.4): complete 2026-12-01, released as 1.4.0 (tag `v1.4.0` on 6f9d03d) |
-| Last step done | 18.9 — Phase 18's acceptance, the manual's picture, the budget, release 1.4.0 prepared (2026-12-01) |
-| Next step | 19.1 — Phase 19 (sculpting and painting, v1.5) is planned in detail: specs, `.g4d` v8, chunked storage, the pen spike, the sculpting budget |
-| Tests | 1120 (and 27 ignored, run by hand: three timings, the walkthrough, the Boolean's, the Symmetry's, the Spline Boolean's, the Reduce's, soft selection's, the Bevel profile's, the crease's, the deformers' and the Cloner 2's pictures, the README pictures, and the manual's Texture Manager, Sky, light-linking, Sky / Environment, lens, passes, adaptive sampling, denoiser, render region, Render Queue, subsurface and displacement pictures), all passing; clippy and rustfmt clean |
+| Current phase | 19 — Sculpting and painting (v1.5), started 2026-12-13 |
+| Last release | 1.4.0, tag `v1.4.0` on 6f9d03d (2026-12-01) |
+| Current step | 19.3 — sculpt levels, layers and the locked base; R12 and R13 open |
+| Next implementation | 19.4 — the brush set |
+| Tests | 1153 workspace tests passed, 29 ignored. Clippy and rustfmt clean. |
 
 ---
 
@@ -3569,7 +3570,7 @@ risks R5 – R8 go with it.
 
 ---
 
-## Phase 18 — Fields and motion graphics 2 (2026-11-29 – )
+## Phase 18 — Fields and motion graphics 2 (2026-11-29 – 2026-12-01)
 
 | Step | What was built | Tests |
 |------|----------------|-------|
@@ -3865,6 +3866,101 @@ risks R5 – R8 go with it.
 - **Released.** Tag `v1.4.0` on 6f9d03d (2026-12-01): the Release workflow
   built the Windows, macOS and Linux packages, uploaded them to itch.io and
   made the draft GitHub release, all on the first run.
+
+---
+
+## Phase 19 — Sculpting and painting (2026-12-13 – )
+
+| Step | What was built | Tests |
+|------|----------------|-------|
+| Plan | `767f477` (2026-12-01) covers D52–D58, R12–R14 and nine steps for 1.5 | 1120 |
+| 19.1 | Seven [behaviour specs](reference/README.md), names and modifier keys reviewed, the v8 writer and v7 upgrade with golden archives and property tests, chunked point data, a pressure probe and the [sculpting budget](performance.md#sculpting) | 1125 |
+| 19.2 | Level-zero Sculpt tag in v8, four brushes, a live viewport session with a refitted BVH, incremental normals, GPU page updates and chunked undo | 1138 |
+| 19.3 | `grid4d_geom::multires` levels with offsets in local frames, Edit / View / Render levels, sculpt layers, Subdivide / Remove Highest Level / Apply to Base / Bake Level to Object, the locked base, renders / export / Make Editable / Current State at the Render level, v8 levels and layers | 1153 |
+
+**19.1 — Preparing for the first brush stroke**
+
+- **Names and controls.** Use Sculpt, Draw, Clay, Crease, Mask, Paint,
+  Vertex Colour and Vertex Map. The reference's Sculpt shortcuts confirm
+  Ctrl for inversion and Shift for smoothing. Shift softens a mask.
+- **Frozen documents.** The current DTOs moved to `v8.rs`. The two
+  upgrade lists in `v7.rs` start empty. All nine entries across the demo
+  and full archives match v7 after decompression apart from the two
+  version numbers. During generation a reader test raced the first write
+  of the demo archive. One test now writes, compares and loads it in order.
+- **Loader checks.** The load target uses all 15 fixtures. The local
+  Windows run also replayed 1,000 v7/v8 archives with changed JSON
+  numbers. This was a stable Rust smoke test without coverage or sanitizers.
+  The nightly Linux job runs the instrumented target.
+- **Undo memory.** `Chunked<T>` snapshots share the chunk table and the
+  data. A stroke changing three offsets across a boundary in a million
+  points detaches two 48 KiB chunks and the table. The other 243 chunks
+  stay shared. A second write to the same chunk reuses its storage.
+- **Pressure.** The [probe](reference/sculpt-brushes.md#windows-pressure-check-r13)
+  distinguishes reported contact force from fallback pressure. No pen was
+  detected on the Windows machine. Record the real device and pressure
+  range before closing R13.
+- **Frame time.** The benchmark times the mesh edit, first pick, surface
+  rebuild and actual viewport buffer uploads independently. Step 19.2
+  needs local updates for all four operations.
+
+**19.2 — The first live stroke (2026-12-13)**
+
+- **Editing.** Mesh ▸ Sculpt works on editable polygons. Draw, Smooth,
+  Inflate and Grab share the radius, falloff, spacing and pressure controls.
+  A headless viewport test sends touch force with synthetic mouse events,
+  checks that the brush applies once and verifies zero pressure. A separate
+  stroke test compares document bytes before and after Esc, Undo and Redo.
+- **History and files.** Release adds or updates the Sculpt tag in one
+  command. The v8 fixture contains a displaced point. Tests reject a broken
+  offset entry and a v7 file claiming the new tag. Generators receive the
+  displaced shape. Component tools keep the base. Basic topology-changing
+  rebuilds are blocked while the tag is present. The full lock and the
+  commands to bake or apply a level belong to 19.3.
+- **Live geometry.** Tests compare refitted picks and local corner normals
+  with full rebuilds. Adjacent dirty pages share a buffer write. After
+  warm-up all four brush paths passed the zero allocation check. The
+  release snapshot shares connectivity and UVs. The GPU test verifies the
+  buffer identity across the change of mesh ID.
+- **Measurements.** Plane segments are capped at 1,000 per axis, so the
+  [benchmark](performance.md#level-zero-draw-measurements-192) now checks
+  the exact face count on a subdivided cube. Its vertex buffer exceeded
+  the default device limit. The native app and test request up to 512 MiB
+  when available. Dense dabs exceeded the 8 ms target. Continuous full
+  viewport timing (R12) and a physical pen (R13) remain open.
+
+**19.3 — Levels and layers (2026-12-14)**
+
+- **One subdivision, two uses.** The Subdivision Surface's level step was
+  split into edge sharpness, carried creases, point rules over a given
+  topology and the face split, so `multires::Levels` reuses each level's
+  topology and only reruns the point rules. A test keeps its levels equal
+  to `subdivide_creased`, creases included.
+- **Frames before moves.** The first reconstruction read each point's
+  frame after earlier points had already moved, so detail drifted on
+  curved parts. All frames of a level now come from the plain subdivided
+  shape first, then the offsets are added. A rigid turn of the base turns
+  the finest detail with it (test), and so does a change on level 1.
+- **The locked base.** Rebuilding tools already refused a sculpted mesh
+  silently. The rule now lives in the scene: `SetData` refuses a polygon
+  object whose faces no longer fit its Sculpt tag
+  (`SceneError::SculptedMesh`), and the commands that would change faces
+  show an alert before doing anything, so the history stays unchanged
+  (test). The tag stays a lock when switched off: its offsets are numbered
+  by the points.
+- **Which level where.** Evaluation keeps one cached mesh per sculpted
+  object at the level its use asks for; the object being sculpted shows
+  Edit with its frames, so a stroke at level 2 writes offsets in the right
+  frames divided by the layer's strength. Export and Current State ask
+  for Render through `EvaluatedScene::set_sculpt_level`. Generator inputs
+  in an export still come at View: left for later, with animated layer
+  strengths.
+- **Files.** The v8 Sculpt tag gained optional levels (one entry per
+  level, `null` when all zero), layers and the level choices; counts are
+  computed from the base's connectivity before any entry is read. The full
+  fixture holds two levels and a second layer at 40 %.
+- **Memory.** The first full test run failed to link with "the paging
+  file is too small"; it passed with `cargo test --workspace -j 4`.
 
 ---
 

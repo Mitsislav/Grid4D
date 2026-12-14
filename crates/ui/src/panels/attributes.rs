@@ -422,6 +422,13 @@ impl AttributesPanel {
                     commands.push(EditorCommand::BakeMaterialTag(tag));
                 }
             }
+            // A Sculpt tag's levels and layers.
+            if let Some(Tag::Sculpt(sculpt)) = data.tags.get(index)
+                && matches!(data.kind, ObjectKind::Polygon { .. })
+            {
+                ui.add_space(4.0);
+                sculpt_buttons(ui, id, sculpt, commands);
+            }
             self.finish_node_edit(ui, doc, id, &data, key("Edit Tag"), commands);
             return;
         }
@@ -1451,6 +1458,28 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
                 );
                 ui.end_row();
             }
+            Tool::Sculpt => {
+                use grid4d_geom::{sculpt::Brush, soft::Falloff};
+                let settings = &mut editor.sculpt;
+                choice_row(ui, "Brush", &mut settings.brush, &Brush::ALL, |v| tr(v.label()));
+                check_row(ui, "World Units", &mut settings.world_units);
+                attr_label(ui, "Radius", LABEL_WIDTH);
+                let field = ui.add_sized(
+                    [FIELD_WIDTH, 19.0],
+                    DragValue::new(&mut settings.radius)
+                        .speed(0.5)
+                        .range(0.01..=10000.)
+                        .suffix(if settings.world_units { " cm" } else { " px" }),
+                );
+                name_field(ui, &field, "Radius");
+                ui.end_row();
+                fraction_row(ui, "Strength", &mut settings.strength);
+                fraction_row(ui, "Spacing", &mut settings.spacing);
+                settings.spacing = settings.spacing.max(0.01);
+                choice_row(ui, "Falloff", &mut settings.falloff, &Falloff::ALL, |v| tr(v.label()));
+                check_row(ui, "Pressure Strength", &mut settings.pressure_strength);
+                check_row(ui, "Pressure Radius", &mut settings.pressure_radius);
+            }
             Tool::Crease => {
                 let m = &mut editor.modeling_settings;
                 attr_label(ui, "Crease", LABEL_WIDTH);
@@ -1772,6 +1801,7 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
             Tag::Material(tag) => material_tag_rows(ui, k, tag, scene, owner),
             Tag::Dynamics(body) => body_rows(ui, body),
             Tag::VertexMap(map) => vertex_map_rows(ui, map),
+            Tag::Sculpt(sculpt) => sculpt_rows(ui, sculpt),
             Tag::CloneSelection(selection) => clone_selection_rows(ui, selection),
         });
     // A map made by fields: its list.
@@ -1794,6 +1824,9 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
         }
         Tag::VertexMap(_) => key(
             "A weight per point: deformers with a Vertex Map layer of this name act only as much as it says (Mesh › Vertex Map for its commands)",
+        ),
+        Tag::Sculpt(_) => key(
+            "The Sculpt tool works at the Edit level on the active layer; the viewport shows the View level, renders and exports the Render level. The base mesh's faces are locked while the tag is there.",
         ),
         Tag::CloneSelection(_) => key(
             "A set of the Cloner's clones: while the tag is selected, clicks and Rectangle Selection pick clones (Shift adds, Ctrl removes); effectors with a Clone Selection layer of this name act only on them",
@@ -3565,6 +3598,131 @@ fn vertex_map_rows(ui: &mut Ui, map: &mut grid4d_scene::VertexMap) {
         ui.label(trf("{0} points, {1} above 0", &[&count, &set]));
         ui.end_row();
     }
+}
+
+/// A Sculpt tag's rows: its switch, the levels each use shows and its
+/// layers (the active one, switches, strengths, the active one's name). The
+/// tag is copied only when something changed.
+fn sculpt_rows(ui: &mut Ui, sculpt: &mut std::sync::Arc<grid4d_scene::Sculpt>) {
+    let highest = u32::try_from(sculpt.highest()).unwrap_or(u32::MAX);
+    let mut enabled = sculpt.enabled;
+    let mut levels = [sculpt.edit, sculpt.view, sculpt.render].map(|l| u32::from(l).min(highest));
+    let mut active = sculpt.active;
+    let mut layers: Vec<(bool, f32)> = sculpt.layers.iter().map(|l| (l.enabled, l.strength)).collect();
+    let mut name = sculpt.layers.get(active).map(|l| l.name.clone()).unwrap_or_default();
+
+    check_row(ui, "Enabled", &mut enabled);
+    attr_label(ui, "Levels", LABEL_WIDTH);
+    ui.label(trf("{0} above the base mesh", &[&highest]));
+    ui.end_row();
+    for (label, value) in [key("Edit Level"), key("View Level"), key("Render Level")]
+        .into_iter()
+        .zip(&mut levels)
+    {
+        bounded_count_row(ui, label, value, 0, highest);
+    }
+    for (i, (layer, (on, strength))) in sculpt.layers.iter().zip(&mut layers).enumerate() {
+        // The Base layer's name (`grid4d_scene::BASE_LAYER`) is shown translated.
+        let shown = if i == 0 { tr("Base") } else { layer.name.as_str() };
+        ui.radio_value(&mut active, i, shown);
+        ui.horizontal(|ui| {
+            let switch = ui.checkbox(on, "");
+            name_field(ui, &switch, key("Layer Enabled"));
+            let mut percent = *strength * 100.0;
+            let field = ui.add_sized(
+                [FIELD_WIDTH, 19.0],
+                DragValue::new(&mut percent).speed(0.5).range(0.0..=100.0).suffix(" %"),
+            );
+            name_field(ui, &field, "Strength");
+            if field.changed() {
+                *strength = percent / 100.0;
+            }
+        });
+        ui.end_row();
+    }
+    if active > 0 {
+        attr_label(ui, "Layer Name", LABEL_WIDTH);
+        let field = ui.add_sized([FIELD_WIDTH * 1.5, 19.0], TextEdit::singleline(&mut name));
+        name_field(ui, &field, "Layer Name");
+        ui.end_row();
+    }
+
+    let [edit, view, render] = levels.map(|l| u8::try_from(l).unwrap_or(u8::MAX));
+    let renamed = active > 0 && active == sculpt.active && sculpt.layers.get(active).is_some_and(|l| l.name != name);
+    let changed = enabled != sculpt.enabled
+        || [edit, view, render] != [sculpt.edit, sculpt.view, sculpt.render]
+        || active != sculpt.active
+        || renamed
+        || sculpt
+            .layers
+            .iter()
+            .zip(&layers)
+            .any(|(l, &(on, s))| l.enabled != on || l.strength != s);
+    if changed {
+        let tag = std::sync::Arc::make_mut(sculpt);
+        tag.enabled = enabled;
+        tag.edit = edit;
+        tag.view = view;
+        tag.render = render;
+        tag.active = active;
+        for (layer, (on, strength)) in tag.layers.iter_mut().zip(layers) {
+            layer.enabled = on;
+            layer.strength = strength;
+        }
+        if renamed && let Some(layer) = tag.layers.get_mut(active) {
+            layer.name = name;
+        }
+    }
+}
+
+/// A Sculpt tag's commands on object `id` (each one undo step).
+fn sculpt_buttons(ui: &mut Ui, id: NodeId, sculpt: &grid4d_scene::Sculpt, commands: &mut CommandQueue) {
+    use crate::sculpting::SculptOp;
+    let buttons: [(SculptOp, bool, &str); 6] = [
+        (
+            SculptOp::Subdivide,
+            true,
+            key("Adds a finer level above the highest; the Edit and View levels move to it"),
+        ),
+        (
+            SculptOp::RemoveHighestLevel,
+            sculpt.highest() > 0,
+            key("Removes the highest level and the detail sculpted on it"),
+        ),
+        (
+            SculptOp::ApplyToBase,
+            true,
+            key(
+                "Moves the base mesh's points to where the layers' level-0 offsets put them; finer detail follows the surface",
+            ),
+        ),
+        (
+            SculptOp::BakeLevelToObject,
+            true,
+            key("Adds a polygon object holding the Edit level as it shows, without the tag"),
+        ),
+        (
+            SculptOp::AddLayer,
+            sculpt.layers.len() < grid4d_scene::MAX_SCULPT_LAYERS,
+            key("Adds an empty layer and makes it the one the brushes change"),
+        ),
+        (
+            SculptOp::RemoveLayer,
+            sculpt.active > 0,
+            key("Removes the active layer (the Base layer stays)"),
+        ),
+    ];
+    ui.horizontal_wrapped(|ui| {
+        for (op, enabled, hint) in buttons {
+            if ui
+                .add_enabled(enabled, Button::new(tr(op.label())))
+                .on_hover_text(tr(hint))
+                .clicked()
+            {
+                commands.push(EditorCommand::SculptCommand { node: id, op });
+            }
+        }
+    });
 }
 
 /// A Clone Selection tag's rows: its name and how many clones it holds.

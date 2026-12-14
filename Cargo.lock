@@ -2026,6 +2026,7 @@ dependencies = [
  "grid4d-geom",
  "grid4d-scene",
  "naga",
+ "pollster 1.0.1",
  "wgpu",
 ]
 

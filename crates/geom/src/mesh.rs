@@ -1,4 +1,4 @@
-use std::{fmt, ops::Range};
+use std::{fmt, ops::Range, sync::Arc};
 
 use glam::{Vec2, Vec3};
 
@@ -46,11 +46,12 @@ impl std::error::Error for MeshError {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct PolyMesh {
     points: Vec<Vec3>,
+    // Position snapshots share connectivity and UVs until a topology or UV edit.
     /// One entry per face plus a leading `0`: never empty.
-    face_starts: Vec<u32>,
-    face_points: Vec<u32>,
+    face_starts: Arc<Vec<u32>>,
+    face_points: Arc<Vec<u32>>,
     /// One UV per corner, when the mesh has UVs.
-    uvs: Option<Vec<Vec2>>,
+    uvs: Option<Arc<Vec<Vec2>>>,
 }
 
 impl Default for PolyMesh {
@@ -65,8 +66,8 @@ impl PolyMesh {
     pub fn new() -> Self {
         Self {
             points: Vec::new(),
-            face_starts: vec![0],
-            face_points: Vec::new(),
+            face_starts: Arc::new(vec![0]),
+            face_points: Arc::default(),
             uvs: None,
         }
     }
@@ -120,10 +121,10 @@ impl PolyMesh {
             .and_then(|end| u32::try_from(end).ok())
             .ok_or(MeshError::TooLarge)?;
         let face = u32_index(self.face_count());
-        self.face_points.extend_from_slice(corners);
-        self.face_starts.push(end);
+        Arc::make_mut(&mut self.face_points).extend_from_slice(corners);
+        Arc::make_mut(&mut self.face_starts).push(end);
         if let Some(uvs) = &mut self.uvs {
-            uvs.resize(self.face_points.len(), Vec2::ZERO);
+            Arc::make_mut(uvs).resize(self.face_points.len(), Vec2::ZERO);
         }
         Ok(face)
     }
@@ -138,13 +139,45 @@ impl PolyMesh {
                 corners: self.face_points.len(),
             });
         }
-        self.uvs = uvs;
+        self.uvs = uvs.map(Arc::new);
         Ok(())
     }
 
     #[must_use]
     pub fn points(&self) -> &[Vec3] {
         &self.points
+    }
+
+    /// The same faces and UVs (shared, not copied) holding `points`, one per
+    /// point of this mesh; `None` for another count.
+    #[must_use]
+    pub fn with_point_vec(&self, points: Vec<Vec3>) -> Option<Self> {
+        (points.len() == self.points.len()).then(|| Self {
+            points,
+            face_starts: Arc::clone(&self.face_starts),
+            face_points: Arc::clone(&self.face_points),
+            uvs: self.uvs.clone(),
+        })
+    }
+
+    /// Whether `other` shares this mesh's faces and UVs (the same storage: a
+    /// copy made by moving points). Cheap, and false for equal copies.
+    #[must_use]
+    pub fn shares_connectivity(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.face_starts, &other.face_starts)
+            && Arc::ptr_eq(&self.face_points, &other.face_points)
+            && match (&self.uvs, &other.uvs) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+
+    /// Whether both meshes have the same faces (corner by corner), whatever
+    /// their points and UVs.
+    #[must_use]
+    pub fn same_faces(&self, other: &Self) -> bool {
+        self.face_starts == other.face_starts && self.face_points == other.face_points
     }
 
     /// Moving points never changes the topology, so this cannot break the mesh.
@@ -156,7 +189,7 @@ impl PolyMesh {
     /// swap a face's point for a new copy, which keeps every face's points distinct.
     pub(crate) fn set_corner_point(&mut self, corner: usize, point: u32) {
         debug_assert!(us(point) < self.points.len(), "point {point} out of range");
-        self.face_points[corner] = point;
+        Arc::make_mut(&mut self.face_points)[corner] = point;
     }
 
     #[must_use]
@@ -206,7 +239,7 @@ impl PolyMesh {
     /// One UV per corner, if the mesh has UVs.
     #[must_use]
     pub fn uvs(&self) -> Option<&[Vec2]> {
-        self.uvs.as_deref()
+        self.uvs.as_deref().map(Vec::as_slice)
     }
 
     /// Newell's vector of face `face`: perpendicular to the face, pointing to its
@@ -242,15 +275,15 @@ impl PolyMesh {
     pub fn with_faces_where(&self, keep: impl Fn(usize) -> bool) -> Self {
         let mut mesh = Self {
             points: self.points.clone(),
-            uvs: self.uvs.as_ref().map(|_| Vec::new()),
+            uvs: self.uvs.as_ref().map(|_| Arc::default()),
             ..Self::new()
         };
         for face in (0..self.face_count()).filter(|&f| keep(f)) {
             let range = self.corner_range(face);
-            mesh.face_points.extend_from_slice(&self.face_points[range.clone()]);
-            mesh.face_starts.push(u32_index(mesh.face_points.len()));
+            Arc::make_mut(&mut mesh.face_points).extend_from_slice(&self.face_points[range.clone()]);
+            Arc::make_mut(&mut mesh.face_starts).push(u32_index(mesh.face_points.len()));
             if let (Some(kept), Some(uvs)) = (&mut mesh.uvs, &self.uvs) {
-                kept.extend_from_slice(&uvs[range]);
+                Arc::make_mut(kept).extend_from_slice(&uvs[range]);
             }
         }
         mesh

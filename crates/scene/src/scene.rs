@@ -16,6 +16,9 @@ pub enum SceneError {
     WouldCreateCycle,
     /// The node is not the root of a subtree removed with [`Scene::detach`].
     NotDetached,
+    /// A Sculpt tag would not fit its object's mesh: the mesh's faces or
+    /// point numbers changed under it, or the tag is for another mesh.
+    SculptedMesh,
 }
 
 impl fmt::Display for SceneError {
@@ -24,6 +27,7 @@ impl fmt::Display for SceneError {
             Self::NodeNotFound => f.write_str("node not found in scene"),
             Self::WouldCreateCycle => f.write_str("a node cannot be parented under itself or its descendants"),
             Self::NotDetached => f.write_str("node is not the root of a detached subtree"),
+            Self::SculptedMesh => f.write_str("the Sculpt tag does not fit the object's mesh"),
         }
     }
 }

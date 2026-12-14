@@ -37,6 +37,7 @@ pub mod recent;
 pub mod render_queue;
 pub mod rendering;
 pub mod scripts;
+pub mod sculpting;
 pub mod shell;
 pub mod shortcuts;
 pub mod simulation;

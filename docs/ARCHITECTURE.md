@@ -90,13 +90,49 @@ a new variant). `cargo clippy -- -D warnings` must pass.
 **Shaders** are WGSL files validated in `cargo test`; every `#[repr(C)]` struct
 shared with a shader has a size test.
 
-**Files.** A released `.g4d` version never changes: new data means a new
-version and a migration. The current version's module (`io/src/v7.rs`) reads
-and writes; an older archive version is upgraded to it as JSON first, one
-version at a time (`io/src/v3.rs` to version 4, `io/src/v4.rs` to version 5,
-`io/src/v5.rs` to version 6, `io/src/v6.rs` to version 7; each of the last
-three only lists what the next version adds, and `io/src/upgrade.rs` drops those fields and refuses those
-values), so its meaning stays fixed while the current one grows. Loading never trusts sizes a file claims and rejects
+**Per-point snapshots.** For sculpt and paint data, `grid4d_geom::chunked`
+shares a table of reference-counted slices. Each slice holds 4,096 values
+except for a possible shorter tail. The first write after a snapshot
+detaches the table and the touched slice. Mesh handles keep their existing
+whole-mesh snapshots. The file format is independent of chunk size.
+
+**Live sculpting.** The active viewport owns a `sculpt::Session`.
+`grid4d_geom::sculpt::Surface` holds the working positions, edge and
+face adjacency, a triangle BVH and its point-to-leaf index. Each dab
+refits affected leaves and ancestors. Incident faces refresh their
+area vectors and unit normals. The renderer coalesces adjacent dirty
+pages of 128 corners or line vertices before writing to the GPU.
+The document stays unchanged until release. Esc restores each touched
+point from its first value in the stroke and patches the same buffers.
+
+A completed stroke writes the changed offsets and any new tag in one
+`SetData` recorded by `CommitLive`. The session snapshots positions
+once on release. Mesh clones share face indices, face starts and UVs
+until those arrays change. Evaluation adopts the snapshot for that base
+mesh and tag, and the renderer re-keys the existing buffers. Component
+editing keeps the original mesh. Generator inputs include the Sculpt tag
+so a change invalidates their results too.
+
+**Sculpt levels.** `grid4d_geom::multires::Levels` subdivides a base mesh
+up to six times (Catmull-Clark, creases and hard edges kept, old points
+first) and keeps each level's topology, crease sharpness and faces;
+`reconstruct` rebuilds a level from base points and per-level offsets,
+turning finer offsets from the smooth surface's local frames. The scene's
+`Sculpt` tag holds layers of offsets per level (`Chunked<Vec3>`) and the
+Edit, View and Render choices; `SceneEdit::SetData` refuses a mesh whose
+faces would no longer fit the tag. Evaluation keeps one `SculptMesh` per
+sculpted object (its `Levels` reused while base and creases stay) at the
+level its use asks for: View in the editor, Render for renders and
+whatever `EvaluatedScene::set_sculpt_level` says (export, Current State),
+Edit for the object being sculpted. The UI's `sculpting.rs` turns the
+tag's commands into document edits.
+
+**Files.** A released `.g4d` version never changes. The current module
+(`io/src/v8.rs`) reads and writes. Older archives pass through JSON
+upgrades one version at a time (`v3.rs` through `v7.rs`). Each frozen
+version describes how to reach the next. The shared `upgrade.rs` drops
+fields ignored by the old reader and rejects new enum values.
+Loading never trusts sizes a file claims and rejects
 numbers that are not finite. Files are read through `grid4d_io::read_file`
 (the memory reserved first, so a file too large is an error, not an abort)
 and written to a temporary file that replaces the old one only when complete.

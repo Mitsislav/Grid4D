@@ -37,6 +37,7 @@ mod plugin;
 mod reduce;
 mod render;
 mod scene;
+mod sculpt;
 mod sky;
 mod spline;
 mod tag;
@@ -77,6 +78,7 @@ pub use render::{
     RenderSettings,
 };
 pub use scene::{Detached, Scene, SceneError, WalkItem};
+pub use sculpt::{BASE_LAYER, MAX_SCULPT_LAYERS, Sculpt, SculptLayer, SculptLevel};
 pub use sky::{Environment, Sky, SunPlacement};
 pub use spline::{SplineHandle, SplineId};
 pub use tag::{

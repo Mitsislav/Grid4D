@@ -1,10 +1,9 @@
-//! Format version 5 (Grid4D 1.2), frozen: read only, through version 6
-//! (and from there through version 7, `v6.rs`).
+//! Format version 5 (Grid4D 1.2), frozen. Read only, upgraded to version 6.
 //!
 //! Version 6 keeps version 5's layout and only adds to it, so a version 5
 //! `document.json` is read by turning it into a version 6 one ([`upgrade`], a
 //! change of the JSON itself; the mechanism is [`crate::upgrade`]) and then
-//! through version 6's types. This module is the whole difference between the
+//! on to the current version. This module is the whole difference between the
 //! two, and it keeps version 5's meaning fixed while version 6 grows:
 //!
 //! * every field version 6 adds is listed in [`ADDED`] and **removed** from a

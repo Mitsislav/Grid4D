@@ -23,6 +23,7 @@ use crate::{
     deform::{self, Active, Base, Deformed, Link},
     drawable,
     generator::{self, GeneratorNote, Input, Options},
+    sculpt::SculptMesh,
 };
 
 /// How picking tests a ray against a node, in its object space.
@@ -177,6 +178,13 @@ pub const MAX_LINKED_LIGHTS: usize = 64;
 /// before drawing or picking.
 #[derive(Debug, Default)]
 pub struct EvaluatedScene {
+    /// Isolate the edited surface even when two objects share the same base.
+    sculpt_target: Option<NodeId>,
+    /// The level sculpted objects show when not sculpted (`None`: View in the
+    /// editor, Render for renders).
+    sculpt_level: Option<grid4d_scene::SculptLevel>,
+    /// Sculpted objects' shown meshes (and the object being sculpted).
+    sculpted: HashMap<NodeId, SculptMesh>,
     nodes: Vec<EvaluatedNode>,
     /// The enabled Cloners' clones, by Cloner in pre-order.
     instances: Vec<EvaluatedInstance>,
@@ -436,6 +444,59 @@ impl EvaluatedScene {
         }
     }
 
+    /// Selecting the tool gives even an untagged object a private draw key.
+    pub fn set_sculpt_target(&mut self, id: Option<NodeId>) {
+        if self.sculpt_target != id {
+            self.sculpt_target = id;
+            self.revision = None;
+        }
+    }
+
+    /// Keep the mesh produced on release. No second reconstruction or upload.
+    pub fn adopt_sculpt(
+        &mut self,
+        id: NodeId,
+        base: MeshId,
+        tag: std::sync::Arc<grid4d_scene::Sculpt>,
+        mesh: MeshHandle,
+    ) {
+        if let Some(entry) = self.sculpted.get_mut(&id) {
+            entry.adopt(base, tag, mesh);
+        }
+        self.revision = None;
+    }
+
+    /// Which level sculpted objects show (the object being sculpted always
+    /// shows its Edit level). Export, Make Editable and Current State to
+    /// Object ask for Render.
+    pub fn set_sculpt_level(&mut self, level: grid4d_scene::SculptLevel) {
+        if self.sculpt_level != Some(level) {
+            self.sculpt_level = Some(level);
+            self.revision = None;
+        }
+    }
+
+    /// Object `id`'s sculpted mesh as shown (before hidden polygons are left
+    /// out), when it has an enabled Sculpt tag.
+    #[must_use]
+    pub fn sculpted(&self, id: NodeId) -> Option<&MeshHandle> {
+        self.sculpted.get(&id).filter(|e| e.tag.is_some()).map(|e| &e.mesh)
+    }
+
+    /// The level object `id` shows, when it has an enabled Sculpt tag.
+    #[must_use]
+    pub fn sculpt_level_shown(&self, id: NodeId) -> Option<usize> {
+        self.sculpted.get(&id).filter(|e| e.tag.is_some()).map(|e| e.shown)
+    }
+
+    /// The frames of the points of the level the object being sculpted shows
+    /// (empty at level 0: its own axes), as a brush turns its moves into
+    /// offsets.
+    #[must_use]
+    pub fn sculpt_frames(&self, id: NodeId) -> &[Quat] {
+        self.sculpted.get(&id).map_or(&[], |e| e.frames.as_slice())
+    }
+
     /// The seconds at the current frame (from the start of time, frame 0).
     #[must_use]
     pub fn seconds(&self) -> f32 {
@@ -461,6 +522,11 @@ impl EvaluatedScene {
         let revision = scene.revision();
         let (purpose, frame) = (self.purpose, self.frame);
         let (nodes, meshes, polygons, shown) = (&mut self.nodes, &mut self.meshes, &mut self.polygons, &mut self.shown);
+        let (sculpted, sculpt_target) = (&mut self.sculpted, self.sculpt_target);
+        let sculpt_choice = self.sculpt_level.unwrap_or(match purpose {
+            Purpose::Editor => grid4d_scene::SculptLevel::View,
+            Purpose::Render => grid4d_scene::SculptLevel::Render,
+        });
         let (curves, curve_cache, splines) = (&mut self.curves, &mut self.curve_cache, &mut self.splines);
         let (generated, inputs, cage_stack) = (&mut self.generated, &mut self.inputs, &mut self.cage_stack);
         let deferring = self.deferring;
@@ -562,9 +628,31 @@ impl EvaluatedScene {
             let mut surface: Option<MeshHandle> = None;
             if let ObjectKind::Polygon { mesh, components } = &*kind {
                 polygons.insert(id, (mesh.clone(), components.clone()));
+                let sculpt = data.tags.sculpt().filter(|t| t.enabled);
+                let target = sculpt_target == Some(id);
+                let mut level = 0;
+                let mesh = if sculpt.is_some() || target {
+                    let choice = if target {
+                        grid4d_scene::SculptLevel::Edit
+                    } else {
+                        sculpt_choice
+                    };
+                    let wanted = sculpt.map_or(0, |t| t.level(choice));
+                    let entry = match sculpted.remove(&id) {
+                        Some(entry) if entry.matches(mesh, components, sculpt, wanted, target) => entry,
+                        old => SculptMesh::build(mesh, components, sculpt, wanted, target, old),
+                    };
+                    let entry = sculpted.entry(id).or_insert(entry);
+                    entry.seen = revision;
+                    level = entry.shown;
+                    &entry.mesh
+                } else {
+                    mesh
+                };
+                // Hidden polygons and hard edges are numbered on level 0.
                 let hidden = &components.hidden().polygons;
                 let hard = &components.state().hard;
-                let mesh = if hidden.is_empty() && hard.is_empty() {
+                let mesh = if level > 0 || (hidden.is_empty() && hard.is_empty()) {
                     mesh
                 } else {
                     &shown_mesh(shown, id, mesh, hidden, hard).mesh
@@ -636,8 +724,9 @@ impl EvaluatedScene {
                 });
                 curves.insert(handle.id(), handle);
             }
-            let mut bounds = if kind.is_spline() || deform::is_deformer(&kind) || kind.is_effector() || kind.is_field()
-            {
+            let mut bounds = if let Some(mesh) = &surface {
+                mesh.bounds()
+            } else if kind.is_spline() || deform::is_deformer(&kind) || kind.is_effector() || kind.is_field() {
                 bounds_of_curve
             } else {
                 kind.local_bounds()
@@ -1022,6 +1111,7 @@ impl EvaluatedScene {
         self.plugin_meshes.retain(|_, entry| entry.seen == revision);
         self.text_meshes.retain(|_, entry| entry.seen == revision);
         self.deformed.retain(|_, entry| entry.seen == revision);
+        self.sculpted.retain(|_, entry| entry.seen == revision);
         self.curve_cache.retain(|_, entry| entry.seen == revision);
         let used = &self.cloning.used;
         self.cloning.surfaces.retain(|id, _| used.contains(id));
@@ -2268,7 +2358,13 @@ fn surface_of(
     let node = scene.get(target)?;
     let kind = node.data.kind_at(frame);
     if let ObjectKind::Polygon { mesh, .. } = &*kind {
-        return Some((mesh.clone(), world));
+        let shown = node
+            .data
+            .tags
+            .sculpt()
+            .filter(|t| t.enabled)
+            .map_or_else(|| mesh.clone(), |tag| MeshHandle::new(tag.level_zero(mesh.mesh())));
+        return Some((shown, world));
     }
     // A primitive's shape, made once while it stays the same.
     if let Some((made_from, mesh)) = surfaces.get(&target)
@@ -3400,6 +3496,131 @@ mod tests {
             panic!("no result")
         };
         eval.mesh(mesh).unwrap().clone()
+    }
+
+    #[test]
+    fn sculpt_levels_show_by_use_and_are_kept_until_something_changes() {
+        use grid4d_scene::{Sculpt, SculptLevel};
+        let mut doc = Document::new("Levels");
+        let base = MeshHandle::new(grid4d_geom::primitives::cube(Vec3::splat(100.), [1, 1, 1]));
+        let id = doc.scene.insert(Node::new("Cube", ObjectKind::polygon(base.clone())));
+        let mut tag = Sculpt::zero(8).subdivided(26).subdivided(98);
+        // A bump on level 2, along the normal of a point of the top face.
+        let levels = grid4d_geom::multires::Levels::new(base.mesh(), &Default::default(), 2).unwrap();
+        let plain = levels.reconstruct(base.mesh().points(), 2, |_, _| {}, None).unwrap();
+        let top = (0..98)
+            .max_by(|&a, &b| plain.points()[a].y.total_cmp(&plain.points()[b].y))
+            .unwrap();
+        let rest = plain.points()[top].y;
+        *tag.layers[0].levels[2].get_mut(top).unwrap() = Vec3::Y * 5.;
+        (tag.edit, tag.view, tag.render) = (2, 1, 2);
+        doc.scene
+            .get_mut(id)
+            .unwrap()
+            .data
+            .tags
+            .push(Tag::Sculpt(tag.clone().into()));
+        let shown = |eval: &EvaluatedScene| {
+            eval.mesh(match node(eval, id).pick {
+                PickShape::Mesh(m) => m,
+                _ => panic!("a mesh"),
+            })
+            .unwrap()
+            .clone()
+        };
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        assert_eq!(
+            (shown(&eval).mesh().point_count(), eval.sculpt_level_shown(id)),
+            (26, Some(1))
+        );
+        assert!(eval.sculpt_frames(id).is_empty(), "frames only for the sculpted object");
+        assert_eq!(
+            eval.polygon(id).unwrap().1.id(),
+            base.id(),
+            "components stay on the base"
+        );
+        // An unchanged tag keeps its mesh; the object being sculpted shows Edit with frames.
+        let kept = shown(&eval).id();
+        doc.scene.get_mut(id).unwrap().data.name = "Renamed".into();
+        eval.update(&doc.scene);
+        assert_eq!(shown(&eval).id(), kept);
+        eval.set_sculpt_target(Some(id));
+        eval.update(&doc.scene);
+        let edit = shown(&eval);
+        assert_eq!((edit.mesh().point_count(), eval.sculpt_frames(id).len()), (98, 98));
+        let lift = edit.mesh().points()[top].y;
+        assert!((lift - rest - 5.).abs() < 0.01, "the bump stands {lift} over {rest}");
+        // Renders and exports show Render; a weaker layer lowers the bump.
+        let mut render = EvaluatedScene::for_render();
+        render.update(&doc.scene);
+        assert_eq!(render.sculpted(id).unwrap().mesh().point_count(), 98);
+        let mut export = EvaluatedScene::new();
+        export.set_sculpt_level(SculptLevel::Render);
+        export.update(&doc.scene);
+        assert_eq!(export.sculpted(id).unwrap().mesh(), render.sculpted(id).unwrap().mesh());
+        tag.layers[0].strength = 0.5;
+        if let [Tag::Sculpt(t)] = doc.scene.get_mut(id).unwrap().data.tags.as_mut_slice() {
+            *t = tag.clone().into();
+        }
+        render.update(&doc.scene);
+        let half = render.sculpted(id).unwrap().mesh().points()[top].y;
+        assert!((half - (lift - 2.5)).abs() < 0.01, "half the bump: {half} from {lift}");
+        // Hidden polygons are numbered on level 0: a finer level shows them all.
+        if let ObjectKind::Polygon { components, .. } = &mut doc.scene.get_mut(id).unwrap().data.kind {
+            components.make_mut().hidden.polygons.insert(0);
+        }
+        eval.update(&doc.scene);
+        assert_eq!(shown(&eval).mesh().face_count(), 96);
+        // Off, the object shows its own mesh.
+        tag.enabled = false;
+        if let [Tag::Sculpt(t)] = doc.scene.get_mut(id).unwrap().data.tags.as_mut_slice() {
+            *t = tag.into();
+        }
+        eval.set_sculpt_target(None);
+        eval.update(&doc.scene);
+        assert_eq!(eval.sculpted(id), None);
+        assert_eq!(shown(&eval).mesh().face_count(), 5);
+    }
+
+    #[test]
+    fn sculpt_changes_generator_inputs_and_preserves_a_shared_base() {
+        let (mut doc, sds, cage, _) = generator_scene();
+        let kind = doc.scene.get(cage).unwrap().data.kind.clone();
+        let ObjectKind::Polygon { mesh: base, .. } = &kind else {
+            panic!("polygon")
+        };
+        let copy = doc.scene.insert(Node::new("Copy", kind.clone()));
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let before = result_of(&eval, sds);
+        let mut layer = grid4d_scene::Sculpt::zero(base.mesh().point_count());
+        let offsets = &mut layer.layers[0].levels[0];
+        for i in 0..offsets.len() {
+            *offsets.get_mut(i).unwrap() = Vec3::Y * 10.;
+        }
+        doc.scene
+            .get_mut(cage)
+            .unwrap()
+            .data
+            .tags
+            .push(Tag::Sculpt(layer.into()));
+        eval.update(&doc.scene);
+        let after = result_of(&eval, sds);
+        for (&a, &b) in before.mesh().points().iter().zip(after.mesh().points()) {
+            assert!(b.distance(a + Vec3::Y * 10.) < 0.001);
+        }
+        assert_eq!(result_of(&eval, copy).id(), base.id());
+        eval.set_sculpt_target(Some(copy));
+        eval.update(&doc.scene);
+        assert_ne!(result_of(&eval, copy).id(), base.id());
+        assert_eq!(eval.polygon(copy).unwrap().1.id(), base.id());
+        assert_eq!(result_of(&eval, sds).id(), after.id());
+        eval.set_sculpt_target(None);
+        doc.scene.get_mut(cage).unwrap().data.tags.clear();
+        eval.update(&doc.scene);
+        assert_eq!(result_of(&eval, sds).mesh(), before.mesh());
+        assert_eq!(result_of(&eval, copy).id(), base.id());
     }
 
     #[test]

@@ -52,6 +52,7 @@ pub enum Tool {
     Array,
     /// Mesh ▸ Crease: drag to set the selected edges' crease.
     Crease,
+    Sculpt,
 }
 
 impl Tool {
@@ -90,6 +91,7 @@ impl Tool {
             Self::ExtrudeAlongSpline => "Extrude along Spline",
             Self::Mirror => "Mirror",
             Self::Array => "Array",
+            Self::Sculpt => "Sculpt",
             Self::Crease => "Crease",
         }
     }
@@ -115,7 +117,8 @@ impl Tool {
             | Self::ExtrudeAlongSpline
             | Self::Mirror
             | Self::Array
-            | Self::Crease => "",
+            | Self::Crease
+            | Self::Sculpt => "",
             Self::Move => "E",
             Self::Scale => "T",
             Self::Rotate => "R",
@@ -157,6 +160,7 @@ impl Tool {
             }
             Self::Mirror => "Mirror: Apply mirrors the selected polygons (or the whole object) across the plane",
             Self::Array => "Array: Apply copies the selected polygons (or the whole object)",
+            Self::Sculpt => "Sculpt on an editable polygon object. Ctrl inverts, Shift smooths, Esc cancels",
             Self::Crease => {
                 "Crease: in Edges mode, drag left/right to set the selected edges' crease for the Subdivision Surface"
             }
@@ -200,6 +204,17 @@ impl Tool {
         matches!(self, Self::Bridge | Self::Weld)
     }
 
+    /// The tools that change a mesh's faces or point numbers: refused on a
+    /// sculpted object, whose base is locked (Slide moves points, Crease
+    /// marks edges).
+    #[must_use]
+    pub const fn rebuilds_mesh(self) -> bool {
+        (self.is_mesh_tool() && !matches!(self, Self::Slide | Self::Crease))
+            || self.is_cut_tool()
+            || self.is_join_tool()
+            || matches!(self, Self::PolygonPen)
+    }
+
     /// The cutting tools: Loop/Path Cut (click) and Line Cut (drag).
     #[must_use]
     pub const fn is_cut_tool(self) -> bool {
@@ -213,7 +228,7 @@ impl Tool {
             || self.is_mesh_tool()
             || self.is_cut_tool()
             || self.is_join_tool()
-            || matches!(self, Self::Pen | Self::PolygonPen)
+            || matches!(self, Self::Pen | Self::PolygonPen | Self::Sculpt)
     }
 }
 
@@ -939,6 +954,7 @@ pub struct EditorState {
     pub selection: Selection,
     pub tool: Tool,
     pub mode: EditMode,
+    pub sculpt: grid4d_geom::sculpt::Settings,
     pub selection_settings: SelectionSettings,
     pub transform_settings: TransformSettings,
     pub modeling_settings: ModelingSettings,
@@ -1066,6 +1082,7 @@ impl Default for EditorState {
             selection: Selection::default(),
             tool: Tool::Move,
             mode: EditMode::Model,
+            sculpt: Default::default(),
             selection_settings: SelectionSettings::default(),
             transform_settings: TransformSettings::default(),
             modeling_settings: ModelingSettings::default(),

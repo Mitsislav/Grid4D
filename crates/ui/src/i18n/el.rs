@@ -41,6 +41,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("A Render Is Running", "Τρέχει ένα render"),
     (
+        "A Sculpt tag holds at most 32 layers",
+        "Μια ετικέτα Γλυπτικής έχει έως 32 στρώσεις",
+    ),
+    (
         "A child has a point that is not a number: the first is shown as it is",
         "Ένα παιδί έχει σημείο που δεν είναι αριθμός: το πρώτο εμφανίζεται όπως είναι",
     ),
@@ -245,6 +249,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Reduce: its children with fewer polygons (Alt: around the selected objects)",
         "Προσθήκη μείωσης: τα παιδιά της με λιγότερα πολύγωνα (Alt: γύρω από τα επιλεγμένα αντικείμενα)",
     ),
+    ("Add Sculpt Layer", "Προσθήκη στρώσης γλυπτικής"),
     ("Add Selected Objects", "Προσθήκη επιλεγμένων αντικειμένων"),
     ("Add Sky", "Προσθήκη Ουρανού"),
     (
@@ -344,6 +349,18 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Add n-Side", "Προσθήκη ν-πλευρου"),
     ("Add to Layer", "Προσθήκη σε στρώμα"),
     ("Add {0}", "Προσθήκη: {0}"),
+    (
+        "Adds a finer level above the highest; the Edit and View levels move to it",
+        "Προσθέτει ένα λεπτότερο επίπεδο πάνω από το ανώτερο· τα επίπεδα επεξεργασίας και προβολής μεταφέρονται σε αυτό",
+    ),
+    (
+        "Adds a polygon object holding the Edit level as it shows, without the tag",
+        "Προσθέτει ένα πολυγωνικό αντικείμενο με το επίπεδο επεξεργασίας όπως φαίνεται, χωρίς την ετικέτα",
+    ),
+    (
+        "Adds an empty layer and makes it the one the brushes change",
+        "Προσθέτει μια κενή στρώση και την κάνει αυτή που αλλάζουν τα πινέλα",
+    ),
     ("Add…", "Προσθήκη…"),
     ("Akima", "Akima"),
     ("Albedo", "Albedo (χρώμα επιφάνειας)"),
@@ -391,6 +408,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Apply", "Εφαρμογή"),
     ("Apply Coordinates", "Εφαρμογή συντεταγμένων"),
+    ("Apply to Base", "Εφαρμογή στη βάση"),
     ("Apply to Selected Objects", "Εφαρμογή στα επιλεγμένα αντικείμενα"),
     ("Apply to Views", "Εφαρμογή στις προβολές"),
     ("Arc", "Τόξο"),
@@ -437,6 +455,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Backface Culling", "Απόρριψη πίσω όψεων"),
     ("Background", "Φόντο"),
+    ("Bake Level to Object", "Ψήσιμο επιπέδου σε αντικείμενο"),
     ("Bake Simulation", "Ψήσιμο προσομοίωσης"),
     ("Bake to UVs", "Ψήσιμο σε UV"),
     ("Banking", "Κλίση"),
@@ -501,6 +520,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Bridge: in Polygons or Edges mode, drag from one polygon or border edge to another",
         "Γεφύρωση: σε λειτουργία Πολυγώνων ή Ακμών, σύρετε από ένα πολύγωνο ή ακμή ορίου σε άλλο",
     ),
+    ("Brush", "Πινέλο"),
     ("Bulge", "Διόγκωση"),
     ("Bulges its parent's subtree", "Διογκώνει το υποδέντρο του γονέα του"),
     ("Bump", "Ανάγλυφο"),
@@ -795,6 +815,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Drag to orbit", "Σύρετε για περιστροφή"),
     ("Drag to pan", "Σύρετε για μετατόπιση"),
     ("Drag to zoom", "Σύρετε για ζουμ"),
+    ("Draw", "Σχεδίαση"),
     ("Drawing", "Σχεδίαση"),
     (
         "Drop a .g4d document to open it, a model to merge it, or pictures to add them",
@@ -840,6 +861,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Edit Coordinates", "Επεξεργασία συντεταγμένων"),
     ("Edit Fields", "Επεξεργασία πεδίων"),
     ("Edit Key", "Επεξεργασία κλειδιού"),
+    ("Edit Level", "Επίπεδο επεξεργασίας"),
     ("Edit Material", "Επεξεργασία υλικού"),
     ("Edit Object Properties", "Επεξεργασία ιδιοτήτων αντικειμένου"),
     (
@@ -1055,6 +1077,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Gouraud Shading / Gouraud Shading (Lines) / Quick Shading / Quick Shading (Lines)",
         "Σκίαση Gouraud / Σκίαση Gouraud (γραμμές) / Γρήγορη σκίαση / Γρήγορη σκίαση (γραμμές)",
     ),
+    ("Grab", "Τράβηγμα"),
     ("Gradient", "Κλίση"),
     ("Gravity . X", "Βαρύτητα . X"),
     ("Gravity . Y", "Βαρύτητα . Y"),
@@ -1154,6 +1177,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Include", "Συμπερίληψη"),
     ("Infinite", "Άπειρο"),
     ("Infinite Cut", "Άπειρη τομή"),
+    ("Inflate", "Διόγκωση"),
     ("Inherit Tag", "Κληρονόμηση ετικέτας"),
     ("Inner Angle", "Εσωτερική γωνία"),
     ("Inner Material", "Εσωτερικό υλικό"),
@@ -1270,7 +1294,9 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Lathe", "Περιστροφή"),
     ("Layer", "Στρώμα"),
     ("Layer Colour", "Χρώμα στρώματος"),
+    ("Layer Enabled", "Ενεργή στρώση"),
     ("Layer Manager", "Διαχείριση Στρωμάτων"),
+    ("Layer Name", "Όνομα στρώσης"),
     ("Layer Switch", "Διακόπτης στρώματος"),
     ("Layer: {0}", "Στρώμα: {0}"),
     ("Layers", "Στρώματα"),
@@ -1282,6 +1308,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Left", "Αριστερά"),
     ("Length Unit", "Μονάδα μήκους"),
     ("Letters", "Γράμματα"),
+    ("Levels", "Επίπεδα"),
     ("Licences", "Άδειες"),
     ("Light", "Φως"),
     ("Light Group", "Ομάδα φωτός"),
@@ -1510,6 +1537,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Moves its parent's subtree's points by noise or a picture",
         "Μετακινεί τα σημεία του υποδέντρου του γονέα του με θόρυβο ή εικόνα",
+    ),
+    (
+        "Moves the base mesh's points to where the layers' level-0 offsets put them; finer detail follows the surface",
+        "Μετακινεί τα σημεία του βασικού πλέγματος εκεί που τα βάζουν οι μετατοπίσεις επιπέδου 0 των στρώσεων· η λεπτότερη λεπτομέρεια ακολουθεί την επιφάνεια",
     ),
     ("Multiply", "Πολλαπλασιασμός"),
     (
@@ -1839,6 +1870,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Preparing the scene…", "Προετοιμασία της σκηνής…"),
     ("Preserve Groups", "Διατήρηση ομάδων"),
     ("Preset", "Προεπιλογή"),
+    ("Pressure Radius", "Ακτίνα από πίεση"),
+    ("Pressure Strength", "Ένταση από πίεση"),
     ("Preview 640 × 360", "Προεπισκόπηση 640 × 360"),
     ("Preview max", "Μέγιστο προεπισκόπησης"),
     ("Preview min", "Ελάχιστο προεπισκόπησης"),
@@ -1967,6 +2000,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Relink…", "Επανασύνδεση…"),
     ("Remap", "Αναντιστοίχιση"),
     ("Remove", "Αφαίρεση"),
+    ("Remove Highest Level", "Αφαίρεση ανώτερου επιπέδου"),
+    ("Remove Sculpt Layer", "Αφαίρεση στρώσης γλυπτικής"),
     ("Remove Selected Objects", "Αφαίρεση επιλεγμένων αντικειμένων"),
     ("Remove Unused", "Αφαίρεση αχρησιμοποίητων"),
     ("Remove Unused Textures", "Αφαίρεση αχρησιμοποίητων υφών"),
@@ -1984,6 +2019,14 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Remove this point", "Αφαίρεση αυτού του σημείου"),
     ("Remove this texture", "Αφαιρεί αυτή την υφή"),
     (
+        "Removes the active layer (the Base layer stays)",
+        "Αφαιρεί την ενεργή στρώση (η στρώση Βάση μένει)",
+    ),
+    (
+        "Removes the highest level and the detail sculpted on it",
+        "Αφαιρεί το ανώτερο επίπεδο και τη λεπτομέρεια που σμιλεύτηκε σε αυτό",
+    ),
+    (
         "Removes the noise left in finished renders, keeping edges and textures",
         "Αφαιρεί τον θόρυβο που μένει στα τελικά render, κρατώντας ακμές και υφές",
     ),
@@ -1997,6 +2040,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Rename Take", "Μετονομασία λήψης"),
     ("Rename Texture", "Μετονομασία υφής"),
     ("Render", "Απόδοση"),
+    ("Render Level", "Επίπεδο απόδοσης"),
     ("Render Queue", "Ουρά render"),
     ("Render Queue · {0} of {1} frames", "Ουρά render · {0} από {1} frames"),
     ("Render Queue…", "Ουρά render…"),
@@ -2195,6 +2239,11 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Script Manager", "Διαχείριση scripts"),
     ("Script Manager…", "Διαχείριση scripts…"),
     ("Script Output", "Έξοδος script"),
+    ("Sculpt", "Γλυπτική"),
+    (
+        "Sculpt on an editable polygon object. Ctrl inverts, Shift smooths, Esc cancels",
+        "Γλυπτική σε επεξεργάσιμο πολυγωνικό αντικείμενο. Ctrl για αντιστροφή, Shift για εξομάλυνση, Esc για ακύρωση",
+    ),
     ("Seam Angle", "Γωνία ραφών"),
     ("Search objects", "Αναζήτηση αντικειμένων"),
     ("Sector", "Τομέας"),
@@ -2248,6 +2297,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Select an object to edit its coordinates.",
         "Επιλέξτε ένα αντικείμενο για να επεξεργαστείτε τις συντεταγμένες του.",
+    ),
+    (
+        "Select an unlocked polygon object without deformers, hidden faces or hard edges",
+        "Επιλέξτε ξεκλείδωτο πολυγωνικό αντικείμενο χωρίς παραμορφωτές, κρυφές έδρες ή σκληρές ακμές",
     ),
     (
         "Select animated objects to see their curves",
@@ -2476,6 +2529,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Sweep", "Σάρωση"),
     ("Switch Take", "Αλλαγή λήψης"),
     (
+        "Switch the Sculpt tag and its active layer on, with a strength above 0 %",
+        "Ενεργοποιήστε την ετικέτα Γλυπτικής και την ενεργή της στρώση, με ισχύ πάνω από 0 %",
+    ),
+    (
         "Switch the selected generator (or the one above the selection) off / on",
         "Απενεργοποίηση / ενεργοποίηση του επιλεγμένου generator (ή αυτού πάνω από την επιλογή)",
     ),
@@ -2501,10 +2558,12 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Texture Size", "Μέγεθος υφής"),
     ("Texture Strength", "Ισχύς υφής"),
     ("Textures", "Υφές"),
+    ("The Base layer cannot be removed", "Η στρώση Βάση δεν αφαιρείται"),
     (
         "The Cloner's Clone Selection of this name; without one: every clone",
         "Η Επιλογή κλώνων του Κλωνοποιητή με αυτό το όνομα· χωρίς αυτήν: κάθε κλώνος",
     ),
+    ("The Mesh Is Sculpted", "Το πλέγμα έχει γλυπτική"),
     ("The Render Queue Is Rendering", "Η ουρά render κάνει render"),
     (
         "The Render Queue renders saved documents: save this one, then add it.",
@@ -2518,6 +2577,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "The Render View keeps rendering while you work; off, it goes away on any change",
         "Το Render View συνεχίζει να αποδίδει ενώ δουλεύετε· κλειστό, φεύγει σε κάθε αλλαγή",
+    ),
+    (
+        "The Sculpt tool works at the Edit level on the active layer; the viewport shows the View level, renders and exports the Render level. The base mesh's faces are locked while the tag is there.",
+        "Το εργαλείο Γλυπτικής δουλεύει στο επίπεδο επεξεργασίας, στην ενεργή στρώση· η προβολή δείχνει το επίπεδο προβολής, οι αποδόσεις και οι εξαγωγές το επίπεδο απόδοσης. Οι όψεις του βασικού πλέγματος είναι κλειδωμένες όσο υπάρχει η ετικέτα.",
     ),
     (
         "The Sky or Environment seen directly",
@@ -2553,6 +2616,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "The document has no take named {0}",
         "Το έγγραφο δεν έχει take με όνομα {0}",
     ),
+    (
+        "The faces of an object with a Sculpt tag cannot change: bake a level to an object, or remove the tag, first",
+        "Οι όψεις ενός αντικειμένου με ετικέτα Γλυπτικής δεν μπορούν να αλλάξουν: ψήστε πρώτα ένα επίπεδο σε αντικείμενο ή αφαιρέστε την ετικέτα",
+    ),
     ("The file contains no objects.", "Το αρχείο δεν περιέχει αντικείμενα."),
     (
         "The formula's value (0 – 1) scales the change; x, y, z are in the effector's space",
@@ -2577,6 +2644,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Το φως κάθε ομάδας φωτός χωριστά, και των φώτων χωρίς ομάδα",
     ),
     ("The loader stopped unexpectedly", "Η φόρτωση σταμάτησε απροσδόκητα"),
+    (
+        "The mesh cannot be subdivided further: the next level would be too large",
+        "Το πλέγμα δεν υποδιαιρείται άλλο: το επόμενο επίπεδο θα ήταν πολύ μεγάλο",
+    ),
     (
         "The most a pixel gets: noisy pixels get up to this many",
         "Τα περισσότερα που παίρνει ένα pixel: τα θορυβώδη παίρνουν έως τόσα",
@@ -2633,6 +2704,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "The system gave Grid4D no folder for its data.",
         "Το σύστημα δεν έδωσε στο Grid4D φάκελο για τα δεδομένα του.",
+    ),
+    (
+        "The tag has no level above the base mesh",
+        "Η ετικέτα δεν έχει επίπεδο πάνω από το βασικό πλέγμα",
     ),
     (
         "The take renders show; Current: the active one",
@@ -2821,6 +2896,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("View 2", "Προβολή 2"),
     ("View 3", "Προβολή 3"),
     ("View 4", "Προβολή 4"),
+    ("View Level", "Επίπεδο προβολής"),
     ("View: shown in the views", "Προβολή: εμφανίζεται στις προβολές"),
     ("Viewport", "Παράθυρο προβολής"),
     ("Views", "Προβολές"),
@@ -2905,6 +2981,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("World Axis", "Άξονας κόσμου"),
     ("World Coordinates", "Συντεταγμένες κόσμου"),
     ("World Grid", "Πλέγμα κόσμου"),
+    ("World Units", "Μονάδες κόσμου"),
     ("World XY", "XY κόσμου"),
     ("World XZ", "XZ κόσμου"),
     ("World ZY", "ZY κόσμου"),
@@ -2991,6 +3068,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("{0} Tag", "Ετικέτα {0}"),
     ("{0} Tag [{1}]", "Ετικέτα {0} [{1}]"),
     ("{0} [Tool]", "{0} [Εργαλείο]"),
+    ("{0} above the base mesh", "{0} πάνω από το βασικό πλέγμα"),
     ("{0} days ago", "πριν από {0} ημέρες"),
     ("{0} hours ago", "πριν από {0} ώρες"),
     ("{0} keys selected", "{0} επιλεγμένα κλειδιά"),

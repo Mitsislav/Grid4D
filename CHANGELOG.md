@@ -7,6 +7,23 @@ may grow in a minor version and change only in a major one.
 
 ## [Unreleased]
 
+### Added
+
+- Mesh ▸ Sculpt provides Draw, Smooth, Inflate and Grab on editable polygon
+  objects. A stroke adds local offsets to the Sculpt tag. Press Esc to
+  cancel or undo the entire stroke in one step.
+- Sculpt levels and layers: Subdivide adds finer levels (up to six) whose
+  detail follows the surface when lower levels change; the Sculpt tag
+  chooses the level the brushes edit, the viewport shows and renders and
+  exports use. Layers can be switched off and faded. Apply to Base and
+  Bake Level to Object turn sculpting into plain geometry, as does Make
+  Editable. A sculpted object's faces stay locked until then.
+
+### Changed
+
+- Saving a document now writes `.g4d` version 8. All earlier versions
+  still open. Keep a separate copy for use with Grid4D 1.4 or earlier.
+
 ## [1.4.0] - 2026-12-01
 
 Fields and motion graphics: fields that say where and how much effectors

@@ -16,6 +16,9 @@ wgpu.workspace = true
 bytemuck.workspace = true
 
 [dev-dependencies]
+# The ignored sculpt budget measures the real viewport upload on a native GPU.
+pollster = "1"
+wgpu = { workspace = true, features = ["dx12", "metal", "vulkan"] }
 criterion.workspace = true
 naga.workspace = true
 allocation-counter.workspace = true

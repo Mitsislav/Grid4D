@@ -33,7 +33,8 @@ impl ViewportPanel {
             | Tool::ExtrudeAlongSpline
             | Tool::Mirror
             | Tool::Array
-            | Tool::Crease => false,
+            | Tool::Crease
+            | Tool::Sculpt => false,
         }
     }
 

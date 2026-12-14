@@ -50,7 +50,8 @@ impl ViewportPanel {
             | Tool::ExtrudeAlongSpline
             | Tool::Mirror
             | Tool::Array
-            | Tool::Crease => {
+            | Tool::Crease
+            | Tool::Sculpt => {
                 self.loop_preview = None;
                 false
             }

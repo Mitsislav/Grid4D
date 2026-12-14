@@ -27,7 +27,7 @@ use grid4d_geom::{
     symmetry::{self, Symmetry},
     uv,
 };
-use grid4d_scene::{Boolean, Join, MeshHandle, NodeId, ObjectKind, Reduce, Scene, SplineHandle};
+use grid4d_scene::{Boolean, Join, MeshHandle, NodeId, ObjectKind, Reduce, Scene, Sculpt, SplineHandle, Tags};
 
 use crate::{
     Purpose,
@@ -43,7 +43,25 @@ pub(crate) struct EdgeMarks {
     hard: Vec<[u32; 2]>,
 }
 
+/// A polygon input's Sculpt tag (when on) and the level `purpose` shows.
+fn sculpt_input(tags: &[grid4d_scene::Tag], purpose: Purpose) -> Option<(Arc<Sculpt>, usize)> {
+    let tag = tags.sculpt().filter(|t| t.enabled)?;
+    let level = tag.level(match purpose {
+        Purpose::Editor => grid4d_scene::SculptLevel::View,
+        Purpose::Render => grid4d_scene::SculptLevel::Render,
+    });
+    Some((Arc::clone(tag), level))
+}
+
 impl EdgeMarks {
+    /// The creases as subdivision reads them (sharpness by edge).
+    fn subdivision_creases(&self) -> subdivision::Creases {
+        self.creases
+            .iter()
+            .map(|&(edge, percent)| (edge, subdivision::sharpness(percent)))
+            .collect()
+    }
+
     /// The marks of `components` on `mesh` (an edge's crease is its corners'
     /// largest).
     fn of(mesh: &MeshHandle, components: &grid4d_scene::Components) -> Self {
@@ -142,9 +160,9 @@ pub(crate) struct Input {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Source {
-    /// A polygon object's mesh (compared by id) and its edges' creases and
-    /// hard flags.
-    Mesh(MeshHandle, EdgeMarks),
+    /// A polygon object's mesh (compared by id), its edges' creases and
+    /// hard flags, and its Sculpt tag with the level it shows.
+    Mesh(MeshHandle, EdgeMarks, Option<(Arc<Sculpt>, usize)>),
     /// A primitive's parameters (its mesh is generated when needed).
     Primitive(ObjectKind),
     /// A spline primitive's parameters (its curve is sampled when needed).
@@ -297,9 +315,11 @@ pub(crate) fn gather(
             continue;
         }
         let source = match (&*kind, options) {
-            (ObjectKind::Polygon { mesh, components }, Options::Subdivision(_)) => {
-                Some(Source::Mesh(mesh.clone(), EdgeMarks::of(mesh, components)))
-            }
+            (ObjectKind::Polygon { mesh, components }, Options::Subdivision(_)) => Some(Source::Mesh(
+                mesh.clone(),
+                EdgeMarks::of(mesh, components),
+                sculpt_input(&data.tags, purpose),
+            )),
             (kind, Options::Subdivision(_)) if editable_mesh_exists(kind) => Some(Source::Primitive(kind.clone())),
             (ObjectKind::SplinePrimitive(primitive), Options::Extrude { .. } | Options::Lathe(_)) => {
                 Some(Source::SplinePrimitive(*primitive))
@@ -605,9 +625,11 @@ fn gather_solids(
                 continue;
             }
             let source = match &*kind {
-                ObjectKind::Polygon { mesh, components } => {
-                    Some(Source::Mesh(mesh.clone(), EdgeMarks::of(mesh, components)))
-                }
+                ObjectKind::Polygon { mesh, components } => Some(Source::Mesh(
+                    mesh.clone(),
+                    EdgeMarks::of(mesh, components),
+                    sculpt_input(&data.tags, purpose),
+                )),
                 kind if editable_mesh_exists(kind) => Some(Source::Primitive(kind.clone())),
                 _ => None,
             };
@@ -654,14 +676,29 @@ pub(crate) fn merged_operands(inputs: &[Input]) -> Vec<PolyMesh> {
 /// result) to `merged`; curves add nothing.
 fn add_surface(merged: &mut Merged, input: &Input) {
     match &input.source {
-        Source::Mesh(handle, marks) => {
+        Source::Mesh(handle, marks, sculpt) => {
+            // A sculpted input at its level; creases and hard edges are
+            // numbered on level 0 and mark only it.
+            let mut shown_level = 0;
+            let displaced = sculpt.as_ref().map(|(tag, level)| {
+                crate::sculpt::reconstruct(handle, &marks.subdivision_creases(), tag, *level, None, None).map_or_else(
+                    || tag.level_zero(handle.mesh()),
+                    |(mesh, _)| {
+                        shown_level = *level;
+                        mesh
+                    },
+                )
+            });
+            let mesh = displaced.as_ref().unwrap_or(handle.mesh());
             let offset = u32::try_from(merged.points.len()).unwrap_or(u32::MAX);
             if input.links.is_empty() {
-                merged.add(handle.mesh(), input.matrix);
+                merged.add(mesh, input.matrix);
             } else {
-                merged.add(&deform::deform_mesh(handle.mesh(), &input.links), input.matrix);
+                merged.add(&deform::deform_mesh(mesh, &input.links), input.matrix);
             }
-            merged.mark(marks, offset);
+            if shown_level == 0 {
+                merged.mark(marks, offset);
+            }
         }
         Source::Primitive(kind) => {
             if let Some(mesh) = editable_mesh(kind) {

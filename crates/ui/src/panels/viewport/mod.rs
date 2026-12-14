@@ -13,6 +13,7 @@ mod overlay;
 mod pen_tool;
 mod polygon_pen;
 mod render_region;
+mod sculpt;
 mod select_tools;
 mod snapping;
 mod spline_tools;
@@ -277,6 +278,7 @@ pub struct ViewportPanel {
     /// Navigation moved the linked camera this frame.
     camera_moved: bool,
     /// What the document looks like this frame; re-evaluated only when it changed.
+    sculpt: Option<sculpt::Session>,
     evaluated: EvaluatedScene,
     /// The simulated objects' places at the current frame.
     simulated: grid4d_eval::Overrides,
@@ -374,6 +376,7 @@ impl ViewportPanel {
             arrangement: Arrangement::Single,
             solo: None,
             camera_moved: false,
+            sculpt: None,
             evaluated: EvaluatedScene::new(),
             simulated: grid4d_eval::Overrides::default(),
             frame: FrameData::new(),
@@ -681,6 +684,15 @@ impl ViewportPanel {
             return;
         }
         self.times.begin(ui.input(|i| i.unstable_dt));
+        let target = if editor.tool == Tool::Sculpt {
+            editor.selection.active()
+        } else {
+            None
+        };
+        if target.is_none() {
+            self.end_sculpt();
+        }
+        self.evaluated.set_sculpt_target(target);
         self.field_preview = editor.field_preview.filter(|&id| doc.scene.contains(id));
         // The simulation at this frame: a little more of it each refresh.
         let frame = doc.time.frame();
@@ -851,7 +863,8 @@ impl ViewportPanel {
         };
         if !navigating && !gizmo_owns_pointer {
             self.evaluate(doc);
-            if !self.pen_tool(ui, &response, rect, doc, editor)
+            if !self.sculpt_tool(ui, &response, rect, doc, editor)
+                && !self.pen_tool(ui, &response, rect, doc, editor)
                 && !self.polygon_pen(ui, &response, rect, doc, editor)
                 && !self.handle_drag(ui, &response, rect, doc, editor)
                 && !self.mesh_tools(ui, &response, rect, doc, editor)
@@ -861,6 +874,8 @@ impl ViewportPanel {
             {
                 self.pick_on_click(ui, &response, rect, editor);
             }
+        } else if editor.tool == Tool::Sculpt {
+            self.pause_sculpt();
         }
         self.context_menu(&response, editor);
 
@@ -872,6 +887,7 @@ impl ViewportPanel {
         let target = self.component_target(editor);
         self.update_hover(target, &response, rect, editor, navigating);
         self.paint_view(ui, &painter, rect, doc, editor, index, gizmo_geo.as_ref());
+        self.sculpt_cursor(&painter, editor.sculpt);
         let view_proj = self.camera.view_projection(rect.aspect_ratio());
         match &self.gesture {
             Gesture::Frame { start, end } => overlay::marquee(&painter, Rect::from_two_pos(*start, *end)),
@@ -903,6 +919,13 @@ impl ViewportPanel {
             let alt = ui.input(|i| i.modifiers.alt);
             editor.status_hint = Some(match (alt, editor.mode.component()) {
                 (true, _) => NAV_HINT,
+                (false, _) if editor.tool == Tool::Sculpt && self.sculpt.is_none() => sculpt::blocked_hint(doc, editor),
+                (false, _)
+                    if editor.tool.rebuilds_mesh() && crate::commands::sculpted_active(doc, editor).is_some() =>
+                {
+                    key(crate::commands::SCULPT_LOCKED)
+                }
+                (false, _) if editor.tool == Tool::Sculpt => Tool::Sculpt.hint(),
                 (false, Some(component)) => component_hint(component, editor.tool, target.is_some()),
                 (false, None) => editor.tool.hint(),
             });
@@ -1076,6 +1099,9 @@ impl ViewportPanel {
     /// The active object and the component kind of the current mode, when the
     /// mode is a component mode and the active object a visible polygon object.
     fn component_target(&self, editor: &EditorState) -> Option<(NodeId, Component)> {
+        if editor.tool == Tool::Sculpt {
+            return None;
+        }
         let component = editor.mode.component()?;
         let id = editor.selection.active()?;
         self.evaluated.polygon(id)?;
@@ -1111,7 +1137,7 @@ impl ViewportPanel {
             }
             // The brush circle shows what Live Selection will paint; the cut
             // tools draw their own preview.
-            Tool::LiveSelection | Tool::LoopCut | Tool::LineCut | Tool::Pen | Tool::PolygonPen => {}
+            Tool::LiveSelection | Tool::LoopCut | Tool::LineCut | Tool::Pen | Tool::PolygonPen | Tool::Sculpt => {}
             // A click with Bevel/Bridge/Weld still selects; show what it would pick.
             Tool::Bevel | Tool::Bridge | Tool::Weld => {
                 let view = self.screen_view(rect);
@@ -1798,6 +1824,7 @@ const fn component_hint(component: Component, tool: Tool, active: bool) -> &'sta
         Tool::Weld => {
             return key("Weld: click a selected point to weld onto it, or anywhere else to weld at the centre");
         }
+        Tool::Sculpt => return Tool::Sculpt.hint(),
         Tool::Pen => return Tool::Pen.hint(),
         Tool::PlaneCut => {
             return key(
@@ -1897,6 +1924,105 @@ mod tests {
         doc: Document,
         editor: EditorState,
         viewport: ViewportPanel,
+    }
+
+    #[test]
+    fn sculpt_pen_force_counts_once_alongside_synthetic_pointer_events() {
+        use grid4d_scene::{MeshHandle, Node, Tag};
+        let peak = |pressure: f32| {
+            let mut h = Harness::new();
+            h.doc = Document::new("Pen");
+            let base = MeshHandle::new(grid4d_geom::primitives::plane(500., 500., 50, 50));
+            let id = h.doc.scene.insert(Node::new("Plane", ObjectKind::polygon(base)));
+            h.editor.selection.set_single(id);
+            h.editor.tool = Tool::Sculpt;
+            h.frame(vec![]);
+            let pos = h.viewport.screen_position(Vec3::ZERO).unwrap();
+            let pen = |phase| Event::Touch {
+                device_id: egui::TouchDeviceId(0),
+                id: egui::TouchId(1),
+                pos,
+                phase,
+                force: Some(pressure),
+            };
+            h.frame(vec![
+                Event::PointerMoved(pos),
+                Harness::button(pos, true),
+                pen(egui::TouchPhase::Start),
+            ]);
+            h.frame(vec![Harness::button(pos, false), pen(egui::TouchPhase::End)]);
+            match h.doc.scene.get(id).unwrap().data.tags.as_slice() {
+                [] => 0.,
+                [Tag::Sculpt(tag)] => tag.layers[0].levels[0].iter().map(|d| d.y).fold(0., f32::max),
+                _ => panic!("unexpected tags"),
+            }
+        };
+        assert_eq!(peak(0.), 0.);
+        let full = peak(1.);
+        assert!(full > 0.);
+        assert!((peak(0.25) - full * 0.25).abs() < 0.00001);
+    }
+
+    #[test]
+    fn sculpt_commit_cancel_and_undo_preserve_the_base() {
+        use grid4d_scene::{MeshHandle, Node, Tag};
+        let mut h = Harness::new();
+        h.doc = Document::new("Sculpt");
+        let base = MeshHandle::new(grid4d_geom::primitives::plane(500., 500., 50, 50));
+        let id = h
+            .doc
+            .scene
+            .insert(Node::new("Plane", ObjectKind::polygon(base.clone())));
+        h.editor.selection.set_single(id);
+        h.editor.tool = Tool::Sculpt;
+        h.frame(vec![]);
+        let pos = h.viewport.screen_position(Vec3::ZERO).unwrap();
+        let press = || vec![Event::PointerMoved(pos), Harness::button(pos, true)];
+        let up = || vec![Harness::button(pos, false)];
+        let before = grid4d_io::to_bytes(&h.doc).unwrap();
+        h.frame(press());
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.frame(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        h.frame(up());
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.frame(press());
+        h.frame(up());
+        let [Tag::Sculpt(first)] = h.doc.scene.get(id).unwrap().data.tags.as_slice() else {
+            panic!("expected a Sculpt tag")
+        };
+        let first = first.clone();
+        assert!(first.layers[0].levels[0].iter().any(|d| *d != Vec3::ZERO));
+        let (node, original, _) = h.viewport.evaluated.polygon(id).unwrap();
+        assert_eq!(original.id(), base.id());
+        let grid4d_eval::PickShape::Mesh(draw) = node.pick else {
+            panic!("expected a pickable mesh")
+        };
+        assert_ne!(draw, base.id());
+        let after = grid4d_io::to_bytes(&h.doc).unwrap();
+        h.frame(vec![]);
+        assert_eq!(
+            h.viewport.evaluated.polygon(id).unwrap().0.pick,
+            grid4d_eval::PickShape::Mesh(draw)
+        );
+        h.editor.commands.push(EditorCommand::Undo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.editor.commands.push(EditorCommand::Redo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), after);
+        h.frame(press());
+        h.frame(up());
+        assert_ne!(grid4d_io::to_bytes(&h.doc).unwrap(), after);
+        assert_eq!(h.doc.scene.get(id).unwrap().data.tags.len(), 1);
+        h.editor.commands.push(EditorCommand::Undo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), after);
     }
 
     impl Harness {
