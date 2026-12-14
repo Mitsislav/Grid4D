@@ -71,9 +71,12 @@ pub fn show(ui: &mut Ui, doc: &Document, editor: &EditorState) {
                     .and_then(|l| l.levels.get(level))
                     .map_or_else(|| mesh.mesh().point_count(), |offsets| offsets.len());
                 ui.label(
-                    RichText::new(trf("Level {0} / {1} points", &[&level, &points]))
-                        .color(p().text_dim)
-                        .size(11.),
+                    RichText::new(trf(
+                        "Level {0} / {1} points / {2} masked",
+                        &[&level, &points, &editor.brushes.masked],
+                    ))
+                    .color(p().text_dim)
+                    .size(11.),
                 );
                 return;
             }

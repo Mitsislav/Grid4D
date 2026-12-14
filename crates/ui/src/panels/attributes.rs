@@ -432,7 +432,7 @@ impl AttributesPanel {
                 && matches!(data.kind, ObjectKind::Polygon { .. })
             {
                 ui.add_space(4.0);
-                sculpt_buttons(ui, id, sculpt, commands);
+                sculpt_buttons(ui, id, sculpt, &data.tags, commands);
             }
             self.finish_node_edit(ui, doc, id, &data, key("Edit Tag"), commands);
             return;
@@ -1500,6 +1500,13 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
                     settings.curve = None;
                     choice_row(ui, "Falloff", &mut settings.falloff, &Falloff::ALL, |v| tr(v.label()));
                 }
+                for (i, label) in [key("Mirror X"), key("Mirror Y"), key("Mirror Z")]
+                    .into_iter()
+                    .enumerate()
+                {
+                    check_row(ui, label, &mut editor.brushes.mirror[i]);
+                }
+                check_row(ui, "Front faces only", &mut editor.brushes.front_only);
                 check_row(ui, "Lazy Stroke", &mut settings.lazy);
                 check_row(ui, "Accumulate", &mut settings.accumulate);
                 attr_label(ui, "Stamp", LABEL_WIDTH);
@@ -3743,8 +3750,9 @@ fn sculpt_rows(ui: &mut Ui, sculpt: &mut std::sync::Arc<grid4d_scene::Sculpt>) {
 }
 
 /// A Sculpt tag's commands on object `id` (each one undo step).
-fn sculpt_buttons(ui: &mut Ui, id: NodeId, sculpt: &grid4d_scene::Sculpt, commands: &mut CommandQueue) {
+fn sculpt_buttons(ui: &mut Ui, id: NodeId, sculpt: &grid4d_scene::Sculpt, tags: &[Tag], commands: &mut CommandQueue) {
     use crate::sculpting::SculptOp;
+    use grid4d_geom::sculpt::MaskOp;
     let buttons: [(SculptOp, bool, &str); 6] = [
         (
             SculptOp::Subdivide,
@@ -3787,6 +3795,40 @@ fn sculpt_buttons(ui: &mut Ui, id: NodeId, sculpt: &grid4d_scene::Sculpt, comman
                 .clicked()
             {
                 commands.push(EditorCommand::SculptCommand { node: id, op });
+            }
+        }
+    });
+    ui.separator();
+    ui.label(tr("Mask"));
+    ui.horizontal_wrapped(|ui| {
+        let mut button = |ui: &mut Ui, op: SculptOp| {
+            if ui.button(tr(op.label())).clicked() {
+                commands.push(EditorCommand::SculptCommand { node: id, op });
+            }
+        };
+        for op in [
+            MaskOp::Invert,
+            MaskOp::Clear,
+            MaskOp::Grow,
+            MaskOp::Shrink,
+            MaskOp::Sharpen,
+            MaskOp::Blur,
+        ] {
+            button(ui, SculptOp::Mask(op));
+        }
+        button(ui, SculptOp::FromSelection);
+        button(ui, SculptOp::ToSelection);
+        button(ui, SculptOp::ToMap(None));
+        for (index, tag) in tags.iter().enumerate() {
+            if let Tag::VertexMap(map) = tag
+                && matches!(map.source, grid4d_scene::MapSource::Stored(_))
+            {
+                ui.push_id(index, |ui| {
+                    ui.menu_button(&map.name, |ui| {
+                        button(ui, SculptOp::FromMap(index));
+                        button(ui, SculptOp::ToMap(Some(index)));
+                    });
+                });
             }
         }
     });

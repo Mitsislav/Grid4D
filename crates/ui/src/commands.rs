@@ -2312,7 +2312,7 @@ fn create_field(doc: &mut Document, editor: &mut EditorState, viewport: &Viewpor
 
 /// A name for a new tag of `kind` on `data` that none of its tags of that
 /// kind has: `base`, `base.1`, …
-fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base: &str) -> String {
+pub(crate) fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base: &str) -> String {
     use grid4d_scene::Tag;
     let taken = |name: &str| {
         data.tags.iter().filter(|t| t.kind() == kind).any(|t| match t {
@@ -7084,6 +7084,31 @@ mod tests {
         assert_eq!(sculpt(&doc).highest(), 1);
         run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Redo]);
         assert_eq!(sculpt(&doc).highest(), 2);
+
+        // Whole-mask operations and map transfers each undo independently.
+        let before = grid4d_io::to_bytes(&doc).unwrap();
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[command(SculptOp::Mask(grid4d_geom::sculpt::MaskOp::Invert))],
+        );
+        assert!(sculpt(&doc).masks.iter().all(|m| m.iter().all(|&v| v == 1.)));
+        let protected = grid4d_io::to_bytes(&doc).unwrap();
+        run(&mut doc, &mut editor, &mut vp, &[command(SculptOp::ToMap(None))]);
+        assert!(
+            doc.scene
+                .get(id)
+                .unwrap()
+                .data
+                .tags
+                .iter()
+                .any(|t| matches!(t, Tag::VertexMap(_)))
+        );
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert_eq!(grid4d_io::to_bytes(&doc).unwrap(), protected);
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert_eq!(grid4d_io::to_bytes(&doc).unwrap(), before);
 
         // A layer; the Base layer cannot go (an alert says so).
         run(&mut doc, &mut editor, &mut vp, &[command(SculptOp::AddLayer)]);

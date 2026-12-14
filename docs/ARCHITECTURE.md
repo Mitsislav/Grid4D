@@ -123,6 +123,20 @@ reads a stamp and a callback for the active layer's contribution. Erase
 subtracts that contribution from each touched point's initial position.
 Layer and non-accumulating strokes track peak influence until release.
 
+**Masks and symmetry.** Each Sculpt level has one shared
+`Chunked<f32>` mask. A session tracks the original weights of touched
+points until release. Mask strokes update dirty corner pages without
+refitting positions or replacing the evaluated mesh. A separate GPU
+draw key isolates the working surface. Sculpt vertices encode protection
+outside the tangent handedness range, decoded before interpolation.
+The shader darkens shaded fragments. The document keeps no viewport
+colour changes. The common brush query reflects centres in object space,
+partitions overlapping neighbourhoods at the planes and filters normals
+against the local camera. All copies sample before the first write.
+`Sculpt::carry_mask` shares complete chunks downwards and interpolates
+edge and face weights upwards. Transfers and whole-mask operations use
+the same undoable tag commands as levels and layers.
+
 **Sculpt levels.** `grid4d_geom::multires::Levels` subdivides a base mesh
 up to six times (Catmull-Clark, creases and hard edges kept, old points
 first) and keeps each level's topology, crease sharpness and faces;

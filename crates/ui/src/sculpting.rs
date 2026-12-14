@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use grid4d_geom::multires;
+use grid4d_geom::{Topology, chunked::Chunked, multires, sculpt::MaskOp};
 use grid4d_scene::{Components, MapSource, MeshHandle, NodeData, ObjectKind, Sculpt, Tag};
 
 use crate::i18n::key;
@@ -27,6 +27,11 @@ pub enum SculptOp {
     AddLayer,
     /// The active layer removed (never the Base layer).
     RemoveLayer,
+    Mask(MaskOp),
+    FromSelection,
+    ToSelection,
+    FromMap(usize),
+    ToMap(Option<usize>),
 }
 
 impl SculptOp {
@@ -40,6 +45,17 @@ impl SculptOp {
             Self::BakeLevelToObject => "Bake Level to Object",
             Self::AddLayer => "Add Sculpt Layer",
             Self::RemoveLayer => "Remove Sculpt Layer",
+            Self::Mask(MaskOp::Clear) => "Clear Mask",
+            Self::Mask(MaskOp::Invert) => "Invert Mask",
+            Self::Mask(MaskOp::Grow) => "Grow Mask",
+            Self::Mask(MaskOp::Shrink) => "Shrink Mask",
+            Self::Mask(MaskOp::Sharpen) => "Sharpen Mask",
+            Self::Mask(MaskOp::Blur) => "Blur Mask",
+            Self::FromSelection => "Selection to Mask",
+            Self::ToSelection => "Mask to Selection",
+            Self::FromMap(_) => "Vertex Map to Mask",
+            Self::ToMap(Some(_)) => "Mask to Vertex Map",
+            Self::ToMap(None) => "Mask to New Vertex Map",
         }
     }
 }
@@ -86,7 +102,11 @@ pub(crate) fn apply(data: &NodeData, op: SculptOp) -> Result<Option<Outcome>, &'
         SculptOp::Subdivide => {
             let level = tag.highest() + 1;
             let points = multires::count_at(mesh.mesh(), mesh.topology(), level).ok_or(NO_FINER_LEVEL)?;
-            Outcome::Changed(with_tag(tag.subdivided(points)))
+            let mut next = tag.subdivided(points);
+            if tag.masks[tag.highest()].iter().any(|&v| v != 0.) {
+                next.carry_mask(mesh, tag.highest()).ok_or(NO_FINER_LEVEL)?;
+            }
+            Outcome::Changed(with_tag(next))
         }
         SculptOp::RemoveHighestLevel => Outcome::Changed(with_tag(tag.without_highest().ok_or(NO_LEVEL)?)),
         SculptOp::ApplyToBase => {
@@ -105,6 +125,96 @@ pub(crate) fn apply(data: &NodeData, op: SculptOp) -> Result<Option<Outcome>, &'
         }
         SculptOp::AddLayer => Outcome::Changed(with_tag(tag.with_layer(tag.new_layer_name()).ok_or(TOO_MANY_LAYERS)?)),
         SculptOp::RemoveLayer => Outcome::Changed(with_tag(tag.without_layer(tag.active).ok_or(BASE_LAYER_STAYS)?)),
+        SculptOp::Mask(operation) => {
+            let level = tag.level(grid4d_scene::SculptLevel::Edit);
+            let old = &tag.masks[level];
+            let mut next = (**tag).clone();
+            if operation == MaskOp::Clear {
+                for mask in &mut next.masks {
+                    *mask = Chunked::filled(mask.len(), 0.);
+                }
+            } else {
+                let mask = &mut next.masks[level];
+                let fine;
+                let topology = if level > 0 && matches!(operation, MaskOp::Blur | MaskOp::Grow | MaskOp::Shrink) {
+                    let levels =
+                        multires::Levels::new(mesh.mesh(), &Default::default(), level).ok_or(NO_FINER_LEVEL)?;
+                    fine = Topology::build(levels.mesh(level));
+                    &fine
+                } else {
+                    mesh.topology()
+                };
+                let read = |i| old.get(i).copied().unwrap_or_default();
+                for i in 0..old.len() {
+                    let v = operation.value(topology, i, read);
+                    if v != read(i)
+                        && let Some(slot) = mask.get_mut(i)
+                    {
+                        *slot = v;
+                    }
+                }
+                next.carry_mask(mesh, level).ok_or(NO_FINER_LEVEL)?;
+            }
+            Outcome::Changed(with_tag(next))
+        }
+        SculptOp::FromSelection | SculptOp::FromMap(_) => {
+            let mut next = (**tag).clone();
+            let weights: Vec<f32> = match op {
+                SculptOp::FromMap(i) => {
+                    let Some(Tag::VertexMap(map)) = data.tags.get(i) else {
+                        return Ok(None);
+                    };
+                    if !matches!(map.source, MapSource::Stored(_)) {
+                        return Ok(None);
+                    }
+                    (0..mesh.mesh().point_count())
+                        .map(|p| map.weight(p).clamp(0., 1.))
+                        .collect()
+                }
+                _ => (0..mesh.mesh().point_count())
+                    .map(|p| {
+                        if components.selected().points.contains(p) {
+                            1.
+                        } else {
+                            0.
+                        }
+                    })
+                    .collect(),
+            };
+            next.masks[0] = Chunked::from(weights.as_slice());
+            next.carry_mask(mesh, 0).ok_or(NO_FINER_LEVEL)?;
+            Outcome::Changed(with_tag(next))
+        }
+        SculptOp::ToSelection => {
+            let mut changed = data.clone();
+            if let ObjectKind::Polygon { components, .. } = &mut changed.kind {
+                components.make_mut().selected.points = tag.masks[0]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &v)| (v >= 0.5).then_some(i))
+                    .collect();
+            }
+            Outcome::Changed(changed)
+        }
+        SculptOp::ToMap(destination) => {
+            let mut changed = data.clone();
+            let source = MapSource::Stored(Some(tag.masks[0].iter().copied().collect()));
+            if let Some(i) = destination {
+                let Some(Tag::VertexMap(map)) = changed.tags.get_mut(i) else {
+                    return Ok(None);
+                };
+                if !matches!(map.source, MapSource::Stored(_)) {
+                    return Ok(None);
+                }
+                map.source = source;
+            } else {
+                let name = crate::commands::unique_tag_name(data, grid4d_scene::TagKind::VertexMap, "Mask");
+                changed
+                    .tags
+                    .push(Tag::VertexMap(grid4d_scene::VertexMap { name, source }));
+            }
+            Outcome::Changed(changed)
+        }
     };
     Ok(Some(outcome))
 }
@@ -148,6 +258,7 @@ pub(crate) fn baked_for_render(data: &NodeData) -> Option<NodeData> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, reason = "test fixtures")]
     use super::*;
     use glam::Vec3;
     use grid4d_scene::{Sculpt, SculptLevel};
@@ -175,6 +286,52 @@ mod tests {
             Ok(Some(Outcome::Changed(data))) => data,
             other => panic!("not changed: {other:?}"),
         }
+    }
+
+    #[test]
+    fn selection_and_stored_maps_transfer_through_base_points() {
+        let mut data = sculpted();
+        let ObjectKind::Polygon { components, .. } = &mut data.kind else {
+            panic!()
+        };
+        components.make_mut().selected.points.insert(0);
+        let masked = changed(apply(&data, SculptOp::FromSelection));
+        let fine = changed(apply(&masked, SculptOp::Subdivide));
+        let values = &tag(&fine).masks[1];
+        assert_eq!(values.iter().filter(|&&m| m == 0.5).count(), 3);
+        assert_eq!(values.iter().filter(|&&m| m == 0.25).count(), 3);
+        let exported = changed(apply(&fine, SculptOp::ToMap(None)));
+        let cleared = changed(apply(&exported, SculptOp::Mask(MaskOp::Clear)));
+        let empty = changed(apply(&cleared, SculptOp::ToSelection));
+        assert!(parts(&empty).unwrap().1.selected().points.is_empty());
+        let restored = changed(apply(&empty, SculptOp::FromMap(1)));
+        assert_eq!(tag(&restored).masks, tag(&fine).masks);
+        let selected = changed(apply(&restored, SculptOp::ToSelection));
+        assert_eq!(
+            parts(&selected).unwrap().1.selected().points.iter().collect::<Vec<_>>(),
+            [0]
+        );
+        let inverted = changed(apply(&selected, SculptOp::Mask(MaskOp::Invert)));
+        let replaced = changed(apply(&inverted, SculptOp::ToMap(Some(1))));
+        let Tag::VertexMap(map) = &replaced.tags[1] else {
+            panic!()
+        };
+        assert_eq!((map.weight(0), map.weight(1)), (0., 1.));
+    }
+
+    #[test]
+    fn mask_filters_read_the_complete_previous_ring() {
+        let mut data = sculpted();
+        let Tag::Sculpt(tag) = &mut data.tags[0] else { panic!() };
+        *Arc::make_mut(tag).masks[0].get_mut(0).unwrap() = 1.;
+        let run = |d: &NodeData, op| changed(apply(d, SculptOp::Mask(op)));
+        let count = |d: &NodeData, value| parts(d).unwrap().3.masks[0].iter().filter(|&&m| m == value).count();
+        let grown = run(&data, MaskOp::Grow);
+        assert_eq!(count(&grown, 1.), 4);
+        assert_eq!(run(&grown, MaskOp::Shrink), data);
+        let blurred = run(&data, MaskOp::Blur);
+        assert_eq!(count(&blurred, 0.25), 4);
+        assert_eq!(count(&run(&blurred, MaskOp::Sharpen), 0.), 8);
     }
 
     #[test]

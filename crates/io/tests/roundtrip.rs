@@ -362,6 +362,10 @@ proptest! {
                 }
             }
         }
+        for mask in &mut tag.masks {
+            let at = usize::try_from(state % u64::try_from(mask.len()).unwrap()).unwrap();
+            *mask.get_mut(at).unwrap() = strength;
+        }
         [tag.edit,tag.view,tag.render]=choices.map(|c| c.min(u8::try_from(levels).unwrap()));
         node.data.tags.push(Tag::Sculpt(tag.into()));
         doc.scene.insert(node);

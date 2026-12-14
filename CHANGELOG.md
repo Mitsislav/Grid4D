@@ -9,7 +9,11 @@ may grow in a minor version and change only in a major one.
 
 ### Added
 
-- The Sculpt layout adds a Brushes panel with twelve tools and named
+- Sculpt masks protect points across layers and levels. Paint, blur or
+  invert protection and exchange it with point selections and stored
+  Vertex Maps. Mirror strokes across any local axis and optionally
+  restrict them to front-facing points.
+- The Sculpt layout adds a Brushes panel with thirteen tools and named
   presets. Clay, Layer, Flatten, Fill, Scrape, Pinch, Crease and Erase join
   the first four brushes. Strokes support rotating texture stamps, custom
   falloff, lazy motion and accumulation controls.

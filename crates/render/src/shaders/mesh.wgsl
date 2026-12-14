@@ -159,6 +159,7 @@ struct VertexOut {
     @location(6) @interpolate(flat) uv_matrix: vec4<f32>,
     @location(7) @interpolate(flat) uv_offset: vec4<f32>,
     @location(8) world_tangent: vec4<f32>,
+    @location(10) mask: f32,
     // The linked lights that do not light the object, 24 bits each.
     @location(9) @interpolate(flat) unlit: vec3<f32>,
 };
@@ -192,6 +193,7 @@ fn vs_main(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
     // A mirrored instance (negative scale) turns the picture's up around.
     let model3 = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
     let side = select(1.0, -1.0, determinant(model3) < 0.0);
+    out.mask = clamp(-vertex.tangent.w - 2.0, 0.0, 1.0);
     out.world_tangent = vec4<f32>(model3 * vertex.tangent.xyz, vertex.tangent.w * side);
     out.unlit = vec3<f32>(instance.normal_0.w, instance.normal_1.w, instance.normal_2.w);
     return out;
@@ -452,7 +454,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if (dot(n, view_dir) < 0.0) {
         n = -n;
     }
-    if (has_picture(NORMAL)) {
+    if (has_picture(NORMAL) && dot(in.world_tangent.xyz, in.world_tangent.xyz) > 0.0) {
         // A tangent-space normal picture (glTF's way: +Y up the picture).
         let t = normalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz));
         let b = cross(n, t) * in.world_tangent.w;
@@ -548,6 +550,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // Selected objects get a subtle orange Fresnel rim (the UI adds bbox corner brackets).
     let rim = pow(1.0 - facing, 4.0);
     rgb = mix(rgb, SELECTION_RIM, clamp(rim * 0.8, 0.0, 1.0) * in.params.x);
+    rgb *= 1.0 - 0.8 * in.mask;
 
     if (camera.eye.w > 0.5) {
         rgb = linear_to_srgb(rgb);

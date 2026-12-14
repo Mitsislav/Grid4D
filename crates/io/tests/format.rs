@@ -193,6 +193,9 @@ fn full_document() -> (Document, SimulationCache) {
     *sculpt.layers[0].levels[2].get_mut(1).unwrap() = Vec3::new(0.0, 0.75, 0.0);
     *sculpt.layers[1].levels[1].get_mut(2).unwrap() = Vec3::new(-0.5, 0.125, 0.5);
     sculpt.layers[1].strength = 0.4;
+    // 19.5: shared per-level protection and interpolated face and edge points.
+    *sculpt.masks[0].get_mut(0).unwrap() = 0.75;
+    sculpt.carry_mask(mesh, 0).unwrap();
     (sculpt.edit, sculpt.view, sculpt.render) = (2, 1, 2);
     doc.scene
         .get_mut(id)

@@ -105,6 +105,7 @@ fn sculpt_patch_and_handover() -> Result<(), Box<dyn std::error::Error>> {
     let mut surface = Surface::new(base.mesh().clone());
     let shading = Shading::default();
     let key = DrawKey {
+        sculpt: true,
         mesh: MeshKey::Polygon(base.id()),
         shading,
         boxed: false,

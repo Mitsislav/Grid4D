@@ -1538,6 +1538,11 @@ fn paint_brush(c: &Canvas<'_>, brush: grid4d_geom::sculpt::Brush, soft: Color32)
                 c.disc((0.5, 0.47), 0.07);
             }
         }
+        Brush::Mask => {
+            c.polyline(&[(0.1, 0.2), (0.9, 0.2), (0.82, 0.68), (0.5, 0.9), (0.18, 0.68)], true);
+            c.disc((0.35, 0.45), 0.09);
+            c.disc((0.65, 0.45), 0.09);
+        }
         Brush::Erase => {
             c.polyline(
                 &[(0.1, 0.62), (0.62, 0.1), (0.92, 0.4), (0.46, 0.86), (0.34, 0.86)],

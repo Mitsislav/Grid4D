@@ -360,6 +360,9 @@ fn sculpt_layout_changes_brush_and_recalls_a_preset_without_editing_the_document
     h.run_steps(5);
     assert!(h.state().editor.panes.is_shown(Pane::Brushes));
     assert_eq!(h.state().editor.tool, grid4d_ui::Tool::Sculpt);
+    h.get_by_role_and_label(Role::Button, "Mask").click();
+    h.run_steps(3);
+    assert_eq!(h.state().editor.sculpt.brush, Brush::Mask);
     h.get_by_role_and_label(Role::Button, "Clay").click();
     h.run_steps(3);
     assert_eq!(h.state().editor.sculpt.brush, Brush::Clay);

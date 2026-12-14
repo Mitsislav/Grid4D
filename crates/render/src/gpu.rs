@@ -194,6 +194,8 @@ struct GpuMesh {
 /// as its bounding box, with its own texture coordinates or a projection's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct DrawKey {
+    /// Keep working positions and mask shading out of regular draws.
+    sculpt: bool,
     mesh: MeshKey,
     shading: Shading,
     boxed: bool,
@@ -639,6 +641,7 @@ impl ViewportRenderer {
             let curve = matches!(mesh_key, MeshKey::Curve(_));
             let sculpt = self.sculpt.is_some_and(|id| mesh_key == MeshKey::Polygon(id));
             let key = DrawKey {
+                sculpt,
                 mesh: mesh_key,
                 shading,
                 // A curve is a curve in every style.
@@ -728,6 +731,7 @@ impl ViewportRenderer {
         adopt: Option<grid4d_scene::MeshId>,
     ) {
         let key = DrawKey {
+            sculpt: true,
             mesh: MeshKey::Polygon(source.id()),
             shading,
             boxed: false,
@@ -749,7 +753,9 @@ impl ViewportRenderer {
                     position: mesh.points()[mesh.corner_points()[c] as usize].to_array(),
                     normal: surface.corner_normal(c, smoothing).to_array(),
                     uv: mesh.uvs().map_or([0.0; 2], |uv| uv[c].to_array()),
-                    tangent: [0.0; 4],
+                    // Sculpt uses no tangent frame. Encode protection outside
+                    // the valid handedness range, decoded before interpolation.
+                    tangent: [0., 0., 0., -2. - surface.mask()[mesh.corner_points()[c] as usize]],
                 }));
                 queue.write_buffer(
                     &part.vertices,

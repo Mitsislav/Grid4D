@@ -2000,6 +2000,53 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_mask_is_one_undo_step_and_escape_restores_the_live_mask() {
+        use grid4d_scene::{MeshHandle, Node, Tags};
+        let mut h = Harness::new();
+        h.doc = Document::new("Mask");
+        let mesh = MeshHandle::new(grid4d_geom::primitives::plane(400., 400., 8, 8));
+        let id = h.doc.scene.insert(Node::new("Plane", ObjectKind::polygon(mesh)));
+        h.editor.selection.set_single(id);
+        h.editor.tool = Tool::Sculpt;
+        h.editor.sculpt.brush = grid4d_geom::sculpt::Brush::Mask;
+        h.editor.sculpt.world_units = true;
+        h.editor.sculpt.radius = 30.;
+        h.editor.brushes.mirror = [true, false, true];
+        h.frame(vec![]);
+        let pos = h.viewport.screen_position(Vec3::new(50., 0., 50.)).unwrap();
+        let press = || vec![Event::PointerMoved(pos), Harness::button(pos, true)];
+        let up = || vec![Harness::button(pos, false)];
+        let before = grid4d_io::to_bytes(&h.doc).unwrap();
+        h.frame(press());
+        assert_eq!(h.editor.brushes.masked, 4);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.frame(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        h.frame(up());
+        assert_eq!(h.editor.brushes.masked, 0);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.frame(press());
+        h.frame(up());
+        let tag = h.doc.scene.get(id).unwrap().data.tags.sculpt().unwrap();
+        assert_eq!(tag.masks[0].iter().filter(|&&m| m > 0.).count(), 4);
+        assert!(tag.layers[0].levels[0].iter().all(|&d| d == Vec3::ZERO));
+        let after = grid4d_io::to_bytes(&h.doc).unwrap();
+        h.editor.commands.push(EditorCommand::Undo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.editor.commands.push(EditorCommand::Redo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), after);
+        h.frame(vec![]);
+        assert_eq!(h.editor.brushes.masked, 4);
+    }
+
+    #[test]
     fn sculpt_commit_cancel_and_undo_preserve_the_base() {
         use grid4d_scene::{MeshHandle, Node, Tag};
         let mut h = Harness::new();

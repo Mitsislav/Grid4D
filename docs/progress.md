@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 19 — Sculpting and painting (v1.5), started 2026-12-13 |
 | Last release | 1.4.0, tag `v1.4.0` on 6f9d03d (2026-12-01) |
-| Current step | 19.4 — the brush set, presets and layout. R12 and R13 remain open |
-| Next implementation | 19.5 — masks and symmetry |
-| Tests | 1164 workspace tests passed, 29 ignored. Clippy and rustfmt clean. |
+| Current step | 19.5 — masks and symmetry. R12 and R13 remain open |
+| Next implementation | 19.6 — baking normal and displacement maps |
+| Tests | 1171 workspace tests passed, 29 ignored. Clippy and rustfmt clean. |
 
 ---
 
@@ -3878,6 +3878,7 @@ risks R5 – R8 go with it.
 | 19.2 | Level-zero Sculpt tag in v8, four brushes, a live viewport session with a refitted BVH, incremental normals, GPU page updates and chunked undo | 1138 |
 | 19.3 | `grid4d_geom::multires` levels with offsets in local frames, Edit / View / Render levels, sculpt layers, Subdivide / Remove Highest Level / Apply to Base / Bake Level to Object, the locked base, renders / export / Make Editable / Current State at the Render level, v8 levels and layers | 1153 |
 | 19.4 | Review of 19.3, eight new brushes, rotating stamps, custom falloff, lazy strokes and accumulation, Brushes pane, named preferences presets, Sculpt layout and Greek UI | 1164 |
+| 19.5 | Mask brush and filters, shared level masks in v8, selection and Vertex Map transfers, shaded preview, local mirror planes and front-face filtering | 1171 |
 
 **19.1 — Preparing for the first brush stroke**
 
@@ -3989,6 +3990,33 @@ risks R5 – R8 go with it.
 - **Verification.** Both the icon and the text exposed the same accessible
   name. The interface test selects the button by role and name, switches
   brushes, saves and reloads a preset and checks unchanged document bytes.
+
+**19.5 — Masks and symmetry (2026-12-14)**
+
+- **Protection.** One mask per level serves all layers. Ctrl removes
+  protection and Shift blurs the previous values under the brush.
+  Invert, Clear, Grow, Shrink, Blur and Sharpen live on the tag beside
+  transfers to and from selections and stored Vertex Maps. A selection
+  uses the 50% threshold. Maps preserve fractional weights.
+- **Levels and storage.** Old points keep their indices. Complete chunks
+  can be shared downwards and interpolation writes only changed values
+  upwards. Version 8 adds optional binary masks. The v7 reader already
+  rejects the whole Sculpt variant. The full v8 fixture includes masks
+  and the property test varies their weights.
+- **One gesture.** The BVH finds neighbours independently at each
+  reflected centre. Overlapping copies split at the local planes and
+  points on a seam receive one dab. The camera test uses the eye for
+  perspective and a parallel direction for orthographic views.
+- **Viewport.** A mask stroke changes corner shading pages without
+  moving geometry. A separate GPU cache key keeps the preview out of
+  normal draws. The status bar counts protected points during a stroke.
+- **Verification.** Interpolation rounded one fifth to 0.19999999.
+  The blur test now allows one floating-point epsilon. The viewport test
+  checks a four-way mask stroke, Escape and byte-exact Undo and Redo.
+  The geometry tests cover different slopes on the two sides of a mesh.
+  All thirteen warm brushes pass the CPU allocation check. The complete
+  workspace including doctests passed after regenerating the v8 fixture
+  and rebuilding together.
 
 ---
 

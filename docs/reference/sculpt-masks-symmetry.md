@@ -22,7 +22,8 @@ Read a complete previous pass before writing a new one.
 Carry existing point values down by index. Going up, keep old values and
 average the source endpoints or face points for each new point. Import
 a point selection as zeros and ones or take weights from a Vertex Map.
-Export to a stored Vertex Map. Transfer through level 0 for base data.
+Export to a new or existing stored Vertex Map. Mask to Selection includes
+points at or above 50%. Transfer through level 0 for base data.
 
 Reflect the centre and normal across every combination of enabled planes
 in object space and query each neighbourhood independently. This also
@@ -34,7 +35,7 @@ Paint shares the same reflection and facing rules.
 Use chunked scalar arrays and the brush engine. Mask commands and transfers
 are undoable SceneEdits. A complete mirrored stroke has one undo entry.
 
-- [ ] Full protection stops Draw. Half protection halves a dab's contribution.
-- [ ] An edge with endpoint masks 0 and 1 gains a midpoint at 0.5.
-- [ ] X and Y produce four off-axis centres and one at the origin.
-- [ ] Blur is independent of point order. Esc, undo and redo restore the mask.
+- [x] Full protection stops Draw. Half protection halves a dab's contribution.
+- [x] An edge with endpoint masks 0 and 1 gains a midpoint at 0.5.
+- [x] X and Y produce four off-axis centres and one at the origin.
+- [x] Blur is independent of point order. Esc, undo and redo restore the mask.

@@ -71,6 +71,8 @@ pub struct Sculpt {
     /// Never empty; the first is the Base layer, which cannot be removed.
     /// Every layer has the same number of levels.
     pub layers: Vec<SculptLayer>,
+    /// Protection per point, shared by every layer. Level zero first.
+    pub masks: Vec<Chunked<f32>>,
 }
 
 impl Default for Sculpt {
@@ -89,6 +91,7 @@ impl Sculpt {
             view: 0,
             render: 0,
             active: 0,
+            masks: vec![Chunked::filled(points, 0.)],
             layers: vec![SculptLayer::zero(BASE_LAYER, &[points])],
         }
     }
@@ -155,6 +158,8 @@ impl Sculpt {
     pub fn fits_counts(&self, counts: &[usize]) -> bool {
         !self.layers.is_empty()
             && self.layers.len() <= MAX_SCULPT_LAYERS
+            && self.masks.len() == counts.len()
+            && self.masks.iter().zip(counts).all(|(m, &n)| m.len() == n)
             && self.active < self.layers.len()
             && [self.edit, self.view, self.render]
                 .into_iter()
@@ -191,6 +196,7 @@ impl Sculpt {
         for layer in &mut tag.layers {
             layer.levels.push(Chunked::filled(points, Vec3::ZERO));
         }
+        tag.masks.push(Chunked::filled(points, 0.));
         let top = u8::try_from(highest + 1).unwrap_or(u8::MAX);
         tag.edit = top;
         tag.view = top;
@@ -198,6 +204,42 @@ impl Sculpt {
             tag.render = top;
         }
         tag
+    }
+
+    /// Propagate a changed mask. Subdivision keeps the old points first,
+    /// followed by edge midpoints and face centres in topology order.
+    /// No fine meshes are needed for strokes on the highest level.
+    pub fn carry_mask(&mut self, base: &MeshHandle, from: usize) -> Option<()> {
+        let top = self.highest();
+        if self.masks.len() != top + 1 || from > top {
+            return None;
+        }
+        for level in 0..from {
+            self.masks[level] = self.masks[from].prefix(self.masks[level].len())?;
+        }
+        if from >= top {
+            return Some(());
+        }
+        let levels = multires::Levels::new(base.mesh(), &Default::default(), top - 1)?;
+        for level in from..top {
+            let mesh = levels.mesh(level);
+            let topology = grid4d_geom::Topology::build(mesh);
+            let (lower, higher) = self.masks.split_at_mut(level + 1);
+            let mask = &lower[level];
+            let next = &mut higher[0];
+            let value = |p: u32| mask.get(p as usize).copied().unwrap_or_default();
+            let edge_values = topology.edges().iter().map(|&[a, b]| (value(a) + value(b)) * 0.5);
+            let face_values = mesh
+                .faces()
+                .map(|face| (face.iter().copied().map(value).sum::<f32>() / face.len() as f32).min(1.));
+            // Keep the previous snapshot's untouched chunks shared with Undo.
+            for (i, v) in mask.iter().copied().chain(edge_values).chain(face_values).enumerate() {
+                if *next.get(i)? != v {
+                    *next.get_mut(i)? = v;
+                }
+            }
+        }
+        Some(())
     }
 
     /// The same tag without its highest level (its detail gone), the three
@@ -210,6 +252,7 @@ impl Sculpt {
         for layer in &mut tag.layers {
             layer.levels.truncate(highest);
         }
+        tag.masks.truncate(highest);
         tag.edit = tag.edit.min(top);
         tag.view = tag.view.min(top);
         tag.render = tag.render.min(top);

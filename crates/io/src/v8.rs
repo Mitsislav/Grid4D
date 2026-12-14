@@ -2020,6 +2020,8 @@ enum TagDto {
         /// The layers after Base.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         layers: Vec<SculptLayerDto>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        masks: Vec<Option<usize>>,
     },
     Phong {
         angle_limit: bool,
@@ -2250,7 +2252,22 @@ impl TagDto {
                             .collect(),
                     })
                     .collect();
+                let mut masks: Vec<_> = tag
+                    .masks
+                    .iter()
+                    .map(|mask| {
+                        if mask.iter().all(|&m| m == 0.) {
+                            return None;
+                        }
+                        meshes.masks.push(mask.clone());
+                        Some(meshes.masks.len() - 1)
+                    })
+                    .collect();
+                if masks.iter().all(Option::is_none) {
+                    masks.clear();
+                }
                 Self::Sculpt {
+                    masks,
                     sculpt,
                     levels,
                     enabled: tag.enabled,
@@ -2336,6 +2353,7 @@ impl TagDto {
         let id = |index: Option<usize>| index.and_then(|i| ids.get(i).copied());
         Ok(match self {
             Self::Sculpt {
+                masks,
                 sculpt,
                 levels,
                 enabled,
@@ -2377,6 +2395,35 @@ impl TagDto {
                         })
                         .collect::<Result<Vec<_>, IoError>>()
                 };
+                if !masks.is_empty() && masks.len() != counts.len() {
+                    return Err(IoError::Invalid("Wrong number of Sculpt masks".into()));
+                }
+                let masks = counts
+                    .iter()
+                    .enumerate()
+                    .map(|(level, &count)| {
+                        let mut mask = Chunked::filled(count, 0.);
+                        if let Some(Some(entry)) = masks.get(level) {
+                            let expected = count * 4;
+                            let bytes = archive.read(&format!("masks/{entry}.bin"), expected as u64)?;
+                            if bytes.len() != expected {
+                                return Err(IoError::Invalid("Wrong Sculpt mask size".into()));
+                            }
+                            for (i, bytes) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                                let value = f32::from_le_bytes(*bytes);
+                                if !(0.0..=1.0).contains(&value) {
+                                    return Err(IoError::Invalid("Invalid Sculpt mask value".into()));
+                                }
+                                if value != 0.
+                                    && let Some(slot) = mask.get_mut(i)
+                                {
+                                    *slot = value;
+                                }
+                            }
+                        }
+                        Ok(mask)
+                    })
+                    .collect::<Result<Vec<_>, IoError>>()?;
                 let mut entries = vec![Some(sculpt)];
                 entries.extend(levels);
                 let mut all = vec![grid4d_scene::SculptLayer {
@@ -2396,6 +2443,7 @@ impl TagDto {
                 let top = u8::try_from(highest).unwrap_or(u8::MAX);
                 Tag::Sculpt(
                     grid4d_scene::Sculpt {
+                        masks,
                         enabled,
                         edit: edit.min(top),
                         view: view.min(top),
@@ -6199,6 +6247,7 @@ impl MeshDto {
 struct MeshTable {
     /// Sculpt levels' offsets, one entry `sculpt/<n>.bin` each.
     sculpts: Vec<Chunked<Vec3>>,
+    masks: Vec<Chunked<f32>>,
     index_of: HashMap<MeshId, usize>,
     /// Each mesh with the name of the first object using it (for error messages).
     meshes: Vec<(MeshHandle, String)>,
@@ -6482,6 +6531,20 @@ pub(crate) fn write(
                 for value in offset.to_array() {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
+            }
+            zip.write_all(&bytes)?;
+        }
+    }
+    for (index, mask) in table.masks.iter().enumerate() {
+        zip.start_file(format!("masks/{index}.bin"), options)?;
+        let mut bytes = Vec::with_capacity(grid4d_geom::chunked::CHUNK_SIZE * 4);
+        for chunk in mask.chunks() {
+            bytes.clear();
+            for &value in chunk {
+                if !(0.0..=1.0).contains(&value) {
+                    return Err(IoError::Invalid("Invalid Sculpt mask value".into()));
+                }
+                bytes.extend_from_slice(&value.to_le_bytes());
             }
             zip.write_all(&bytes)?;
         }
@@ -8744,6 +8807,7 @@ mod tests {
             .with_layer("Scars".into())
             .unwrap();
         *tag.layers[0].levels[1].get_mut(3).unwrap() = Vec3::new(0.5, 1.0, -0.25);
+        *tag.masks[2].get_mut(40).unwrap() = 0.75;
         *tag.layers[1].levels[2].get_mut(40).unwrap() = Vec3::Y * 2.0;
         tag.layers[1].strength = 0.5;
         tag.layers[0].enabled = false;
@@ -8759,6 +8823,18 @@ mod tests {
             .find_map(|(_, n)| grid4d_scene::Tags::sculpt(n.data.tags.as_slice()).cloned())
             .unwrap();
         assert_eq!(*read, tag);
+        for value in [f32::NAN, -0.01, 1.01] {
+            let mut damaged = entries(&bytes);
+            let (_, mask) = damaged.iter_mut().find(|(n, _)| n == "masks/0.bin").unwrap();
+            mask[..4].copy_from_slice(&value.to_le_bytes());
+            let bytes = archive(
+                &damaged
+                    .iter()
+                    .map(|(n, b)| (n.as_str(), b.as_slice()))
+                    .collect::<Vec<_>>(),
+            );
+            assert!(from_bytes(&bytes).is_err());
+        }
         // Zero levels take no entry: Base 0 and 1, Scars 2.
         let parts = entries(&bytes);
         let names: Vec<&str> = parts

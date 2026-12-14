@@ -1500,7 +1500,7 @@ tangent-space shading again.
 
 Choose **Layout ▸ Sculpt** or open **Window ▸ Brushes**. Click a brush icon
 or its name to activate it and see its settings in the Attribute Manager.
-The status bar shows the edit level and its point count.
+The status bar shows the edit level, total points and points with any protection.
 
 | Brush | Effect |
 |-------|--------|
@@ -1516,6 +1516,7 @@ The status bar shows the edit level and its point count.
 | Pinch | Pulls points together across the surface. |
 | Crease | Pinches points together and presses in a fold. |
 | Erase | Reduces the active layer's offsets at the current edit level. |
+| Mask | Paints protection. Hold Ctrl to remove it or Shift to blur it. |
 
 Hold **Ctrl** to reverse Draw, Inflate, Clay, Layer, Pinch or Crease.
 Ctrl exchanges Fill and Scrape. **Shift** takes priority.
@@ -1537,6 +1538,39 @@ Ctrl exchanges Fill and Scrape. **Shift** takes priority.
   Presets belong to your preferences. Each stamped preset looks up its
   picture by texture name in the current document. Give textures unique
   names when sharing a preset across projects.
+
+#### Masks and symmetry
+
+Choose **Mask** in Brushes and paint over the area you want to keep.
+Protected points darken in the shaded viewport. Try **Draw** across the
+boundary. A fully protected point stays put, and 50% protection halves
+the strength of a dab. **Ctrl** removes protection and **Shift** blurs
+it while Mask is selected. Press **Esc** to cancel a stroke.
+
+Select the **Sculpt** tag to edit its mask. All layers share it.
+
+- **Invert Mask** exchanges free and protected areas. **Clear Mask**
+  removes protection on all levels.
+- **Grow Mask** and **Shrink Mask** extend or contract the protected
+  area by one edge. **Blur Mask** averages each point with its neighbours.
+  **Sharpen Mask** increases contrast around 50%.
+- **Selection to Mask** protects selected base points and clears the rest.
+  **Mask to Selection** selects base points with at least 50% protection.
+- **Mask to New Vertex Map** creates a stored map. Click an existing
+  stored map's name to copy its weights into the mask or replace them
+  with the mask. Each transfer has its own Undo step.
+
+Transfers use level 0. When you edit a finer mask, shared points keep
+their new protection at lower levels. Editing a coarser mask recalculates
+finer masks. New edge and face points take the average of their source
+points. Switching levels alone preserves fine detail.
+
+In **Mode ▸ Tool**, enable any combination of **Mirror X**, **Mirror Y**
+and **Mirror Z**. Each uses the object's local coordinates. For example,
+Mirror X reflects across the local YZ plane. Try drawing one cheek with
+Mirror X enabled. One Undo removes both strokes. **Front faces only**
+skips points whose normals face away from the camera, useful on thin
+surfaces. These switches start off and apply across brushes.
 
 ### 11.13 Sculpt levels and layers
 

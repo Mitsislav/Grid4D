@@ -397,6 +397,14 @@ must be exactly its point count times 12; the counts are checked before
 anything is read, and a mesh whose next level would pass 16 777 216
 points cannot have it. Offsets that are not finite make the file invalid.
 
+Step 19.5 adds an optional `masks` list shared by the tag's layers. A missing
+or empty list means no protection. Otherwise the list has one entry per
+level starting at 0. A null entry means all zero. An integer `n` indexes
+`masks/<n>.bin` independently of the offset table. Each entry contains
+exactly one little-endian binary32 value per point in level order.
+Readers reject missing or truncated data, extra bytes, non-finite values
+and weights outside [0, 1]. The writer omits an all-zero list.
+
 See the [Phase 19 format plan](reference/app-format-v8.md) for later
 additions.
 

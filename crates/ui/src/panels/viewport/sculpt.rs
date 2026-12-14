@@ -6,7 +6,7 @@ use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use grid4d_eval::{PickShape, Shading};
 use grid4d_geom::{
     deformers::GreyPicture,
-    sculpt::{Brush, Settings, Stamp, Stroke, Surface},
+    sculpt::{Brush, Facing, Settings, Stamp, Stroke, Surface},
 };
 use grid4d_render::OrbitCamera;
 use grid4d_scene::{Document, MeshHandle, NodeId, ObjectKind, SceneEdit, Sculpt, SculptLevel, Tag, Tags};
@@ -87,11 +87,15 @@ pub(super) struct Session {
 }
 
 impl Session {
-    fn new(target: &Target) -> Self {
+    fn new(target: &Target, tag: Option<&Sculpt>) -> Self {
+        let mut surface = Surface::new(target.shown.mesh().clone());
+        if let Some(mask) = tag.and_then(|t| t.masks.get(target.level)) {
+            surface.load_mask(mask);
+        }
         Self {
             source: target.shown.clone(),
             shading: target.shading,
-            surface: Surface::new(target.shown.mesh().clone()),
+            surface,
             path: Stroke::default(),
             active: false,
             grab: None,
@@ -175,7 +179,11 @@ impl Session {
         target: &Target,
         frames: &[Quat],
     ) -> Option<(Arc<Sculpt>, MeshHandle)> {
-        self.surface.changed().next()?;
+        let painted = self.surface.mask_changes().next().is_some();
+        let moved = self.surface.changed().next().is_some();
+        if !painted && !moved {
+            return None;
+        }
         let id = target.id;
         let mut data = doc.scene.get(id)?.data.clone();
         let base = target.base.mesh();
@@ -190,19 +198,28 @@ impl Session {
         if level != target.level || (level > 0 && frames.len() != self.surface.mesh().point_count()) {
             return None;
         }
-        let active = sculpt.active;
-        let layer = sculpt.layers.get_mut(active).filter(|l| l.contributes())?;
-        let strength = layer.strength;
-        let offsets = layer.levels.get_mut(level)?;
-        for (i, before, after) in self.surface.changed() {
-            let moved = after - before;
-            let local = frames.get(i).map_or(moved, |q| q.inverse() * moved) / strength;
-            let slot = offsets.get_mut(i)?;
-            let offset = *slot + local;
-            if !offset.is_finite() {
-                return None;
+        if painted {
+            let mask = sculpt.masks.get_mut(level)?;
+            for (i, v) in self.surface.mask_changes() {
+                *mask.get_mut(i)? = v;
             }
-            *slot = offset;
+            sculpt.carry_mask(&target.base, level)?;
+        }
+        if moved {
+            let active = sculpt.active;
+            let layer = sculpt.layers.get_mut(active).filter(|l| l.contributes())?;
+            let strength = layer.strength;
+            let offsets = layer.levels.get_mut(level)?;
+            for (i, before, after) in self.surface.changed() {
+                let moved = after - before;
+                let local = frames.get(i).map_or(moved, |q| q.inverse() * moved) / strength;
+                let slot = offsets.get_mut(i)?;
+                let offset = *slot + local;
+                if !offset.is_finite() {
+                    return None;
+                }
+                *slot = offset;
+            }
         }
         let tag = Arc::new(sculpt);
         if let Some(slot) = slot {
@@ -215,7 +232,14 @@ impl Session {
             inverse,
             label: "Sculpt",
         });
-        Some((tag, MeshHandle::new(self.surface.mesh().clone())))
+        Some((
+            tag,
+            if moved {
+                MeshHandle::new(self.surface.mesh().clone())
+            } else {
+                target.shown.clone()
+            },
+        ))
     }
 }
 
@@ -245,7 +269,11 @@ impl ViewportPanel {
             return None;
         };
         let tag = doc.scene.get(id)?.data.tags.sculpt();
-        if tag.is_some_and(|t| !t.enabled || !t.active_layer().is_some_and(grid4d_scene::SculptLayer::contributes)) {
+        if tag.is_some_and(|t| {
+            !t.enabled
+                || editor.sculpt.brush != Brush::Mask
+                    && !t.active_layer().is_some_and(grid4d_scene::SculptLayer::contributes)
+        }) {
             return None;
         }
         let level = self.evaluated.sculpt_level_shown(id).unwrap_or(0);
@@ -277,6 +305,8 @@ impl ViewportPanel {
             session.cursor = None;
             if session.active {
                 session.finish(true);
+            }
+            if !session.surface.corner_pages().is_empty() || !session.surface.point_pages().is_empty() {
                 if let Some(gpu) = &mut self.gpu {
                     gpu.patch(&session.source, session.shading, &session.surface, None);
                 }
@@ -305,6 +335,7 @@ impl ViewportPanel {
         if editor.tool != Tool::Sculpt {
             return false;
         }
+        editor.brushes.masked = 0;
         let Some(target) = self.sculpt_target(doc, editor) else {
             self.end_sculpt();
             return true;
@@ -316,7 +347,11 @@ impl ViewportPanel {
         {
             self.end_sculpt();
         }
-        let session = self.sculpt.get_or_insert_with(|| Session::new(&target));
+        let tag = doc.scene.get(target.id).and_then(|n| n.data.tags.sculpt());
+        let session = self
+            .sculpt
+            .get_or_insert_with(|| Session::new(&target, tag.map(AsRef::as_ref)));
+        editor.brushes.masked = session.surface.masked_count();
         if let Some(gpu) = &mut self.gpu {
             gpu.set_sculpt_target(Some(session.source.id()));
         }
@@ -345,6 +380,13 @@ impl ViewportPanel {
             inverse: target.world.inverse(),
         };
         session.surface.set_transform(Mat3::from_mat4(target.world));
+        session.surface.mirror = editor.brushes.mirror;
+        session.surface.facing = editor.brushes.front_only.then(|| match self.camera.projection {
+            grid4d_render::Projection::Perspective => Facing::Eye(view.inverse.transform_point3(self.camera.eye())),
+            grid4d_render::Projection::Parallel => {
+                Facing::Parallel(view.inverse.transform_vector3(-self.camera.forward()))
+            }
+        });
         let mut released = false;
         let mut cancel = false;
         ui.input(|i| {
@@ -414,7 +456,9 @@ impl ViewportPanel {
             }
             session.finish(adopted.is_none());
         }
-        if adopted.is_some() || !session.surface.point_pages().is_empty() {
+        editor.brushes.masked = session.surface.masked_count();
+        if adopted.is_some() || !session.surface.point_pages().is_empty() || !session.surface.corner_pages().is_empty()
+        {
             if let Some(gpu) = &mut self.gpu {
                 gpu.patch(
                     &session.source,

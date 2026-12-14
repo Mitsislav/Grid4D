@@ -36,6 +36,9 @@ impl StampKey {
 pub struct BrushBank {
     last: [Settings; Brush::ALL.len()],
     stamps: [Option<StampKey>; Brush::ALL.len()],
+    pub mirror: [bool; 3],
+    pub front_only: bool,
+    pub masked: usize,
     pub name: String,
     pub show_options: bool,
 }
@@ -48,6 +51,9 @@ impl Default for BrushBank {
             }),
             stamps: std::array::from_fn(|_| None),
             name: String::new(),
+            mirror: [false; 3],
+            front_only: false,
+            masked: 0,
             show_options: false,
         }
     }
@@ -58,7 +64,7 @@ impl BrushBank {
         *current = self.last[brush as usize];
     }
     pub fn effective(&self, current: Settings, smooth: bool) -> Settings {
-        if smooth && current.brush != Brush::Smooth {
+        if smooth && !matches!(current.brush, Brush::Smooth | Brush::Mask) {
             self.last[Brush::Smooth as usize]
         } else {
             current

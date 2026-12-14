@@ -2374,4 +2374,7 @@ Generator inputs now follow the requested sculpt level in export and
 Make Editable. Animated layer strengths remain deferred. Step 19.4 adds
 the eight remaining shape brushes, stamp rotation, lazy strokes, control
 of accumulation, custom falloff, the Brushes pane, named preferences
-presets and the Sculpt layout. Next is 19.5, masks and symmetry.
+presets and the Sculpt layout. Step 19.5 adds shared level masks, mask
+strokes and commands, selection and stored Vertex Map transfers, viewport
+shading, local symmetry and front-face filtering. Next is 19.6, baking
+normal and displacement maps.

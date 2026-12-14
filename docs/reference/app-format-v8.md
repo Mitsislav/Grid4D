@@ -17,7 +17,7 @@ will then warn about a newer file instead of silently losing edits.
 | 19.1 | Version number 8 in document.json, same zip entries as v7 | No change to the scene |
 | 19.2 | Sculpt tag and `sculpt/<n>.bin` with one local f32 triplet per point | No tag |
 | 19.3 | Sculpt levels (`levels`, one entry per level) and layers (`layers`, `active`, `base_enabled`, `strength`), `enabled`, `edit` / `view` / `render` | Level zero, Base layer at full strength |
-| 19.4–19.5 | Masks | No mask |
+| 19.5 | Shared masks per level, optional `masks` array pointing to `masks/<n>.bin` | All points free |
 | 19.7 | Vertex Colour tag and colours/<n>.bin, material vertex_colour link | No tag, no multiplier |
 | 19.8 | Stored Vertex Map weights retain their v7 meaning | Existing weights |
 

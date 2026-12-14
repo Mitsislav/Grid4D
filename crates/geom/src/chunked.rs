@@ -81,6 +81,25 @@ impl<T: Clone> Chunked<T> {
         }
     }
 
+    /// Keep a coarser level's original points, sharing all full chunks.
+    #[must_use]
+    pub fn prefix(&self, len: usize) -> Option<Self> {
+        if len > self.len {
+            return None;
+        }
+        let mut chunks = self.chunks[..len.div_ceil(CHUNK_SIZE)].to_vec();
+        if let Some(last) = chunks.last_mut() {
+            let tail = len % CHUNK_SIZE;
+            if tail != 0 && last.len() != tail {
+                *last = Arc::from(&last[..tail]);
+            }
+        }
+        Some(Self {
+            chunks: chunks.into(),
+            len,
+        })
+    }
+
     /// An invalid index never detaches the table or a chunk.
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
         if index >= self.len {
@@ -127,6 +146,19 @@ mod tests {
         assert_eq!(before.get(CHUNK_SIZE), Some(&Vec3::ZERO));
         assert_eq!(after.get(CHUNK_SIZE), Some(&Vec3::Y));
         assert_eq!(after.get(2 * CHUNK_SIZE), Some(&Vec3::ZERO));
+    }
+
+    #[test]
+    fn shorter_prefix_shares_whole_chunks_and_tracks_the_partial_tail() {
+        let data = Chunked::from((0..CHUNK_SIZE * 3).collect::<Vec<_>>().as_slice());
+        let mut coarse = data.prefix(CHUNK_SIZE + 13).unwrap();
+        assert!(Arc::ptr_eq(&coarse.chunks[0], &data.chunks[0]));
+        assert_eq!(coarse.iter().copied().last(), Some(CHUNK_SIZE + 12));
+        assert_eq!(coarse.get(CHUNK_SIZE + 13), None);
+        *coarse.get_mut(0).unwrap() = 4;
+        assert_eq!(data.get(0), Some(&0));
+        assert!(data.prefix(data.len() + 1).is_none());
+        assert!(data.prefix(0).unwrap().is_empty());
     }
 
     #[test]
