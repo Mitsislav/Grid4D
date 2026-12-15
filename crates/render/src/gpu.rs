@@ -278,6 +278,7 @@ pub struct ViewportRenderer {
     /// The scene's lights (a storage buffer that only grows).
     light_buffer: wgpu::Buffer,
     light_capacity: usize,
+    colour_buffer: wgpu::Buffer,
     camera_layout: wgpu::BindGroupLayout,
     camera_bind_group: wgpu::BindGroup,
     /// The key light's shadow map and its pass.
@@ -381,14 +382,31 @@ impl ViewportRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(16),
+                    },
+                    count: None,
+                },
             ],
         });
+        let colour_buffer = create_colour_buffer(device, 16);
         let light_buffer = create_light_buffer(device, INITIAL_LIGHT_CAPACITY);
         let shadows = ShadowMaps::new(device);
         let ssao = Ssao::new(device);
         let textures = Textures::new(device);
-        let camera_bind_group =
-            create_camera_bind_group(device, &camera_layout, &camera_buffer, &light_buffer, &shadows);
+        let camera_bind_group = create_camera_bind_group(
+            device,
+            &camera_layout,
+            &camera_buffer,
+            &light_buffer,
+            &colour_buffer,
+            &shadows,
+        );
         // Group 0: camera, lights and shadow; group 1: the view's ambient
         // occlusion; group 2: the object's material (textures).
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -484,6 +502,7 @@ impl ViewportRenderer {
             camera_buffer,
             light_buffer,
             light_capacity: INITIAL_LIGHT_CAPACITY,
+            colour_buffer,
             camera_layout,
             camera_bind_group,
             shadows,
@@ -587,6 +606,16 @@ impl ViewportRenderer {
         self.prepare_sky(device, queue, frame, viewport);
 
         let mut rebind = false;
+        let limit = device.limits().max_storage_buffer_binding_size;
+        let bytes = bytemuck::cast_slice::<_, u8>(&frame.colours);
+        let len = (bytes.len() as u64).min(limit) & !15;
+        if len > self.colour_buffer.size() {
+            self.colour_buffer = create_colour_buffer(device, len.next_power_of_two().min(limit));
+            rebind = true;
+        }
+        if len > 0 {
+            queue.write_buffer(&self.colour_buffer, 0, &bytes[..len as usize]);
+        }
         if frame.lights.len() > self.light_capacity {
             self.light_capacity = frame.lights.len().next_power_of_two();
             self.light_buffer = create_light_buffer(device, self.light_capacity);
@@ -616,6 +645,7 @@ impl ViewportRenderer {
                 &self.camera_layout,
                 &self.camera_buffer,
                 &self.light_buffer,
+                &self.colour_buffer,
                 &self.shadows,
             );
         }
@@ -1109,11 +1139,21 @@ fn create_light_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
     })
 }
 
+fn create_colour_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("grid4d.vertex_colours"),
+        size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 fn create_camera_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     camera: &wgpu::Buffer,
     lights: &wgpu::Buffer,
+    colours: &wgpu::Buffer,
     shadows: &ShadowMaps,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1139,6 +1179,10 @@ fn create_camera_bind_group(
             wgpu::BindGroupEntry {
                 binding: 4,
                 resource: wgpu::BindingResource::Sampler(&shadows.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: colours.as_entire_binding(),
             },
         ],
     })

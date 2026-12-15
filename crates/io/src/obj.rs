@@ -97,6 +97,18 @@ pub fn import_obj(bytes: &[u8], base: Option<&Path>, fallback: &str) -> Result<O
             data.tags
                 .push(Tag::Material(grid4d_scene::MaterialTag::new(Some(material))));
         }
+        let rgb = &model.mesh.vertex_color;
+        if !rgb.is_empty() {
+            if rgb.len() != model.mesh.positions.len() || !rgb.iter().all(|v| (0.0..=1.0).contains(v)) {
+                return Err(invalid("Invalid OBJ vertex colours"));
+            }
+            let rgba: Vec<_> = rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| [r, g, b, 1.]).collect();
+            data.tags.push(Tag::VertexColour(grid4d_scene::VertexColour {
+                name: grid4d_scene::VertexColour::DEFAULT_NAME.into(),
+                values: rgba.as_slice().into(),
+            }));
+            crate::import::link_colours(&mut data, &mut materials);
+        }
         nodes.push(ObjectEntry { parent: None, data });
     }
     Ok(Objects {
@@ -697,12 +709,18 @@ fn texts(
                 let _ = writeln!(body, "usemtl {name}");
             }
         }
-        for &p in mesh.points() {
+        let colours = crate::import::exchange_colours(data, material.and_then(|id| objects.materials.get(id)));
+        for (i, &p) in mesh.points().iter().enumerate() {
             let p = world.transform_point3(p);
             if !finite(&p.to_array()) {
                 return Err(invalid(format!("\"{}\" has non-finite points", data.name)));
             }
-            let _ = writeln!(body, "v {} {} {}", p.x, p.y, p.z);
+            if let Some(layer) = colours {
+                let [r, g, b, _] = layer.at(i);
+                let _ = writeln!(body, "v {} {} {} {r} {g} {b}", p.x, p.y, p.z);
+            } else {
+                let _ = writeln!(body, "v {} {} {}", p.x, p.y, p.z);
+            }
         }
         // Texture coordinates and normals, each written once per distinct value.
         let uvs = mesh.uvs();

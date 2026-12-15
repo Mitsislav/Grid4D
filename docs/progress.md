@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 19 — Sculpting and painting (v1.5), started 2026-12-13 |
 | Last release | 1.4.0, tag `v1.4.0` on 6f9d03d (2026-12-01) |
-| Current step | 19.6 — baking normal and displacement maps. R12 and R13 remain open |
-| Next implementation | 19.7 — vertex colours |
-| Tests | 1182 workspace tests passed, 29 ignored. Clippy and rustfmt clean. |
+| Current step | 19.7 — vertex colours. R12 and R13 remain open |
+| Next implementation | 19.8 — weight painting and scripting |
+| Tests | 1193 workspace tests passed, 30 ignored. The native vertex colour test passed separately. Clippy and rustfmt clean. |
 
 ---
 
@@ -3879,7 +3879,8 @@ risks R5 – R8 go with it.
 | 19.3 | `grid4d_geom::multires` levels with offsets in local frames, Edit / View / Render levels, sculpt layers, Subdivide / Remove Highest Level / Apply to Base / Bake Level to Object, the locked base, renders / export / Make Editable / Current State at the Render level, v8 levels and layers | 1153 |
 | 19.4 | Review of 19.3, eight new brushes, rotating stamps, custom falloff, lazy strokes and accumulation, Brushes pane, named preferences presets, Sculpt layout and Greek UI | 1164 |
 | 19.5 | `382ae63` Mask brush and filters, shared level masks in v8, selection and Vertex Map transfers, shaded preview, local mirror planes and front-face filtering | 1171 |
-| 19.6 | Bake Sculpt Maps, tangent normals and signed heights on a worker, edge padding, linear 16-bit PNG and float EXR, linked or embedded textures and optional material assignment | 1182 |
+| 19.6 | `cb8fc75` Bake Sculpt Maps, tangent normals and signed heights on a worker, edge padding, linear 16-bit PNG and float EXR, linked or embedded textures and optional material assignment | 1182 |
+| 19.7 | Named RGBA tags, Paint and selection Fill, material colour in the viewport and tracer, glTF and OBJ colours, binary v8 entries and the v7 upgrade | 1193 |
 
 **19.1 — Preparing for the first brush stroke**
 
@@ -4043,6 +4044,34 @@ risks R5 – R8 go with it.
   A fully unoptimised run exceeded the time limits for Boolean rebuilds
   and several render tests. The full workspace passed with the geometry
   crate at its usual optimisation level 1 and other crates at level 0.
+
+**19.7 — Vertex colours (2026-12-15)**
+
+- **Painting.** Sculpt and Paint share the same mirrored point queries,
+  pressure, spacing, stamp and falloff. The first sampled stroke creates
+  a white layer on release. A zero-strength dab, cancellation or opening
+  the tool leaves no tag. The active layer is explicit when several
+  exist. Smooth reads the neighbours before any point changes.
+- **Point order.** A UV seam can give one point several drawn corners.
+  Evaluation supplies each corner with the same RGBA and follows the
+  original corner order across hard edges. Subdivision preserves the
+  original points, then averages edges and faces. A modelling rebuild
+  carries colours by point origin. New points default to opaque white.
+- **Materials and exchange.** A named layer tints the textured base
+  colour by its alpha. The viewport fetches data from a storage buffer
+  by vertex index. The tracer interpolates the same samples at the hit.
+  glTF welding includes the colour so coincident points with different
+  colours stay distinct. OBJ carries RGB. The full v8 fixture includes
+  a colour layer and material link.
+- **Verification.** A native viewport test on an NVIDIA GeForce RTX 3050
+  Laptop GPU read the pixel at the triangle's quarter coordinates. Its
+  sRGB value agreed with the tracer's linear result before lighting.
+  The interface tests exercise the Brushes pane, cancellation, reload
+  and Undo and Redo. File tests reject malformed binary entries and
+  round-trip a painted cube through GLB and OBJ. A concurrent build
+  replaced libraries needed by rustdoc. A separate workspace run passed
+  including doctests, with geometry at optimisation level 1 and other
+  crates at level 0.
 
 ---
 

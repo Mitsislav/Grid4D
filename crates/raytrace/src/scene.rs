@@ -254,6 +254,7 @@ struct Layer {
     tangents: Option<usize>,
     /// Its Bump picture moved the surface (it no longer bends the shading).
     displaced: bool,
+    colours: Option<usize>,
 }
 
 /// One drawn object or clone.
@@ -286,6 +287,7 @@ pub struct RenderScene {
     materials: Vec<Channels>,
     uvs: Vec<Vec2>,
     tangents: Vec<Vec4>,
+    colours: Vec<Vec4>,
     aspect: f32,
     lights: Vec<Light>,
     /// The area lights among `lights`.
@@ -327,6 +329,7 @@ struct Build {
     material_index: HashMap<MaterialId, usize>,
     uvs: Vec<Vec2>,
     tangents: Vec<Vec4>,
+    colours: Vec<Vec4>,
     bounds: Option<(Vec3, Vec3)>,
     triangulator: Triangulator,
     tri: TriMesh,
@@ -341,6 +344,7 @@ struct Build {
 
 /// One object to add: its mesh at unit size and how it is drawn.
 struct Part<'a> {
+    source: NodeId,
     mesh: &'a PolyMesh,
     world: Mat4,
     draw: &'a Drawable,
@@ -386,13 +390,13 @@ impl RenderScene {
         let objects = evaluated
             .nodes()
             .iter()
-            .map(|n| (n.world, n.drawable, n.bounds, n.materials, n.unlit, n.id));
+            .map(|n| (n.world, n.drawable, n.bounds, n.materials, n.unlit, n.id, n.id));
         let clones = evaluated
             .instances()
             .iter()
-            .map(|c| (c.world, c.drawable, c.bounds, c.materials, c.unlit, c.owner));
+            .map(|c| (c.world, c.drawable, c.bounds, c.materials, c.unlit, c.owner, c.source));
         let mut named = std::collections::HashSet::new();
-        for (world, drawable, bounds, layers, unlit, owner) in objects.chain(clones) {
+        for (world, drawable, bounds, layers, unlit, owner, source) in objects.chain(clones) {
             if drawable.is_some_and(|d| !d.marker) && named.insert(owner) {
                 b.object_ids.push((id_of(owner), owner));
             }
@@ -414,6 +418,7 @@ impl RenderScene {
                 },
             };
             let part = Part {
+                source,
                 mesh,
                 world,
                 draw: &draw,
@@ -440,6 +445,7 @@ impl RenderScene {
             materials: b.materials,
             uvs: b.uvs,
             tangents: b.tangents,
+            colours: b.colours,
             aspect: texturing.map_or(1.0, |t| t.aspect),
             lights: evaluated.lights().iter().map(Light::new).collect(),
             areas: evaluated.lights().iter().filter_map(AreaLight::new).collect(),
@@ -663,6 +669,8 @@ impl RenderScene {
 /// A layer of the object being added, before its triangles are stored: its
 /// material and the coordinates its pictures are read through.
 struct Planned {
+    // Two pairs of components follow the same interpolation as UVs during displacement.
+    colours: Option<[Vec<Vec2>; 2]>,
     /// Into `Build::materials`.
     slot: usize,
     /// Seen through a camera.
@@ -703,6 +711,15 @@ impl Build {
                 });
                 let pictured = self.materials.get(slot).is_some_and(Channels::has_pictures);
                 let mut plan = Planned {
+                    colours: evaluated
+                        .vertex_colours(part.source, &material.vertex_colour)
+                        .filter(|c| c.len() == self.tri.positions.len())
+                        .map(|rgba| {
+                            [
+                                rgba.iter().map(|v| Vec2::new(v[0], v[1])).collect(),
+                                rgba.iter().map(|v| Vec2::new(v[2], v[3])).collect(),
+                            ]
+                        }),
                     slot,
                     camera: None,
                     uvs: None,
@@ -787,7 +804,16 @@ impl Build {
                     }
                 }
             }
+            let colours = plan.colours.as_ref().map(|[rg, ba]| {
+                let start = self.colours.len();
+                for &index in &self.tri.indices {
+                    let i = index as usize;
+                    self.colours.push(Vec4::new(rg[i].x, rg[i].y, ba[i].x, ba[i].y));
+                }
+                start
+            });
             self.layers.push(Layer {
+                colours,
                 material: plan.slot,
                 coords,
                 tangents,
@@ -839,7 +865,18 @@ impl Build {
         self.budget = self.budget.saturating_sub(made(level));
         // Every layer's coordinates follow the split.
         let mut sets: Vec<Vec<Vec2>> = planned.iter_mut().filter_map(|plan| plan.uvs.take()).collect();
+        let mut colour_layers = Vec::new();
+        for (i, plan) in planned.iter_mut().enumerate() {
+            if let Some(pair) = plan.colours.take() {
+                colour_layers.push(i);
+                sets.extend(pair);
+            }
+        }
         grid4d_geom::displace::subdivide_flat(&mut self.tri, &mut sets, level);
+        for i in colour_layers.into_iter().rev() {
+            let ba = sets.pop()?;
+            planned[i].colours = Some([sets.pop()?, ba]);
+        }
         let mut sets = sets.into_iter();
         for plan in planned.iter_mut() {
             if plan.camera.is_none() && self.materials.get(plan.slot).is_some_and(Channels::has_pictures) {
@@ -1086,7 +1123,13 @@ impl RenderScene {
             if !channels.is_solid(uv) {
                 continue;
             }
-            let surface = channels.surface(uv);
+            let mut surface = channels.surface(uv);
+            if let Some(start) = layer.colours {
+                let i = start + local * 3;
+                let rgba =
+                    self.colours[i] * weights.x + self.colours[i + 1] * weights.y + self.colours[i + 2] * weights.z;
+                surface.color *= Vec3::ONE.lerp(rgba.truncate(), rgba.w);
+            }
             let mut bend = Bend::None;
             if let (Some(uv), Some(corner_uvs)) = (uv, corner_uvs) {
                 if let Some(bent) = channels.normal(Some(uv)) {
@@ -1191,6 +1234,39 @@ mod tests {
     use grid4d_scene::{Document, Node, ObjectKind, ObjectKindTag};
 
     use super::*;
+
+    #[test]
+    fn vertex_colours_interpolate_at_the_hit_and_multiply_base_colour() {
+        use grid4d_scene::{Material, MaterialTag, MeshHandle, Tag, VertexColour};
+        let mesh = PolyMesh::from_faces(vec![Vec3::ZERO, Vec3::X, Vec3::Y], [[0, 1, 2]]).unwrap();
+        let mut doc = Document::new("Triangle");
+        let mut node = Node::new("Triangle", ObjectKind::polygon(MeshHandle::new(mesh)));
+        let mut layer = VertexColour::white(3);
+        for (i, c) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            *layer.values.get_mut(i).unwrap() = c.extend(0.5).to_array();
+        }
+        let mut m = Material::new("Skin");
+        m.vertex_colour = layer.name.clone();
+        m.color = [0.8, 0.4, 1.];
+        let id = doc.scene.materials_mut().insert(m);
+        node.data.tags = vec![Tag::VertexColour(layer), Tag::Material(MaterialTag::new(Some(id)))];
+        doc.scene.insert(node);
+        let mut eval = EvaluatedScene::for_render();
+        eval.update(&doc.scene);
+        let scene = RenderScene::textured(
+            &eval,
+            &Texturing {
+                materials: doc.scene.materials(),
+                pictures: &Pictures::new(),
+                camera: RenderCamera::framing(-Vec3::ONE, Vec3::ONE, 1.),
+                aspect: 1.,
+                cameras: &[],
+                displacement_budget: 0,
+            },
+        );
+        let (s, _) = scene.surface_at(0, Vec3::new(0.25, 0.25, 0.), 0.).unwrap();
+        assert!(s.color.abs_diff_eq(Vec3::new(0.6, 0.25, 0.625), 1e-5), "{:?}", s.color);
+    }
 
     #[test]
     fn surfaces_become_world_triangles_and_markers_stay_out() {

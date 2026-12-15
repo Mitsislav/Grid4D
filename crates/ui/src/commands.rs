@@ -312,6 +312,7 @@ pub enum EditorCommand {
     UvCommand(crate::uv_tools::UvOp),
     /// Open the map settings, then attach a completed worker result in one undo step.
     BakeSculpt(NodeId),
+    FillVertexColours,
     FinishSculptBake,
     /// A Sculpt tag command on polygon object `node` (one undo step; an alert
     /// says why when it cannot be done). Bake Level to Object inserts the
@@ -728,7 +729,11 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 .iter()
                 .filter_map(|&id| {
                     let data = &doc.scene.get(id)?.data;
-                    if kind == grid4d_scene::TagKind::Sculpt && !matches!(data.kind, ObjectKind::Polygon { .. }) {
+                    if matches!(
+                        kind,
+                        grid4d_scene::TagKind::Sculpt | grid4d_scene::TagKind::VertexColour
+                    ) && !matches!(data.kind, ObjectKind::Polygon { .. })
+                    {
                         return None;
                     }
                     if !kind.repeats() && data.tags.iter().any(|t| t.kind() == kind) {
@@ -1213,6 +1218,7 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 );
             }
         }
+        EditorCommand::FillVertexColours => crate::painting::fill(doc, editor),
         EditorCommand::BakeSculpt(node) => editor.bake.open(doc, node),
         EditorCommand::FinishSculptBake => crate::baking::finish(doc, editor),
         EditorCommand::SculptCommand { node, op } => sculpt_command(doc, editor, node, op),
@@ -2323,6 +2329,7 @@ pub(crate) fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base
         data.tags.iter().filter(|t| t.kind() == kind).any(|t| match t {
             Tag::Sculpt(_) => false,
             Tag::VertexMap(map) => map.name == name,
+            Tag::VertexColour(c) => c.name == name,
             Tag::CloneSelection(selection) => selection.name == name,
             Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) => {
                 false
@@ -2349,6 +2356,17 @@ fn new_tag(tag: grid4d_scene::Tag, data: &NodeData) -> grid4d_scene::Tag {
                 return Tag::Sculpt(grid4d_scene::Sculpt::zero(mesh.mesh().point_count()).into());
             }
             return tag;
+        }
+        Tag::VertexColour(mut c) => {
+            if let ObjectKind::Polygon { mesh, .. } = &data.kind {
+                if c.name.is_empty() {
+                    c.name = unique_tag_name(data, TagKind::VertexColour, grid4d_scene::VertexColour::DEFAULT_NAME);
+                }
+                if c.values.len() != mesh.mesh().point_count() {
+                    c.values = grid4d_scene::VertexColour::white(mesh.mesh().point_count()).values;
+                }
+            }
+            return Tag::VertexColour(c);
         }
         Tag::VertexMap(map) => map,
         Tag::CloneSelection(mut selection) => {

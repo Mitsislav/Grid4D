@@ -144,5 +144,5 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 19.2, 19.4 | [Strokes, brush actions, modifier keys and pressure](sculpt-brushes.md) | twelve brushes, presets and layout implemented 2026-12-14, pen check open |
 | 19.5 | [Protection, transfer and mirrored dabs](sculpt-masks-symmetry.md) | implemented 2026-12-14 |
 | 19.6 | [Normal and displacement baking](sculpt-bake.md) | implemented 2026-12-14 |
-| 19.7 | [Vertex Colour tags, painting, materials and exchange](paint-vertex-colour.md) | draft 2026-12-13 |
+| 19.7 | [Vertex Colour tags, painting, materials and exchange](paint-vertex-colour.md) | implemented 2026-12-15 |
 | 19.8 | [Painting stored Vertex Maps](paint-weights.md) | draft 2026-12-13 |

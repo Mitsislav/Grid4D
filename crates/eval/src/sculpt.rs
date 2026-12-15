@@ -106,7 +106,7 @@ pub(crate) struct SculptMesh {
     framed: bool,
     pub(crate) mesh: MeshHandle,
     pub(crate) frames: Vec<Quat>,
-    levels: Option<Arc<Levels>>,
+    pub(crate) levels: Option<Arc<Levels>>,
     pub(crate) seen: u64,
 }
 

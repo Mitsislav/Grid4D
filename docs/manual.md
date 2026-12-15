@@ -1654,6 +1654,50 @@ enable **Displace**. Use these settings for the height format you chose.
 | EXR 32-bit, signed centimetres | 0% | 1 cm |
 | PNG 16-bit, grey midpoint | 50% | Twice the search distance |
 
+### 11.15 Paint vertex colours
+
+Select an unlocked, editable polygon object and choose **Mesh ▸ Paint**
+or **Paint** in the **Brushes** pane. Unhide any hidden faces and disable
+deformers before painting. Paint shows the object's own points at level 0.
+For more points, use **Bake Level to Object** on a finer sculpt level and
+paint the resulting object.
+
+1. In the Attribute Manager's **Tool** view, choose **Colour**, **Alpha**,
+   **Radius** and **Strength**. The first stroke creates a white **Vertex
+   Colour** tag. Each point has one colour, even where the UVs split.
+2. Drag to paint. Hold **Shift** to smooth or **Ctrl** to erase.
+   **Esc** cancels the stroke. Undo restores the whole stroke at once.
+   Paint shares the sculpt brush controls for spacing, pressure, falloff,
+   stamps, lazy strokes, front faces and the three mirror planes.
+3. Use **Fill** to set the chosen colour and alpha on the selected points.
+   With no point selection, Fill covers the whole object.
+4. To keep several colour sets, add another **Vertex Colour Tag** from
+   **Tags** in the Object Manager. Give the tags distinct names. Click
+   the one you want to paint, then choose **Tool** in the Attribute
+   Manager to return to the brush settings.
+
+| Mode | Effect at full strength |
+|---|---|
+| Mix | Replace the point colour with the chosen colour. |
+| Add | Add each channel, up to 100%. |
+| Multiply | Multiply each channel by the chosen value. |
+| Lighten / Darken | Choose the higher / lower value in each channel. |
+| Erase | Reduce alpha, keeping RGB for later editing. |
+| Smooth | Average the colours of neighbouring points. |
+
+Paint previews the tag directly. To use it with lighting and in a final
+render, assign a material and enter the tag's exact name in **Base ▸
+Vertex Colour**. Leave **Base Color** white for the original colours.
+Otherwise the paint tints the material, including its Base Color texture.
+Alpha controls how much tint is visible. Zero alpha reveals the original
+material. A blank or missing tag name leaves the material unchanged.
+
+**Exchange.** glTF and GLB carry one RGBA set in `COLOR_0`. OBJ carries
+RGB after each vertex position and imports it with full alpha. Export
+uses the layer named by the material or, when the field is empty, the
+first colour tag. Import links the colours to a material automatically.
+Keep a Grid4D document to preserve every named layer.
+
 ## 12. Generators: Subdivision Surface, Boolean, Symmetry, Instance, Join and Reduce
 
 A **generator** is an object that builds its shape from its children. This

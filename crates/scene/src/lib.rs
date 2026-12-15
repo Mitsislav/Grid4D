@@ -83,7 +83,7 @@ pub use sky::{Environment, Sky, SunPlacement};
 pub use spline::{SplineHandle, SplineId};
 pub use tag::{
     Aim, CloneSelection, DEFAULT_PHONG_ANGLE, MapSource, MaterialTag, Placement, Projection, Protection, Tag, TagKind,
-    Tags, VertexMap,
+    Tags, VertexColour, VertexMap,
 };
 pub use take::{ObjectOverrides, Override, OverrideGroup, Take, TakeId, Takes, overridable};
 pub use texture::{ColorSpace, Texture, TextureId, TextureSource, Textures};

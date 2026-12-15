@@ -55,6 +55,7 @@ pub(crate) fn offset_mut(tool: Tool, settings: &mut ModelingSettings) -> Option<
         | Tool::ExtrudeAlongSpline
         | Tool::Mirror
         | Tool::Sculpt
+        | Tool::Paint
         | Tool::Array => None,
     }
 }
@@ -123,6 +124,10 @@ pub(crate) fn rebuilt_data(data: &NodeData, rebuilt: Rebuilt, fresh: Fresh) -> O
     let mut data = data.clone();
     // Stored Vertex Maps follow their points (a new point: 0).
     for tag in &mut data.tags {
+        if let grid4d_scene::Tag::VertexColour(layer) = tag {
+            let carried: Vec<_> = rebuilt.point_origin.iter().map(|&p| layer.at(p as usize)).collect();
+            layer.values = carried.as_slice().into();
+        }
         if let grid4d_scene::Tag::VertexMap(grid4d_scene::VertexMap {
             source: grid4d_scene::MapSource::Stored(Some(weights)),
             ..
@@ -438,6 +443,7 @@ pub(crate) fn apply(
         mesh: MeshHandle::new(result),
         components,
     };
+    crate::painting::resize(&mut data);
     Some(data)
 }
 
@@ -677,6 +683,28 @@ mod tests {
             panic!("not a polygon object")
         };
         mesh
+    }
+
+    #[test]
+    fn vertex_colours_follow_their_original_points_after_delete() {
+        use grid4d_scene::{Tag, VertexColour};
+        let mut data = polygon_cube();
+        let mesh = mesh_of(&data).clone();
+        let mut layer = VertexColour::white(mesh.mesh().point_count());
+        for p in 0..layer.values.len() {
+            *layer.values.get_mut(p).unwrap() = [p as f32 / 8.; 4];
+        }
+        data.tags.push(Tag::VertexColour(layer.clone()));
+        let gone: BitSet = [0usize].into_iter().collect();
+        let rebuilt = ops::delete(mesh.mesh(), mesh.topology(), Component::Point, &gone).unwrap();
+        let origins = rebuilt.point_origin.clone();
+        let after = rebuilt_data(&data, rebuilt, Fresh::Unselected).unwrap();
+        let Tag::VertexColour(c) = &after.tags[0] else {
+            panic!("colour tag")
+        };
+        for (p, &o) in origins.iter().enumerate() {
+            assert_eq!(c.at(p), layer.at(o as usize));
+        }
     }
 
     #[test]

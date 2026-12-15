@@ -23,7 +23,7 @@ pub struct InstanceRaw {
     /// three `w`s hold the object's `unlit` mask (the linked lights that do
     /// not light it), 24 bits each, as whole numbers.
     pub normal: [[f32; 4]; 3],
-    /// Linear RGB + alpha.
+    /// Linear RGB. The last component is 1 for plain draws or a negated colour offset.
     pub color: [f32; 4],
     /// `x`: selected (0/1), `y`: unlit (0/1), `z`: roughness, `w`: metallic.
     pub params: [f32; 4],
@@ -375,6 +375,10 @@ pub struct FrameData {
     /// One batch per mesh key seen recently; emptied (capacity kept) every frame.
     batches: Vec<Batch>,
     batch_index: HashMap<BatchKey, usize>,
+    /// Live paint snapshot, displayed without lighting or a material.
+    pub paint: Option<(NodeId, grid4d_scene::VertexColour)>,
+    pub(crate) colours: Vec<[f32; 4]>,
+    colour_offsets: HashMap<(NodeId, MaterialId), usize>,
     frame: u64,
 }
 
@@ -415,6 +419,9 @@ impl FrameData {
             components: ComponentOverlay::default(),
             batches: Vec::with_capacity(16),
             batch_index: HashMap::with_capacity(16),
+            paint: None,
+            colours: Vec::new(),
+            colour_offsets: HashMap::new(),
             frame: 0,
         }
     }
@@ -497,6 +504,8 @@ impl FrameData {
         for batch in &mut self.batches {
             batch.instances.clear();
         }
+        self.colours.clear();
+        self.colour_offsets.clear();
         self.lights.clear();
         self.lights.extend(scene.lights().iter().map(LightRaw::new));
         self.shadow_light = scene
@@ -528,13 +537,13 @@ impl FrameData {
             .nodes()
             .iter()
             .filter(|n| filter.shows_object(n.kind))
-            .map(|n| (n.id, n.world, n.bounds, n.drawable, n.materials, n.unlit));
+            .map(|n| (n.id, n.world, n.bounds, n.drawable, n.materials, n.unlit, n.id));
         let clones = scene
             .instances()
             .iter()
             .filter(|c| filter.shows_object(ObjectKindTag::Cloner) && filter.shows_object(c.kind))
-            .map(|c| (c.owner, c.world, c.bounds, c.drawable, c.materials, c.unlit));
-        for (id, world, object_bounds, drawable, layers, unlit) in objects.chain(clones) {
+            .map(|c| (c.owner, c.world, c.bounds, c.drawable, c.materials, c.unlit, c.source));
+        for (id, world, object_bounds, drawable, layers, unlit, source) in objects.chain(clones) {
             let Some(draw) = drawable else {
                 continue;
             };
@@ -577,6 +586,24 @@ impl FrameData {
                 uv: [1.0, 0.0, 0.0, 1.0],
                 uv_offset: [0.0; 4],
             };
+            if let Some((_, paint)) = self.paint.as_ref().filter(|(target, _)| *target == id)
+                && let Some((_, mesh, components)) = scene.polygon(id)
+            {
+                let mut preview = plain;
+                preview.color = [1., 1., 1., -(self.colours.len() as f32)];
+                preview.params = [0., 1., 1., 0.];
+                preview.emission = [0.; 4];
+                self.colours.extend(
+                    mesh.mesh()
+                        .faces()
+                        .enumerate()
+                        .filter(|(i, _)| !components.hidden().polygons.contains(*i))
+                        .flat_map(|(_, face)| face)
+                        .map(|&p| paint.at(p as usize)),
+                );
+                self.push(scene, (draw.key, draw.shading, UvKey::Own, None, 0), None, preview);
+                continue;
+            }
             // Its Material tags from the lowest one that covers the whole
             // surface up: the first drawn as usual, each later one over it
             // (level 1, 2, …) wherever its own cut-out leaves it.
@@ -603,6 +630,14 @@ impl FrameData {
                 if let Some(m) = found {
                     let [r, g, b] = m.color;
                     instance.color = [r, g, b, 1.0];
+                    if let Some(samples) = scene.vertex_colours(source, &m.vertex_colour) {
+                        let offset = self.colour_offsets.entry((source, layer.material)).or_insert_with(|| {
+                            let start = self.colours.len();
+                            self.colours.extend_from_slice(samples);
+                            start
+                        });
+                        instance.color[3] = -(*offset as f32);
+                    }
                     instance.params[2] = m.roughness;
                     instance.params[3] = m.metallic;
                     let [er, eg, eb] = m.emitted();
@@ -838,6 +873,102 @@ mod tests {
         frame.extract(&evaluated(&doc), |_| false);
         assert_eq!(frame.shadow_light, Some((1, true)), "the second light, hard");
         assert_eq!(frame.bounds, None, "only markers: nothing to cover");
+    }
+
+    #[test]
+    fn vertex_colours_are_indexed_by_corner_and_shared_by_uv_seams() {
+        use grid4d_scene::{MaterialTag, Tag, VertexColour};
+        let mut doc = Document::new("Paint");
+        let mesh = MeshHandle::new(grid4d_geom::primitives::cube(Vec3::splat(2.), [1, 1, 1]));
+        let mut layer = VertexColour::white(8);
+        *layer.values.get_mut(0).unwrap() = [0., 1., 0., 0.5];
+        let mut m = Material::new("Skin");
+        m.vertex_colour = layer.name.clone();
+        let id = doc.scene.materials_mut().insert(m);
+        let mut node = Node::new("Cube", ObjectKind::polygon(mesh.clone()));
+        node.data.tags = vec![
+            Tag::VertexColour(layer.clone()),
+            Tag::Material(MaterialTag::new(Some(id))),
+        ];
+        doc.scene.insert(node);
+        let eval = evaluated(&doc);
+        let mut frame = FrameData::new();
+        frame.extract_with_materials(&eval, Some(doc.scene.materials()), |_| false);
+        assert_eq!(frame.colours.len(), 24);
+        for (i, &p) in mesh.mesh().corner_points().iter().enumerate() {
+            assert_eq!(frame.colours[i], layer.at(p as usize));
+        }
+        assert_eq!(frame.draw_batches().next().unwrap().3[0].color[3], 0.);
+        doc.scene.materials_mut().get_mut(id).unwrap().vertex_colour = "Missing".into();
+        frame.extract_with_materials(&eval, Some(doc.scene.materials()), |_| false);
+        assert!(frame.colours.is_empty());
+    }
+
+    #[test]
+    #[ignore = "reads a pixel from a native viewport adapter"]
+    fn vertex_colour_triangle_matches_the_tracer_before_lighting() -> Result<(), Box<dyn std::error::Error>> {
+        use grid4d_scene::{MaterialTag, Tag, VertexColour};
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+        println!("{}", adapter.get_info().name);
+        let mut target = crate::ViewportTarget::new(&device, [64, 64], 1);
+        let mut renderer = crate::ViewportRenderer::new(&device, &target.config());
+        let mut doc = Document::new("Triangle");
+        let mesh = grid4d_geom::PolyMesh::from_faces(vec![Vec3::ZERO, Vec3::X, Vec3::Y], [[0, 1, 2]]).unwrap();
+        let mut layer = VertexColour::white(3);
+        for (i, c) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            *layer.values.get_mut(i).unwrap() = c.extend(0.5).to_array();
+        }
+        let mut m = Material::new("Skin");
+        m.vertex_colour = layer.name.clone();
+        m.color = [0.8, 0.4, 1.];
+        let id = doc.scene.materials_mut().insert(m);
+        let mut node = Node::new("Triangle", ObjectKind::polygon(MeshHandle::new(mesh)));
+        node.data.tags = vec![Tag::VertexColour(layer), Tag::Material(MaterialTag::new(Some(id)))];
+        doc.scene.insert(node);
+        let mut frame = FrameData::new();
+        frame.show_grid = false;
+        frame.eye = Vec3::Z;
+        // Put (0.25,0.25) exactly at the centre of pixel (32,32).
+        frame.view_proj = Mat4::from_translation(Vec3::new(-0.25 + 1. / 64., -0.25 - 1. / 64., 0.5));
+        frame.extract_with_materials(&evaluated(&doc), Some(doc.scene.materials()), |_| false);
+        frame.batches[0].instances[0].params[1] = 1.;
+        renderer.render(&device, &queue, &frame, &mut target);
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut source = target.view().texture().as_image_copy();
+        source.origin = wgpu::Origin3d { x: 32, y: 32, z: 0 };
+        encoder.copy_texture_to_buffer(
+            source,
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: Default::default(),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let (send, recv) = std::sync::mpsc::channel();
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |status| {
+            let _ = send.send(status);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        recv.recv()??;
+        let pixel = readback.slice(..).get_mapped_range()?;
+        // Linear (0.6, 0.25, 0.625) encoded as sRGB by the viewport.
+        for (&channel, expected) in pixel.iter().zip([203u8, 137, 207, 255]) {
+            assert!(channel.abs_diff(expected) <= 1, "{:?}", &pixel[..]);
+        }
+        Ok(())
     }
 
     #[test]

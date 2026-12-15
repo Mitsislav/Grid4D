@@ -494,6 +494,8 @@ impl LayerDto {
 /// A material; colours are linear RGB.
 #[derive(Debug, Serialize, Deserialize)]
 struct MaterialDto {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    vertex_colour: String,
     name: String,
     color: [f32; 3],
     roughness: f32,
@@ -787,6 +789,7 @@ impl MaterialDto {
             emission: material.emission,
             specular: material.specular,
             normal_strength: material.normal_strength,
+            vertex_colour: material.vertex_colour.clone(),
             bump_height: material.bump_height,
             emission_strength: material.emission_strength,
             opacity: material.opacity,
@@ -817,6 +820,7 @@ impl MaterialDto {
         material.metallic = unit(self.metallic);
         material.emission = self.emission.map(|c| c.max(0.0));
         material.specular = unit(self.specular);
+        material.vertex_colour = self.vertex_colour;
         material.normal_strength = self.normal_strength.clamp(0.0, 2.0);
         material.bump_height = self.bump_height.max(0.0);
         material.emission_strength = self.emission_strength.max(0.0);
@@ -2066,6 +2070,10 @@ enum TagDto {
     },
     /// A rigid or collider body (step 11.1).
     Dynamics(BodyDto),
+    VertexColour {
+        name: String,
+        entry: usize,
+    },
     /// A Vertex Map (version 7, step 18.3): its `weights` per point (0 – 1;
     /// none yet: absent), or, made by fields, its field list.
     VertexMap {
@@ -2317,6 +2325,14 @@ impl TagDto {
                 camera: index(tag.camera),
             },
             Tag::Dynamics(ref body) => Self::Dynamics(BodyDto::new(body)),
+            Tag::VertexColour(ref layer) => {
+                let entry = meshes.colours.len();
+                meshes.colours.push(layer.values.clone());
+                Self::VertexColour {
+                    name: layer.name.clone(),
+                    entry,
+                }
+            }
             Tag::VertexMap(ref map) => match &map.source {
                 MapSource::Stored(weights) => Self::VertexMap {
                     name: map.name.clone(),
@@ -2502,6 +2518,32 @@ impl TagDto {
                 .validated(),
             ),
             Self::Dynamics(body) => Tag::Dynamics(body.into_body()),
+            Self::VertexColour { name, entry } => {
+                let ObjectKind::Polygon { mesh, .. } = base else {
+                    return Err(IoError::Invalid("Vertex Colour requires a polygon object".into()));
+                };
+                let count = mesh.mesh().point_count();
+                let expected = count
+                    .checked_mul(16)
+                    .ok_or_else(|| IoError::Invalid("Too many colours".into()))?;
+                let bytes = archive.read(&format!("colours/{entry}.bin"), expected as u64)?;
+                if bytes.len() != expected {
+                    return Err(IoError::Invalid("Wrong Vertex Colour size".into()));
+                }
+                let mut values = Chunked::filled(count, [1.; 4]);
+                for (i, rgba) in bytes.as_chunks::<4>().0.as_chunks::<4>().0.iter().enumerate() {
+                    let colour = rgba.map(f32::from_le_bytes);
+                    if !colour.iter().all(|v| (0.0..=1.0).contains(v)) {
+                        return Err(IoError::Invalid("Invalid vertex colour".into()));
+                    }
+                    if colour != [1.; 4]
+                        && let Some(slot) = values.get_mut(i)
+                    {
+                        *slot = colour;
+                    }
+                }
+                Tag::VertexColour(grid4d_scene::VertexColour { name, values })
+            }
             Self::VertexMap { name, weights, fields } => Tag::VertexMap(VertexMap {
                 name,
                 source: match fields {
@@ -2566,7 +2608,7 @@ impl TagDto {
                 numbers.extend(fields.iter().flatten().flat_map(FieldLayerDto::parameters));
                 numbers
             }
-            Self::CloneSelection { .. } => Vec::new(),
+            Self::VertexColour { .. } | Self::CloneSelection { .. } => Vec::new(),
         }
     }
 }
@@ -6247,6 +6289,7 @@ impl MeshDto {
 struct MeshTable {
     /// Sculpt levels' offsets, one entry `sculpt/<n>.bin` each.
     sculpts: Vec<Chunked<Vec3>>,
+    colours: Vec<Chunked<[f32; 4]>>,
     masks: Vec<Chunked<f32>>,
     index_of: HashMap<MeshId, usize>,
     /// Each mesh with the name of the first object using it (for error messages).
@@ -6324,6 +6367,13 @@ fn takes_dto(doc: &Document, refs: &Refs, meshes: &mut MeshTable) -> Result<Opti
 fn validate_sculpt(kind: &ObjectKind, tags: &[Tag]) -> Result<(), IoError> {
     let mut sculpt = false;
     for tag in tags {
+        if let Tag::VertexColour(c) = tag
+            && !matches!(kind, ObjectKind::Polygon { mesh, .. } if mesh.mesh().point_count() == c.values.len())
+        {
+            return Err(IoError::Invalid(
+                "Vertex Colour must match the polygon point count".into(),
+            ));
+        }
         if let Tag::Sculpt(tag) = tag {
             let ObjectKind::Polygon { mesh, .. } = kind else {
                 return Err(IoError::Invalid("Sculpt requires a polygon object".into()));
@@ -6531,6 +6581,23 @@ pub(crate) fn write(
                 for value in offset.to_array() {
                     bytes.extend_from_slice(&value.to_le_bytes());
                 }
+            }
+            zip.write_all(&bytes)?;
+        }
+    }
+    for (index, layer) in table.colours.iter().enumerate() {
+        zip.start_file(
+            format!("colours/{index}.bin"),
+            options.large_file(layer.len() >= (u32::MAX as usize) / 16),
+        )?;
+        let mut bytes = Vec::with_capacity(grid4d_geom::chunked::CHUNK_SIZE * 16);
+        for chunk in layer.chunks() {
+            bytes.clear();
+            for value in chunk.iter().flatten() {
+                if !(0.0..=1.0).contains(value) {
+                    return Err(IoError::Invalid("Invalid vertex colour".into()));
+                }
+                bytes.extend_from_slice(&value.to_le_bytes());
             }
             zip.write_all(&bytes)?;
         }
@@ -8762,6 +8829,37 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn vertex_colour_entries_must_match_the_polygon_and_hold_finite_rgba() {
+        let mut doc = Document::new("Colours");
+        let mesh = ngon_mesh();
+        let mut node = Node::new("Polygon", polygon(mesh.clone()));
+        let mut layer = grid4d_scene::VertexColour::white(mesh.point_count());
+        *layer.values.get_mut(0).unwrap() = [0.2, 0.3, 0.4, 0.5];
+        node.data.tags.push(Tag::VertexColour(layer));
+        doc.scene.insert(node);
+        let mut parts = entries(&to_bytes(&doc).unwrap());
+        let index = parts.iter().position(|(name, _)| name == "colours/0.bin").unwrap();
+        assert_eq!(parts[index].1.len(), 16 * mesh.point_count());
+        let rebuild = |parts: &[(String, Vec<u8>)]| {
+            archive(
+                &parts
+                    .iter()
+                    .map(|(name, data)| (name.as_str(), data.as_slice()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for v in [f32::NAN, -0.01, 1.1] {
+            parts[index].1[..4].copy_from_slice(&v.to_le_bytes());
+            assert!(from_bytes(&rebuild(&parts)).is_err());
+        }
+        parts[index].1[..4].copy_from_slice(&1f32.to_le_bytes());
+        parts[index].1.pop();
+        assert!(from_bytes(&rebuild(&parts)).is_err());
+        parts.remove(index);
+        assert!(from_bytes(&rebuild(&parts)).is_err());
     }
 
     #[test]

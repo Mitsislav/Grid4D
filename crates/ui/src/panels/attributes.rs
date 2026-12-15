@@ -119,7 +119,7 @@ impl AttributesPanel {
         }
         self.seen_tag = editor.tag_selection;
 
-        if std::mem::take(&mut editor.brushes.show_options) && editor.tool == Tool::Sculpt {
+        if std::mem::take(&mut editor.brushes.show_options) && matches!(editor.tool, Tool::Sculpt | Tool::Paint) {
             self.view = View::Tool;
             editor.materials.shown = false;
         }
@@ -217,6 +217,10 @@ impl AttributesPanel {
             attr_label(ui, "Base Color", LABEL_WIDTH);
             let field = widgets::colour_button(ui, &mut material.color);
             name_field(ui, &field, "Base Color");
+            ui.end_row();
+            attr_label(ui, "Vertex Colour", LABEL_WIDTH);
+            let field = ui.text_edit_singleline(&mut material.vertex_colour);
+            name_field(ui, &field, "Vertex Colour");
             ui.end_row();
             load = load.or(texture_rows(ui, &mut material, Channel::BaseColor, textures));
         });
@@ -1260,6 +1264,11 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
             .color(p().text_strong),
     );
     section_heading(ui, "Options");
+    let target = if tool == Tool::Paint {
+        crate::painting::Target::find(doc, editor)
+    } else {
+        None
+    };
     let s = &mut editor.selection_settings;
     Grid::new("grid4d.attr.tool")
         .num_columns(2)
@@ -1470,10 +1479,34 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
                 );
                 ui.end_row();
             }
-            Tool::Sculpt => {
+            Tool::Sculpt | Tool::Paint => {
                 use grid4d_geom::{sculpt::Brush, soft::Falloff};
                 let mut selected = editor.sculpt.brush;
-                choice_row(ui, "Brush", &mut selected, &Brush::ALL, |v| tr(v.label()));
+                if editor.tool == Tool::Paint {
+                    use grid4d_geom::sculpt::PaintMode;
+                    attr_label(ui, "Vertex Colour", LABEL_WIDTH);
+                    ui.label(target.as_ref().map_or_else(
+                        || tr("Select a polygon object and a Vertex Colour tag"),
+                        crate::painting::Target::name,
+                    ));
+                    ui.end_row();
+                    choice_row(ui, "Mode", &mut editor.paint.mode, &PaintMode::ALL, |v| tr(v.label()));
+                    attr_label(ui, "Colour", LABEL_WIDTH);
+                    let [r, g, b, a] = editor.paint.rgba;
+                    let mut rgb = [r, g, b];
+                    if widgets::colour_button(ui, &mut rgb).changed() {
+                        editor.paint.rgba = [rgb[0], rgb[1], rgb[2], a];
+                    }
+                    ui.end_row();
+                    fraction_row(ui, "Alpha", &mut editor.paint.rgba[3]);
+                    ui.label("");
+                    if ui.add_enabled(target.is_some(), Button::new(tr("Fill"))).clicked() {
+                        editor.commands.push(EditorCommand::FillVertexColours);
+                    }
+                    ui.end_row();
+                } else {
+                    choice_row(ui, "Brush", &mut selected, &Brush::ALL, |v| tr(v.label()));
+                }
                 if selected != editor.sculpt.brush {
                     editor.brushes.select(&mut editor.sculpt, selected);
                 }
@@ -1881,6 +1914,11 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
             }
             Tag::Material(tag) => material_tag_rows(ui, k, tag, scene, owner),
             Tag::Dynamics(body) => body_rows(ui, body),
+            Tag::VertexColour(layer) => {
+                attr_label(ui, "Name", LABEL_WIDTH);
+                ui.text_edit_singleline(&mut layer.name);
+                ui.end_row();
+            }
             Tag::VertexMap(map) => vertex_map_rows(ui, map),
             Tag::Sculpt(sculpt) => sculpt_rows(ui, sculpt),
             Tag::CloneSelection(selection) => clone_selection_rows(ui, selection),
@@ -1902,6 +1940,9 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
         Tag::Protection { .. } => key("Protected channels cannot be changed with the gizmo or the Coordinates fields"),
         Tag::Target { .. } => {
             key("The object turns its forward axis (−Z) towards the target; Pitch off keeps it level")
+        }
+        Tag::VertexColour(_) => {
+            key("Use Paint to edit the point colours. Enter this name in the material's Vertex Colour field.")
         }
         Tag::VertexMap(_) => key(
             "A weight per point: deformers with a Vertex Map layer of this name act only as much as it says (Mesh › Vertex Map for its commands)",

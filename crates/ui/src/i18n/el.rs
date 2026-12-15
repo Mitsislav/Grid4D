@@ -655,6 +655,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Collider", "Σύγκρουσης"),
     ("Collider Body Tag", "Ετικέτα Σώματος σύγκρουσης"),
     ("Color", "Χρώμα"),
+    ("Colour", "Χρώμα"),
     ("Colour Space", "Χρωματικός χώρος"),
     (
         "Colours the clones by the fields' value in the view (blue 0, yellow 1)",
@@ -779,6 +780,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Cylindrical", "Κυλινδρική"),
     ("Damping", "Απόσβεση"),
     ("Dark", "Σκούρο"),
+    ("Darken", "Σκούρυνση"),
     ("Darker", "Σκουρότερο"),
     ("Data Folder Unavailable", "Ο φάκελος δεδομένων δεν είναι διαθέσιμος"),
     ("Decay", "Εξασθένηση"),
@@ -1372,6 +1374,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Φως που εκπέμπουν φωτεινές επιφάνειες και ορατά φώτα",
     ),
     ("Light through glass", "Φως μέσα από γυαλί"),
+    ("Lighten", "Φώτισμα"),
     (
         "Lights with the same group name make one group (its own render pass)",
         "Τα φώτα με το ίδιο όνομα ομάδας κάνουν μία ομάδα (με δικό της πέρασμα απόδοσης)",
@@ -1557,6 +1560,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Missing textures: {0}", "Υφές που λείπουν: {0}"),
     ("Missing: {0}", "Λείπει: {0}"),
     ("Mitres", "Γωνίες"),
+    ("Mix", "Ανάμειξη"),
     ("Mode", "Λειτουργία"),
     ("Model", "Μοντέλο"),
     ("Model mode", "Λειτουργία μοντέλου"),
@@ -1812,6 +1816,12 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("PNG 16-bit", "PNG 16 bit"),
     ("PNG Passes", "Περάσματα σε PNG"),
     ("Pack Islands", "Τακτοποίηση νησιών"),
+    ("Paint", "Ζωγραφική"),
+    ("Paint Vertex Colours", "Ζωγραφική χρωμάτων κορυφών"),
+    (
+        "Paint point colours. Shift smooths, Ctrl erases, Esc cancels",
+        "Ζωγραφική στις κορυφές. Shift για εξομάλυνση, Ctrl για σβήσιμο, Esc για ακύρωση",
+    ),
     ("Pan", "Μετατόπιση"),
     ("Panel", "Πάνελ"),
     ("Parallel Movement", "Παράλληλη κίνηση"),
@@ -2346,6 +2356,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Select a polygon object", "Επιλέξτε ένα πολυγωνικό αντικείμενο"),
     (
+        "Select a polygon object and a Vertex Colour tag",
+        "Επιλέξτε πολυγωνικό αντικείμενο και ετικέτα χρώματος κορυφών",
+    ),
+    (
         "Select a polygon object to see its UVs",
         "Επιλέξτε ένα αντικείμενο πολυγώνων για να δείτε τα UV του",
     ),
@@ -2369,6 +2383,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Select an object to edit its coordinates.",
         "Επιλέξτε ένα αντικείμενο για να επεξεργαστείτε τις συντεταγμένες του.",
+    ),
+    (
+        "Select an unlocked polygon object without deformers or hidden faces and choose the colour tag",
+        "Επιλέξτε ξεκλείδωτο πολυγωνικό αντικείμενο χωρίς παραμορφωτές ή κρυφές έδρες και την ετικέτα χρώματος",
     ),
     (
         "Select an unlocked polygon object without deformers, hidden faces or hard edges",
@@ -2951,6 +2969,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Use Camera", "Χρήση κάμερας"),
     ("Use Inner", "Χρήση εσωτερικής"),
     (
+        "Use Paint to edit the point colours. Enter this name in the material's Vertex Colour field.",
+        "Χρησιμοποιήστε τη Ζωγραφική για τα χρώματα των κορυφών. Εισαγάγετε αυτό το όνομα στο πεδίο Χρώμα κορυφών του υλικού.",
+    ),
+    (
         "Use a positive search distance and at most 16,777,216 pixels.",
         "Χρησιμοποιήστε θετική απόσταση αναζήτησης και έως 16.777.216 pixel.",
     ),
@@ -2979,6 +3001,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Έκδοση {0} · σουίτα δημιουργίας τρισδιάστατου περιεχομένου ανοικτού κώδικα",
     ),
     ("Vertex", "Κορυφή"),
+    ("Vertex Colour", "Χρώμα κορυφών"),
     ("Vertex Map", "Vertex Map"),
     ("Vertex Map to Mask", "Χάρτης κορυφών σε μάσκα"),
     ("Vertex Map “{0}”", "Vertex Map «{0}»"),

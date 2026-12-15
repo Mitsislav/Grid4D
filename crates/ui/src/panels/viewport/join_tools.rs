@@ -34,7 +34,8 @@ impl ViewportPanel {
             | Tool::Mirror
             | Tool::Array
             | Tool::Crease
-            | Tool::Sculpt => false,
+            | Tool::Sculpt
+            | Tool::Paint => false,
         }
     }
 

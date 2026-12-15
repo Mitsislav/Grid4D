@@ -177,6 +177,8 @@ pub struct Material {
     pub specular: f32,
     /// How strongly a Normal texture bends the shading (0 – 2).
     pub normal_strength: f32,
+    /// A named point colour layer multiplying the base colour. Empty disables it.
+    pub vertex_colour: String,
     /// How high a Bump texture's white lies (cm).
     pub bump_height: f32,
     /// Light the surface gives off (may exceed 1), times `emission_strength`.
@@ -237,6 +239,7 @@ impl Material {
             metallic: 0.0,
             specular: 0.5,
             normal_strength: 1.0,
+            vertex_colour: String::new(),
             bump_height: 0.1,
             emission: [0.0; 3],
             emission_strength: 1.0,

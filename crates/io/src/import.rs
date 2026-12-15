@@ -12,6 +12,39 @@ use grid4d_scene::{
 
 use crate::{IoError, OPEN_EXTENSIONS, gltf_export, gltf_import, load, obj};
 
+/// Exchange formats carry one layer. Prefer the one the material uses.
+pub(crate) fn exchange_colours<'a>(
+    data: &'a NodeData,
+    material: Option<&grid4d_scene::Material>,
+) -> Option<&'a grid4d_scene::VertexColour> {
+    use grid4d_scene::Tags;
+    if let Some(m) = material
+        && !m.vertex_colour.is_empty()
+    {
+        return data.tags.vertex_colour(&m.vertex_colour);
+    }
+    data.tags
+        .iter()
+        .find_map(|tag| if let Tag::VertexColour(c) = tag { Some(c) } else { None })
+}
+
+pub(crate) fn link_colours(data: &mut NodeData, materials: &mut Materials) {
+    use grid4d_scene::{Tags, VertexColour};
+    if data.tags.vertex_colour(VertexColour::DEFAULT_NAME).is_none() {
+        return;
+    }
+    let id = data.tags.material().unwrap_or_else(|| {
+        let mut m = grid4d_scene::Material::new(materials.unique_name(VertexColour::DEFAULT_NAME));
+        m.color = [1.; 3];
+        let id = materials.insert(m);
+        data.tags.push(Tag::Material(MaterialTag::new(Some(id))));
+        id
+    });
+    if let Some(m) = materials.get_mut(id) {
+        m.vertex_colour = VertexColour::DEFAULT_NAME.into();
+    }
+}
+
 /// Extensions of the formats [`import`] reads besides Grid4D documents.
 pub const IMPORT_EXTENSIONS: [&str; 3] = ["gltf", "glb", "obj"];
 /// Extensions of the formats [`export`] writes.
@@ -144,6 +177,7 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
             Tag::Phong { .. }
             | Tag::Protection { .. }
             | Tag::Dynamics(_)
+            | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => {}
@@ -331,6 +365,39 @@ pub fn export(objects: &Objects, path: &Path) -> Result<(), IoError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertex_colour_exchange_preserves_glb_alpha_and_obj_rgb_across_uv_seams() {
+        use grid4d_scene::{MeshHandle, Tags, VertexColour};
+        let mut doc = Document::new("Colours");
+        let mesh = grid4d_geom::primitives::cube(glam::Vec3::splat(2.), [1, 1, 1]);
+        let mut layer = VertexColour::white(mesh.point_count());
+        for (i, p) in mesh.points().iter().enumerate() {
+            *layer.values.get_mut(i).unwrap() = [p.x, p.y, p.z, 0.5].map(|v| v * 0.5 + 0.5);
+        }
+        let mut node = Node::new("Painted", ObjectKind::polygon(MeshHandle::new(mesh)));
+        node.data.tags.push(Tag::VertexColour(layer));
+        doc.scene.insert(node);
+        let objects = Objects::from_document(&doc);
+        let glb = gltf_export::glb_bytes(&objects).unwrap();
+        let (obj, _) = obj::obj_text(&objects, None).unwrap();
+        for (back, alpha) in [
+            (gltf_import::import_gltf(&glb, None).unwrap(), 0.75),
+            (obj::import_obj(obj.as_bytes(), None, "Cube").unwrap(), 1.),
+        ] {
+            let data = &back.nodes[0].data;
+            let ObjectKind::Polygon { mesh, .. } = &data.kind else {
+                panic!("mesh")
+            };
+            let material = back.materials.get(data.tags.material().unwrap()).unwrap();
+            let colours = data.tags.vertex_colour(&material.vertex_colour).unwrap();
+            assert_eq!(colours.values.len(), 8);
+            for (i, p) in mesh.mesh().points().iter().enumerate() {
+                let rgb = p.to_array().map(|v| v * 0.5 + 0.5);
+                assert_eq!(colours.at(i), [rgb[0], rgb[1], rgb[2], alpha]);
+            }
+        }
+    }
 
     #[test]
     fn a_document_round_trips_through_its_object_list() {

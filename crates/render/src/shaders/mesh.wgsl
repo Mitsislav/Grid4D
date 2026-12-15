@@ -55,6 +55,7 @@ struct Light {
 };
 
 @group(0) @binding(1) var<storage, read> lights: array<Light>;
+@group(0) @binding(5) var<storage, read> point_colours: array<vec4<f32>>;
 
 // Must match `ShadowUniform` in effects.rs.
 struct Shadow {
@@ -160,6 +161,7 @@ struct VertexOut {
     @location(7) @interpolate(flat) uv_offset: vec4<f32>,
     @location(8) world_tangent: vec4<f32>,
     @location(10) mask: f32,
+    @location(11) point_colour: vec4<f32>,
     // The linked lights that do not light the object, 24 bits each.
     @location(9) @interpolate(flat) unlit: vec3<f32>,
 };
@@ -175,7 +177,7 @@ fn lit_by(light: Light, unlit: vec3<f32>) -> bool {
 }
 
 @vertex
-fn vs_main(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
+fn vs_main(vertex: VertexIn, instance: InstanceIn, @builtin(vertex_index) index: u32) -> VertexOut {
     let model = mat4x4<f32>(instance.model_0, instance.model_1, instance.model_2, instance.model_3);
     let normal_matrix = mat3x3<f32>(instance.normal_0.xyz, instance.normal_1.xyz, instance.normal_2.xyz);
     let world = model * vec4<f32>(vertex.position, 1.0);
@@ -185,6 +187,13 @@ fn vs_main(vertex: VertexIn, instance: InstanceIn) -> VertexOut {
     out.world_position = world.xyz;
     out.world_normal = normal_matrix * vertex.normal;
     out.color = instance.color;
+    out.point_colour = vec4<f32>(1.0);
+    if (instance.color.w <= 0.0) {
+        let i = u32(-instance.color.w) + index;
+        if (i < arrayLength(&point_colours)) {
+            out.point_colour = point_colours[i];
+        }
+    }
     out.params = instance.params;
     out.emission = instance.emission.rgb;
     out.uv = tag_uv(vertex.uv, instance.uv_matrix, instance.uv_offset);
@@ -476,7 +485,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 
     // The material: metals reflect their colour and have no diffuse part; a
     // dielectric reflects 8 % × its specular (4 % at the usual 0.5).
-    let base = colour_channel(BASE_COLOR, in.color.rgb, base_picture);
+    let base = colour_channel(BASE_COLOR, in.color.rgb, base_picture) * mix(vec3<f32>(1.0), in.point_colour.rgb, in.point_colour.a);
     let roughness = clamp(scalar_channel(ROUGHNESS, in.params.z, roughness_picture), 0.02, 1.0);
     let metallic = clamp(scalar_channel(METALLIC, in.params.w, metallic_picture), 0.0, 1.0);
     let specular = clamp(scalar_channel(SPECULAR, material.header.w, specular_picture), 0.0, 1.0);

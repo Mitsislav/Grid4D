@@ -188,6 +188,7 @@ pub(crate) fn clone_objects(eval: &EvaluatedScene, scene: &Scene, cloner: NodeId
                 Some(_) => ObjectKind::polygon(MeshHandle::new(grid4d_eval::editable_mesh(&kind)?)),
                 None => ObjectKind::Null,
             };
+            crate::painting::snapshot(&mut data, eval, clone.source);
             Some(data)
         })
         .collect()
@@ -333,6 +334,7 @@ fn copy(
             None => other.clone(),
         },
     };
+    crate::painting::snapshot(&mut data, eval, node.id);
     // A sculpted object's copy holds the level it shows: the tag is spent.
     if eval.sculpted(node.id).is_some()
         && let Some(index) = data.tags.iter().position(|t| matches!(t, Tag::Sculpt(_)))

@@ -405,6 +405,16 @@ exactly one little-endian binary32 value per point in level order.
 Readers reject missing or truncated data, extra bytes, non-finite values
 and weights outside [0, 1]. The writer omits an all-zero list.
 
+Step 19.7 adds the repeatable polygon tag
+`{"type":"vertex_colour","name":"Skin","entry":0}`. Each entry
+`colours/<n>.bin` holds one unpremultiplied linear RGBA value per base
+point in point order. Four little-endian binary32 values per point give
+exactly 16 bytes. Each channel must be finite and in [0, 1]. Missing,
+truncated and oversized entries are errors. A material's optional
+`vertex_colour` string names the tag on the object. Absence or an empty
+string disables the multiplier. The version 7 upgrade discards this
+material field and rejects the new tag type.
+
 See the [Phase 19 format plan](reference/app-format-v8.md) for later
 additions.
 

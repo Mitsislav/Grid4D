@@ -319,6 +319,7 @@ impl Set {
 
 #[derive(Debug)]
 pub struct Surface {
+    paint_next: Vec<(u32, [f32; 4])>,
     mesh: PolyMesh,
     topology: Topology,
     bvh: Bvh,
@@ -369,6 +370,7 @@ impl Surface {
             .flat_map(|(i, f)| std::iter::repeat_n(u32_index(i), f.len()))
             .collect();
         Self {
+            paint_next: Vec::new(),
             topology,
             bvh,
             refit,
@@ -624,85 +626,12 @@ impl Surface {
     /// The caller supplies only the active layer's contribution in object
     /// space at stroke start. Erase never needs a second reconstructed mesh.
     pub fn apply(&mut self, centre: Vec3, dab: Dab, stamp: Option<Stamp<'_>>, layer: impl Fn(usize) -> Vec3) {
-        if !(dab.radius > 0.0
-            && dab.radius.is_finite()
-            && centre.is_finite()
-            && dab.strength.is_finite()
-            && self.inverse.is_finite())
-            || dab.strength == 0.0
-            || self.inverse == Mat3::ZERO
-        {
+        let mut groups = [(Vec3::ONE, 0); 8];
+        let count = self.gather(centre, dab, stamp, &mut groups);
+        if count == 0 {
             return;
         }
-        self.samples.clear();
         let points = self.mesh.points();
-        // Infinity norm of the inverse Gram matrix bounds its largest eigenvalue.
-        let gram = self.inverse * self.inverse.transpose();
-        let bound = (gram.x_axis.abs() + gram.y_axis.abs() + gram.z_axis.abs())
-            .max_element()
-            .sqrt();
-        // Collect every copy before modifying any positions or mask values.
-        // Overlapping copies split at the mirror plane. A seam point belongs
-        // to the original half only, and put() keeps it on the plane.
-        let mut groups = [(Vec3::ONE, 0); 8];
-        let mut count = 0;
-        for sign in reflections(centre, self.mirror) {
-            self.seen.clear();
-            let hit = centre * sign;
-            self.bvh.sphere(points, hit, dab.radius * bound, |p| {
-                if self.seen.insert(p) {
-                    let i = us(p);
-                    if (0..3).any(|axis| {
-                        self.mirror[axis]
-                            && centre[axis] != 0.
-                            && (points[i][axis] * centre[axis] < 0.) != (sign[axis] < 0.)
-                    }) {
-                        return;
-                    }
-                    if let Some(view) = self.facing {
-                        let toward = match view {
-                            Facing::Eye(eye) => eye - points[i],
-                            Facing::Parallel(dir) => dir,
-                        };
-                        let normal: Vec3 = self.topology.point_faces(i).iter().map(|&f| self.vectors[us(f)]).sum();
-                        if normal.dot(toward) <= 0. {
-                            return;
-                        }
-                    }
-                    let delta = self.world * (points[i] - hit);
-                    let mut w = weight(dab.falloff, dab.curve, delta.length() / dab.radius) * dab.strength;
-                    if let Some(stamp) = stamp {
-                        w *= stamp.sample(self.world * (points[i] * sign - centre) / dab.radius);
-                    }
-                    if dab.brush != Brush::Mask {
-                        w *= 1. - self.mask[i];
-                    }
-                    if !w.is_finite() || w == 0. {
-                        return;
-                    }
-                    if !dab.accumulate || dab.brush == Brush::Layer {
-                        let old = self.peak[i];
-                        if w.abs() <= old {
-                            return;
-                        }
-                        if old == 0. {
-                            self.covered.push(p);
-                        }
-                        self.peak[i] = w.abs();
-                        // Additive brushes use the difference. Target brushes
-                        // interpolate the fraction still missing from the target.
-                        w = match dab.brush {
-                            Brush::Layer => w,
-                            Brush::Draw | Brush::Inflate | Brush::Crease | Brush::Pinch => w.signum() * (w.abs() - old),
-                            _ => w.signum() * (w.abs() - old) / (1. - old),
-                        };
-                    }
-                    self.samples.push((p, w));
-                }
-            });
-            groups[count] = (sign, self.samples.len());
-            count += 1;
-        }
         let groups = &groups[..count];
         match dab.brush {
             Brush::Mask => {
@@ -787,6 +716,144 @@ impl Surface {
         self.refresh();
     }
 
+    fn gather(&mut self, centre: Vec3, dab: Dab, stamp: Option<Stamp<'_>>, groups: &mut [(Vec3, usize); 8]) -> usize {
+        if !(dab.radius > 0.0
+            && dab.radius.is_finite()
+            && centre.is_finite()
+            && dab.strength.is_finite()
+            && self.inverse.is_finite())
+            || dab.strength == 0.0
+            || self.inverse == Mat3::ZERO
+        {
+            return 0;
+        }
+        self.samples.clear();
+        let points = self.mesh.points();
+        // Infinity norm of the inverse Gram matrix bounds its largest eigenvalue.
+        let gram = self.inverse * self.inverse.transpose();
+        let bound = (gram.x_axis.abs() + gram.y_axis.abs() + gram.z_axis.abs())
+            .max_element()
+            .sqrt();
+        // Collect every copy before modifying any positions or mask values.
+        // Overlapping copies split at the mirror plane. A seam point belongs
+        // to the original half only, and put() keeps it on the plane.
+        let mut count = 0;
+        for sign in reflections(centre, self.mirror) {
+            self.seen.clear();
+            let hit = centre * sign;
+            self.bvh.sphere(points, hit, dab.radius * bound, |p| {
+                if self.seen.insert(p) {
+                    let i = us(p);
+                    if (0..3).any(|axis| {
+                        self.mirror[axis]
+                            && centre[axis] != 0.
+                            && (points[i][axis] * centre[axis] < 0.) != (sign[axis] < 0.)
+                    }) {
+                        return;
+                    }
+                    if let Some(view) = self.facing {
+                        let toward = match view {
+                            Facing::Eye(eye) => eye - points[i],
+                            Facing::Parallel(dir) => dir,
+                        };
+                        let normal: Vec3 = self.topology.point_faces(i).iter().map(|&f| self.vectors[us(f)]).sum();
+                        if normal.dot(toward) <= 0. {
+                            return;
+                        }
+                    }
+                    let delta = self.world * (points[i] - hit);
+                    let mut w = weight(dab.falloff, dab.curve, delta.length() / dab.radius) * dab.strength;
+                    if let Some(stamp) = stamp {
+                        w *= stamp.sample(self.world * (points[i] * sign - centre) / dab.radius);
+                    }
+                    if dab.brush != Brush::Mask {
+                        w *= 1. - self.mask[i];
+                    }
+                    if !w.is_finite() || w == 0. {
+                        return;
+                    }
+                    if !dab.accumulate || dab.brush == Brush::Layer {
+                        let old = self.peak[i];
+                        if w.abs() <= old {
+                            return;
+                        }
+                        if old == 0. {
+                            self.covered.push(p);
+                        }
+                        self.peak[i] = w.abs();
+                        // Additive brushes use the difference. Target brushes
+                        // interpolate the fraction still missing from the target.
+                        w = match dab.brush {
+                            Brush::Layer => w,
+                            Brush::Draw | Brush::Inflate | Brush::Crease | Brush::Pinch => w.signum() * (w.abs() - old),
+                            _ => w.signum() * (w.abs() - old) / (1. - old),
+                        };
+                    }
+                    self.samples.push((p, w));
+                }
+            });
+            groups[count] = (sign, self.samples.len());
+            count += 1;
+        }
+        count
+    }
+
+    /// Use the same positions, pressure, falloff, stamp and reflections as sculpting.
+    /// All neighbour reads for Smooth precede the first write.
+    pub fn paint(
+        &mut self,
+        centre: Vec3,
+        mut dab: Dab,
+        stamp: Option<Stamp<'_>>,
+        paint: Paint,
+        values: &mut crate::chunked::Chunked<[f32; 4]>,
+    ) -> bool {
+        dab.brush = Brush::Mask;
+        if self.gather(centre, dab, stamp, &mut [(Vec3::ONE, 0); 8]) == 0 {
+            return false;
+        }
+        self.paint_next.clear();
+        let read = |p: u32| glam::Vec4::from_array(values.get(us(p)).copied().unwrap_or([1.; 4]));
+        for &(p, strength) in &self.samples {
+            let from = read(p);
+            let colour = glam::Vec4::from_array(paint.rgba);
+            let target = match paint.mode {
+                PaintMode::Mix => colour,
+                PaintMode::Add => (from + colour).min(glam::Vec4::ONE),
+                PaintMode::Multiply => from * colour,
+                PaintMode::Lighten => from.max(colour),
+                PaintMode::Darken => from.min(colour),
+                PaintMode::Erase => from.with_w(0.),
+                PaintMode::Smooth => {
+                    let edges = self.topology.point_edges(us(p));
+                    if edges.is_empty() {
+                        continue;
+                    }
+                    edges
+                        .iter()
+                        .map(|&e| {
+                            let [a, b] = self.topology.edges()[us(e)];
+                            read(if a == p { b } else { a })
+                        })
+                        .sum::<glam::Vec4>()
+                        / edges.len() as f32
+                }
+            };
+            let next = from
+                .lerp(target, strength.abs().min(1.))
+                .clamp(glam::Vec4::ZERO, glam::Vec4::ONE);
+            if next != from {
+                self.paint_next.push((p, next.to_array()));
+            }
+        }
+        for &(p, c) in &self.paint_next {
+            if let Some(slot) = values.get_mut(us(p)) {
+                *slot = c;
+            }
+        }
+        !self.samples.is_empty()
+    }
+
     fn start(&self, i: usize) -> Vec3 {
         if self.touched.flags[i] {
             self.original[us(self.slot[i])]
@@ -843,6 +910,54 @@ impl Surface {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaintMode {
+    #[default]
+    Mix,
+    Add,
+    Multiply,
+    Lighten,
+    Darken,
+    Erase,
+    Smooth,
+}
+
+impl PaintMode {
+    pub const ALL: [Self; 7] = [
+        Self::Mix,
+        Self::Add,
+        Self::Multiply,
+        Self::Lighten,
+        Self::Darken,
+        Self::Erase,
+        Self::Smooth,
+    ];
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mix => "Mix",
+            Self::Add => "Add",
+            Self::Multiply => "Multiply",
+            Self::Lighten => "Lighten",
+            Self::Darken => "Darken",
+            Self::Erase => "Erase",
+            Self::Smooth => "Smooth",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Paint {
+    pub mode: PaintMode,
+    pub rgba: [f32; 4],
+}
+impl Default for Paint {
+    fn default() -> Self {
+        Self {
+            mode: PaintMode::Mix,
+            rgba: [1.; 4],
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,6 +1159,37 @@ mod tests {
             curve: None,
             accumulate: true,
         }
+    }
+
+    #[test]
+    fn paint_modes_blend_linear_channels_and_smooth_from_the_previous_dab() {
+        let mut surface = Surface::new(primitives::plane(2., 2., 1, 1));
+        let mut values = crate::chunked::Chunked::filled(4, [0.25; 4]);
+        let point = surface.mesh().points()[0];
+        let paint = |mode| Paint { mode, rgba: [0.5; 4] };
+        for (mode, expected) in [
+            (PaintMode::Mix, 0.5),
+            (PaintMode::Add, 0.75),
+            (PaintMode::Multiply, 0.125),
+            (PaintMode::Lighten, 0.5),
+            (PaintMode::Darken, 0.25),
+        ] {
+            *values.get_mut(0).unwrap() = [0.25; 4];
+            surface.paint(point, dab(Brush::Draw, 0.1), None, paint(mode), &mut values);
+            assert_eq!(values.get(0), Some(&[expected; 4]));
+        }
+        surface.paint(point, dab(Brush::Draw, 0.1), None, paint(PaintMode::Erase), &mut values);
+        assert_eq!(values.get(0), Some(&[0.25, 0.25, 0.25, 0.]));
+        *values.get_mut(0).unwrap() = [1.; 4];
+        surface.paint(
+            Vec3::ZERO,
+            dab(Brush::Draw, 1e6),
+            None,
+            paint(PaintMode::Smooth),
+            &mut values,
+        );
+        assert_eq!(values.get(0), Some(&[0.25; 4]));
+        assert_eq!(values.get(1), Some(&[0.625; 4]));
     }
 
     #[test]

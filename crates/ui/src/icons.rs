@@ -1331,7 +1331,7 @@ impl Canvas<'_> {
 /// ball over a floor (Dynamics).
 fn paint_tag(c: &Canvas<'_>, kind: TagKind, soft: Color32) {
     match kind {
-        TagKind::VertexMap => {
+        TagKind::VertexColour | TagKind::VertexMap => {
             // Points of a grid, larger where the weight is higher.
             for (i, r) in [0.05f32, 0.08, 0.11, 0.07, 0.1, 0.13, 0.09, 0.12, 0.15]
                 .into_iter()

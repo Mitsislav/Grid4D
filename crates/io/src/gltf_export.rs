@@ -143,7 +143,8 @@ pub fn gltf_document(objects: &Objects, buffer_uri: Option<&str>) -> Result<(Vec
                     Some(material) => Look::Material(material),
                     None => Look::Colour(data.display_color.map(f32::to_bits)),
                 };
-                if let Some(index) = writer.mesh(mesh, look, smoothing, &data.name, objects)? {
+                let colours = crate::import::exchange_colours(data, effective.get(index).copied().flatten().and_then(|id| objects.materials.get(id)));
+                if let Some(index) = writer.mesh(mesh, look, smoothing, &data.name, objects, colours)? {
                     node.insert("mesh".into(), json!(index));
                 }
             }
@@ -560,6 +561,7 @@ impl Writer {
         smoothing: Smoothing,
         name: &str,
         objects: &Objects,
+        colours: Option<&grid4d_scene::VertexColour>,
     ) -> Result<Option<usize>, IoError> {
         let (angle, weighted) = match smoothing {
             Smoothing::Flat => (0.0, false),
@@ -568,11 +570,15 @@ impl Writer {
             Smoothing::Weighted(angle) => (angle, true),
         };
         let key = (handle.id(), look, angle.to_bits(), weighted);
-        if let Some(&index) = self.mesh_of.get(&key) {
+        if colours.is_none()
+            && let Some(&index) = self.mesh_of.get(&key)
+        {
             return Ok(index);
         }
-        let index = self.write_mesh(handle, look, smoothing, name, objects)?;
-        self.mesh_of.insert(key, index);
+        let index = self.write_mesh(handle, look, smoothing, name, objects, colours)?;
+        if colours.is_none() {
+            self.mesh_of.insert(key, index);
+        }
         Ok(index)
     }
 
@@ -583,6 +589,7 @@ impl Writer {
         smoothing: Smoothing,
         name: &str,
         objects: &Objects,
+        colours: Option<&grid4d_scene::VertexColour>,
     ) -> Result<Option<usize>, IoError> {
         let mesh = handle.mesh();
         if mesh.face_count() == 0 {
@@ -593,7 +600,8 @@ impl Writer {
         let has_uvs = tri.uvs.len() == tri.positions.len();
 
         // Corners that agree in position, normal and UV share one vertex.
-        let mut shared: HashMap<[u32; 8], u32> = HashMap::new();
+        let mut rgba = Vec::new();
+        let mut shared: HashMap<([u32; 8], [u32; 4]), u32> = HashMap::new();
         let mut positions: Vec<f32> = Vec::new();
         let mut normals: Vec<f32> = Vec::new();
         let mut uvs: Vec<f32> = Vec::new();
@@ -616,7 +624,14 @@ impl Writer {
             let key = [p.x, p.y, p.z, n.x, n.y, n.z, uv[0], uv[1]].map(|v| (v + 0.0).to_bits());
             let next =
                 u32::try_from(positions.len() / 3).map_err(|_| invalid(format!("\"{name}\" has too many vertices")))?;
-            let index = *shared.entry(key).or_insert_with(|| {
+            let colour = colours.map_or([1.; 4], |layer| layer.at(mesh.corner_points()[corner] as usize));
+            if !colour.iter().all(|v| (0.0..=1.0).contains(v)) {
+                return Err(invalid("Invalid vertex colour"));
+            }
+            let index = *shared.entry((key, colour.map(f32::to_bits))).or_insert_with(|| {
+                if colours.is_some() {
+                    rgba.extend(colour);
+                }
                 positions.extend(p.to_array());
                 normals.extend(n.to_array());
                 if has_uvs {
@@ -647,6 +662,13 @@ impl Writer {
             "bufferView": view, "componentType": FLOAT, "count": vertex_count, "type": "VEC3"
         }));
         let mut attributes = json!({ "POSITION": position, "NORMAL": normal });
+        if !rgba.is_empty() {
+            let view = self.view(&floats(&rgba), ARRAY_BUFFER);
+            let accessor = self.accessor(json!({
+                "bufferView": view, "componentType": FLOAT, "count": vertex_count, "type": "VEC4"
+            }));
+            attributes["COLOR_0"] = json!(accessor);
+        }
         if has_uvs {
             let view = self.view(&floats(&uvs), ARRAY_BUFFER);
             let uv = self.accessor(json!({

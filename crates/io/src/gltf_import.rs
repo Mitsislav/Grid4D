@@ -22,7 +22,12 @@ const UNIT: f32 = 100.0;
 
 /// A glTF mesh, read once: its geometry, its first material's base colour and
 /// that material's index; `None` if it has no triangles.
-type ReadMesh = Option<(MeshHandle, Option<[f32; 3]>, Option<usize>)>;
+type ReadMesh = Option<(
+    MeshHandle,
+    Option<[f32; 3]>,
+    Option<usize>,
+    Option<grid4d_scene::VertexColour>,
+)>;
 
 fn invalid(message: impl Into<String>) -> IoError {
     IoError::Invalid(message.into())
@@ -85,6 +90,7 @@ pub fn import_gltf(bytes: &[u8], base: Option<&Path>) -> Result<Objects, IoError
         }
         let index = nodes.len();
         let mut data = node_data(&node, &buffers, &mut meshes, &material_ids)?;
+        crate::import::link_colours(&mut data, &mut materials);
         data.transform = transform(&node)?;
         // A mesh node that is also a camera or light: the other one as a child.
         let extra = data
@@ -461,7 +467,7 @@ fn node_data(
         if slot.is_none() {
             *slot = Some(read_mesh(&mesh, buffers)?);
         }
-        if let Some(Some((handle, colour, material))) = slot {
+        if let Some(Some((handle, colour, material, colours))) = slot {
             let mut data = named(ObjectKind::polygon(handle.clone()), mesh.name());
             if let Some(colour) = colour {
                 data.display_color = *colour;
@@ -469,6 +475,9 @@ fn node_data(
             if let Some(&material) = material.and_then(|i| materials.get(i)) {
                 data.tags
                     .push(Tag::Material(grid4d_scene::MaterialTag::new(Some(material))));
+            }
+            if let Some(layer) = colours {
+                data.tags.push(Tag::VertexColour(layer.clone()));
             }
             return Ok(data);
         }
@@ -556,7 +565,9 @@ fn transform(node: &gltf::Node<'_>) -> Result<Transform, IoError> {
 /// `None` if the mesh has no triangles.
 fn read_mesh(mesh: &gltf::Mesh<'_>, buffers: &[Vec<u8>]) -> Result<ReadMesh, IoError> {
     let mut points: Vec<Vec3> = Vec::new();
-    let mut welded: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut colours = Vec::new();
+    let mut has_colours = false;
+    let mut welded: HashMap<([u32; 3], [u32; 4]), u32> = HashMap::new();
     let mut faces: Vec<[u32; 3]> = Vec::new();
     let mut uvs: Vec<Vec2> = Vec::new();
     let mut any_uvs = false;
@@ -573,15 +584,25 @@ fn read_mesh(mesh: &gltf::Mesh<'_>, buffers: &[Vec<u8>]) -> Result<ReadMesh, IoE
             continue;
         };
         let mut local: Vec<u32> = Vec::new();
+        let mut rgba = reader.read_colors(0).map(|c| c.into_rgba_f32());
+        has_colours |= rgba.is_some();
+        if rgba.as_ref().is_some_and(|c| c.len() != positions.len()) {
+            return Err(invalid("COLOR_0 count differs from POSITION"));
+        }
         for p in positions {
+            let colour = rgba.as_mut().and_then(Iterator::next).unwrap_or([1.; 4]);
+            if !colour.iter().all(|v| (0.0..=1.0).contains(v)) {
+                return Err(invalid("Invalid COLOR_0"));
+            }
             if !p.iter().all(|v| v.is_finite()) {
                 return Err(invalid(format!("mesh {} has a non-finite position", mesh.index())));
             }
             // `+ 0.0` turns -0.0 into 0.0: the same point, whatever the sign of a zero.
-            let key = p.map(|v| (v + 0.0).to_bits());
+            let key = (p.map(|v| (v + 0.0).to_bits()), colour.map(f32::to_bits));
             let next = u32::try_from(points.len()).map_err(|_| invalid("a mesh has too many points"))?;
             let index = *welded.entry(key).or_insert_with(|| {
                 points.push(Vec3::from(p) * UNIT);
+                colours.push(colour);
                 next
             });
             local.push(index);
@@ -642,7 +663,11 @@ fn read_mesh(mesh: &gltf::Mesh<'_>, buffers: &[Vec<u8>]) -> Result<ReadMesh, IoE
             .set_uvs(Some(uvs))
             .map_err(|err| invalid(format!("mesh {}: {err}", mesh.index())))?;
     }
-    Ok(Some((MeshHandle::new(mesh_out), colour, material)))
+    let layer = has_colours.then(|| grid4d_scene::VertexColour {
+        name: grid4d_scene::VertexColour::DEFAULT_NAME.into(),
+        values: colours.as_slice().into(),
+    });
+    Ok(Some((MeshHandle::new(mesh_out), colour, material, layer)))
 }
 
 /// The triangles of a primitive (corner indices into its vertices).

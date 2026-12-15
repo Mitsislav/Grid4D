@@ -45,6 +45,8 @@ pub enum PickShape {
     Clones,
 }
 
+type CornerLayers = Vec<(String, Vec<[f32; 4]>)>;
+
 /// One visible node, as viewers see it this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EvaluatedNode {
@@ -180,6 +182,8 @@ pub const MAX_LINKED_LIGHTS: usize = 64;
 pub struct EvaluatedScene {
     /// Isolate the edited surface even when two objects share the same base.
     sculpt_target: Option<NodeId>,
+    paint_target: Option<NodeId>,
+    colours: HashMap<NodeId, CornerLayers>,
     /// The level sculpted objects show when not sculpted (`None`: View in the
     /// editor, Render for renders).
     sculpt_level: Option<grid4d_scene::SculptLevel>,
@@ -444,6 +448,27 @@ impl EvaluatedScene {
         }
     }
 
+    /// Paint works on the object's own points irrespective of the view level.
+    pub fn set_paint_target(&mut self, id: Option<NodeId>) {
+        if self.paint_target != id {
+            self.paint_target = id;
+            self.revision = None;
+        }
+    }
+
+    /// Per-corner samples for the drawn mesh. A clone uses its source object.
+    #[must_use]
+    pub fn vertex_colours(&self, id: NodeId, name: &str) -> Option<&[[f32; 4]]> {
+        if name.is_empty() {
+            return None;
+        }
+        self.colours
+            .get(&id)?
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, c)| c.as_slice())
+    }
+
     /// Selecting the tool gives even an untagged object a private draw key.
     pub fn set_sculpt_target(&mut self, id: Option<NodeId>) {
         if self.sculpt_target != id {
@@ -517,6 +542,8 @@ impl EvaluatedScene {
         self.sources.clear();
         self.meshes.clear();
         self.polygons.clear();
+        self.colours.clear();
+        let (colours, paint_target) = (&mut self.colours, self.paint_target);
         self.curves.clear();
         self.splines.clear();
         let revision = scene.revision();
@@ -631,13 +658,18 @@ impl EvaluatedScene {
                 let sculpt = data.tags.sculpt().filter(|t| t.enabled);
                 let target = sculpt_target == Some(id);
                 let mut level = 0;
+                let mut colour_levels = None;
                 let mesh = if sculpt.is_some() || target {
                     let choice = if target {
                         grid4d_scene::SculptLevel::Edit
                     } else {
                         sculpt_choice
                     };
-                    let wanted = sculpt.map_or(0, |t| t.level(choice));
+                    let wanted = if paint_target == Some(id) {
+                        0
+                    } else {
+                        sculpt.map_or(0, |t| t.level(choice))
+                    };
                     let entry = match sculpted.remove(&id) {
                         Some(entry) if entry.matches(mesh, components, sculpt, wanted, target) => entry,
                         old => SculptMesh::build(mesh, components, sculpt, wanted, target, old),
@@ -645,6 +677,7 @@ impl EvaluatedScene {
                     let entry = sculpted.entry(id).or_insert(entry);
                     entry.seen = revision;
                     level = entry.shown;
+                    colour_levels = entry.levels.as_ref();
                     &entry.mesh
                 } else {
                     mesh
@@ -657,6 +690,38 @@ impl EvaluatedScene {
                 } else {
                     &shown_mesh(shown, id, mesh, hidden, hard).mesh
                 };
+                for tag in &data.tags {
+                    let grid4d_scene::Tag::VertexColour(layer) = tag else {
+                        continue;
+                    };
+                    let mut layer = layer.clone();
+                    let base = &polygons[&id].0;
+                    if level > 0
+                        && let Some(levels) = colour_levels
+                    {
+                        for i in 0..level {
+                            layer.refine(levels.mesh(i));
+                        }
+                    }
+                    // Splitting hard edges preserves corner order. Use the original
+                    // indices, skipping the same hidden polygons as the shown mesh.
+                    let samples = if level == 0 && (!hard.is_empty() || !hidden.is_empty()) {
+                        base.mesh()
+                            .faces()
+                            .enumerate()
+                            .filter(|(i, _)| !hidden.contains(*i))
+                            .flat_map(|(_, face)| face)
+                            .map(|&p| layer.at(p as usize))
+                            .collect()
+                    } else {
+                        mesh.mesh()
+                            .corner_points()
+                            .iter()
+                            .map(|&p| layer.at(p as usize))
+                            .collect()
+                    };
+                    colours.entry(id).or_default().push((layer.name, samples));
+                }
                 meshes.insert(mesh.id(), mesh.clone());
                 pick = PickShape::Mesh(mesh.id());
                 surface = Some(mesh.clone());

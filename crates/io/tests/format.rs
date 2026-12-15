@@ -203,6 +203,14 @@ fn full_document() -> (Document, SimulationCache) {
         .data
         .tags
         .push(Tag::Sculpt(sculpt.into()));
+    let mut layer = grid4d_scene::VertexColour::white(n);
+    *layer.values.get_mut(0).unwrap() = [0.2, 0.3, 0.4, 0.5];
+    let mut material = Material::new("Point colours");
+    material.vertex_colour = layer.name.clone();
+    let material = doc.scene.materials_mut().insert(material);
+    let tags = &mut doc.scene.get_mut(id).unwrap().data.tags;
+    tags.push(Tag::VertexColour(layer));
+    tags.push(Tag::Material(grid4d_scene::MaterialTag::new(Some(material))));
     (doc, cache)
 }
 

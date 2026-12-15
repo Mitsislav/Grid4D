@@ -240,6 +240,7 @@ impl ViewportPanel {
                     mesh: MeshHandle::new(pulled.mesh),
                     components: Components::new(state),
                 };
+                crate::painting::resize(&mut node.data);
             }
         }
         if !down && let Some(pull) = self.polygon_pen.pull.take() {

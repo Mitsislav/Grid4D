@@ -30,6 +30,7 @@ pub mod icons;
 pub mod keys;
 mod live_edit;
 mod modeling;
+mod painting;
 pub mod panels;
 pub mod preferences;
 pub mod previews;

@@ -55,7 +55,7 @@ pub fn show(ui: &mut Ui, doc: &Document, editor: &EditorState) {
                 ));
                 ui.separator();
             }
-            if editor.tool == crate::Tool::Sculpt
+            if matches!(editor.tool, crate::Tool::Sculpt | crate::Tool::Paint)
                 && let Some(data) = editor
                     .selection
                     .active()
@@ -64,7 +64,10 @@ pub fn show(ui: &mut Ui, doc: &Document, editor: &EditorState) {
                 && let grid4d_scene::ObjectKind::Polygon { mesh, .. } = &data.kind
             {
                 use grid4d_scene::Tags;
-                let tag = data.tags.sculpt().filter(|t| t.enabled);
+                let tag = data
+                    .tags
+                    .sculpt()
+                    .filter(|t| t.enabled && editor.tool == crate::Tool::Sculpt);
                 let level = tag.map_or(0, |t| t.level(grid4d_scene::SculptLevel::Edit));
                 let points = tag
                     .and_then(|t| t.active_layer())

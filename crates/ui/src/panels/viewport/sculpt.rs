@@ -25,6 +25,7 @@ struct Target {
 }
 
 struct View<'a> {
+    paint: Option<grid4d_geom::sculpt::Paint>,
     camera: &'a OrbitCamera,
     frames: &'a [Quat],
     level: usize,
@@ -76,6 +77,8 @@ impl View<'_> {
 
 #[derive(Debug)]
 pub(super) struct Session {
+    paint: Option<crate::painting::Stroke>,
+    painting: bool,
     source: MeshHandle,
     shading: Shading,
     surface: Surface,
@@ -87,13 +90,19 @@ pub(super) struct Session {
 }
 
 impl Session {
-    fn new(target: &Target, tag: Option<&Sculpt>) -> Self {
+    pub(super) fn preview(&self) -> Option<(NodeId, grid4d_scene::VertexColour)> {
+        self.paint.as_ref().map(crate::painting::Stroke::preview)
+    }
+
+    fn new(target: &Target, tag: Option<&Sculpt>, painting: bool) -> Self {
         let mut surface = Surface::new(target.shown.mesh().clone());
         if let Some(mask) = tag.and_then(|t| t.masks.get(target.level)) {
             surface.load_mask(mask);
         }
         Self {
             source: target.shown.clone(),
+            paint: None,
+            painting,
             shading: target.shading,
             surface,
             path: Stroke::default(),
@@ -118,7 +127,7 @@ impl Session {
             return;
         };
         let mut dab = settings.dab(self.pressure, modifiers.ctrl, modifiers.shift);
-        if dab.brush == Brush::Grab {
+        if view.paint.is_none() && dab.brush == Brush::Grab {
             if press {
                 if !settings.world_units {
                     dab.radius *= pixel;
@@ -152,7 +161,18 @@ impl Session {
                 if !settings.world_units {
                     dab.radius *= pixel;
                 }
-                surface.apply(at, dab, stamp, |i| view.contribution(i));
+                if let Some(mut paint) = view.paint {
+                    if modifiers.shift {
+                        paint.mode = grid4d_geom::sculpt::PaintMode::Smooth;
+                    } else if modifiers.ctrl {
+                        paint.mode = grid4d_geom::sculpt::PaintMode::Erase;
+                    }
+                    if let Some(stroke) = &mut self.paint {
+                        stroke.sampled |= surface.paint(at, dab, stamp, paint, &mut stroke.layer.values);
+                    }
+                } else {
+                    surface.apply(at, dab, stamp, |i| view.contribution(i));
+                }
             },
         );
         if missed {
@@ -161,6 +181,7 @@ impl Session {
     }
 
     fn finish(&mut self, cancel: bool) {
+        self.paint = None;
         self.surface.finish(cancel);
         self.active = false;
         self.path.break_path();
@@ -269,15 +290,18 @@ impl ViewportPanel {
             return None;
         };
         let tag = doc.scene.get(id)?.data.tags.sculpt();
-        if tag.is_some_and(|t| {
-            !t.enabled
-                || editor.sculpt.brush != Brush::Mask
-                    && !t.active_layer().is_some_and(grid4d_scene::SculptLayer::contributes)
-        }) {
+        let painting = editor.tool == Tool::Paint;
+        if !painting
+            && tag.is_some_and(|t| {
+                !t.enabled
+                    || editor.sculpt.brush != Brush::Mask
+                        && !t.active_layer().is_some_and(grid4d_scene::SculptLayer::contributes)
+            })
+        {
             return None;
         }
         let level = self.evaluated.sculpt_level_shown(id).unwrap_or(0);
-        if tag.is_some_and(|t| t.level(SculptLevel::Edit) != level) {
+        if !painting && tag.is_some_and(|t| t.level(SculptLevel::Edit) != level) {
             return None;
         }
         if doc.scene.is_locked(id)
@@ -285,7 +309,7 @@ impl ViewportPanel {
             || mesh == base.id()
             || self.evaluated.deformed(id).is_some()
             || !components.hidden().polygons.is_empty()
-            || !components.state().hard.is_empty()
+            || (!painting && !components.state().hard.is_empty())
             || !node.world.inverse().is_finite()
         {
             return None;
@@ -294,7 +318,11 @@ impl ViewportPanel {
             id,
             base: base.clone(),
             level,
-            shown: self.evaluated.mesh(mesh)?.clone(),
+            shown: if painting {
+                self.evaluated.sculpted(id).unwrap_or(base).clone()
+            } else {
+                self.evaluated.mesh(mesh)?.clone()
+            },
             shading: node.drawable?.shading,
             world: node.world,
         })
@@ -332,28 +360,35 @@ impl ViewportPanel {
         doc: &mut Document,
         editor: &mut EditorState,
     ) -> bool {
-        if editor.tool != Tool::Sculpt {
+        let painting = editor.tool == Tool::Paint;
+        if !painting && editor.tool != Tool::Sculpt {
             return false;
         }
         editor.brushes.masked = 0;
-        let Some(target) = self.sculpt_target(doc, editor) else {
+        let stroke = if painting {
+            crate::painting::Target::find(doc, editor)
+        } else {
+            None
+        };
+        let Some(target) = self
+            .sculpt_target(doc, editor)
+            .filter(|_| !painting || stroke.is_some())
+        else {
             self.end_sculpt();
             return true;
         };
-        if self
-            .sculpt
-            .as_ref()
-            .is_some_and(|s| s.source.id() != target.shown.id() || s.shading != target.shading)
-        {
+        if self.sculpt.as_ref().is_some_and(|s| {
+            s.source.id() != target.shown.id() || s.shading != target.shading || s.painting != painting
+        }) {
             self.end_sculpt();
         }
         let tag = doc.scene.get(target.id).and_then(|n| n.data.tags.sculpt());
         let session = self
             .sculpt
-            .get_or_insert_with(|| Session::new(&target, tag.map(AsRef::as_ref)));
+            .get_or_insert_with(|| Session::new(&target, tag.map(AsRef::as_ref), painting));
         editor.brushes.masked = session.surface.masked_count();
         if let Some(gpu) = &mut self.gpu {
-            gpu.set_sculpt_target(Some(session.source.id()));
+            gpu.set_sculpt_target((!painting).then_some(session.source.id()));
         }
         let settings = editor.brushes.effective(editor.sculpt, ui.input(|i| i.modifiers.shift));
         let stamp_key = editor.brushes.stamp(settings.brush);
@@ -366,6 +401,7 @@ impl ViewportPanel {
             return true;
         }
         let view = View {
+            paint: painting.then_some(editor.paint),
             camera: &self.camera,
             frames: self.evaluated.sculpt_frames(target.id),
             level: target.level,
@@ -426,6 +462,9 @@ impl ViewportPanel {
                     && (response.contains_pointer() || response.is_pointer_button_down_on())
                 {
                     session.active = view.hit(&session.surface, pos).is_some();
+                    if session.active {
+                        session.paint = stroke.as_ref().map(crate::painting::Target::start);
+                    }
                 }
                 if session.active {
                     session.sample(&view, pos, settings, mods, press);
@@ -449,7 +488,12 @@ impl ViewportPanel {
         let mut adopted = None;
         if session.active && (released || cancel) {
             let frames = self.evaluated.sculpt_frames(target.id);
-            if !cancel && let Some((tag, mesh)) = session.commit(doc, editor, &target, frames) {
+            if painting {
+                if !cancel && let Some(stroke) = session.paint.take().filter(|s| s.sampled) {
+                    stroke.commit(doc, editor);
+                }
+                ui.ctx().request_repaint();
+            } else if !cancel && let Some((tag, mesh)) = session.commit(doc, editor, &target, frames) {
                 self.evaluated
                     .adopt_sculpt(target.id, target.base.id(), tag, mesh.clone());
                 adopted = Some(mesh);

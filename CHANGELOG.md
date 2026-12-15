@@ -9,6 +9,9 @@ may grow in a minor version and change only in a major one.
 
 ### Added
 
+- Paint linear RGBA colours on polygon points, fill a selection and
+  multiply a material's Base Color by a named Vertex Colour tag.
+  Exchange these colours with glTF (RGBA) and OBJ (RGB).
 - Bake Sculpt Maps projects fine detail onto a lower level's UVs as
   tangent normals and signed displacement. Keep the results embedded or
   linked, optionally assign a UV material and undo the bake in one step.

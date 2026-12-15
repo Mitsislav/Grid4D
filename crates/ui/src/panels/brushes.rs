@@ -18,6 +18,11 @@ fn activate(editor: &mut EditorState) {
 pub fn show(ui: &mut Ui, editor: &mut EditorState) {
     ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
         section_heading(ui, "Brushes");
+        if ui.selectable_label(editor.tool == Tool::Paint, tr("Paint")).clicked() {
+            editor.tool = Tool::Paint;
+            editor.brushes.show_options = true;
+            editor.panes.show = Some(crate::workspace::Pane::Attributes);
+        }
         let cols = (ui.available_width() / 145.).floor().max(1.) as usize;
         egui::Grid::new("brush.palette")
             .num_columns(cols)

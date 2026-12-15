@@ -137,6 +137,23 @@ against the local camera. All copies sample before the first write.
 edge and face weights upwards. Transfers and whole-mask operations use
 the same undoable tag commands as levels and layers.
 
+**Vertex colours.** Each named `VertexColour` holds a chunked array of
+linear RGBA values in base point order. The Paint session shares the
+sculpt stroke sampler and mirrored point queries. Smooth collects all
+neighbour values before writing. Release commits the changed tag and
+Escape discards the private snapshot. Modelling follows the point origins
+in `Rebuilt`, with white for a new point. Finer sculpt levels retain the
+old points and average colours for new edge and face points.
+
+Evaluation expands point values in drawn corner order, retaining the
+same value on both sides of UV seams and hard edges. The viewport batches
+each source and material once in a vertex-stage storage buffer. The
+instance colour's fourth component holds the negated offset or 1 for an
+ordinary draw. The shader adds the vertex index to the offset. The tracer
+keeps colour samples in triangle order, interpolating them with the hit
+weights. Both multiply the textured base by the interpolation from white
+to RGB at the sampled alpha. Paint displays the layer unlit on white.
+
 **Sculpt baking.** `ui::baking` snapshots the polygon object and validates
 the level pair, UVs and image size before starting a worker. It builds both
 levels through `grid4d_eval::sculpt_surface`, sharing the renderer's

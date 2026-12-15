@@ -8,16 +8,25 @@ use serde_json::Value;
 
 use crate::{
     IoError,
-    upgrade::{Added, NewValue, additions},
+    upgrade::{Added, NewValue, Place, additions},
 };
 
 pub(crate) const VERSION: u32 = 7;
 
-const ADDED: &[Added] = &[];
-const NEW_VALUES: &[NewValue] = &[NewValue {
-    field: "type",
-    value: "sculpt",
+const ADDED: &[Added] = &[Added {
+    place: Place::Material,
+    fields: &["vertex_colour"],
 }];
+const NEW_VALUES: &[NewValue] = &[
+    NewValue {
+        field: "type",
+        value: "sculpt",
+    },
+    NewValue {
+        field: "type",
+        value: "vertex_colour",
+    },
+];
 
 pub(crate) fn upgrade(json: Value) -> Result<Value, IoError> {
     additions(json, VERSION, ADDED, NEW_VALUES)
@@ -28,6 +37,16 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn vertex_colour_data_is_only_interpreted_in_version_eight() -> Result<(), IoError> {
+        let file = json!({"version":7,"document":{"materials":[{"vertex_colour":"Paint"}],"objects":[]}});
+        let upgraded = upgrade(file)?;
+        assert_eq!(upgraded["document"]["materials"][0], json!({}));
+        let file = json!({"version":7,"document":{"objects":[{"tags":[{"type":"vertex_colour","entry":0}]}]}});
+        assert!(upgrade(file).is_err());
+        Ok(())
+    }
 
     #[test]
     fn upgrading_preserves_v7_data_and_unknown_fields() -> Result<(), IoError> {

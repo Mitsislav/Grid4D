@@ -684,7 +684,7 @@ impl ViewportPanel {
             return;
         }
         self.times.begin(ui.input(|i| i.unstable_dt));
-        let target = if editor.tool == Tool::Sculpt {
+        let target = if matches!(editor.tool, Tool::Sculpt | Tool::Paint) {
             editor.selection.active()
         } else {
             None
@@ -693,6 +693,8 @@ impl ViewportPanel {
             self.end_sculpt();
         }
         self.evaluated.set_sculpt_target(target);
+        self.evaluated
+            .set_paint_target(target.filter(|_| editor.tool == Tool::Paint));
         self.field_preview = editor.field_preview.filter(|&id| doc.scene.contains(id));
         // The simulation at this frame: a little more of it each refresh.
         let frame = doc.time.frame();
@@ -874,7 +876,7 @@ impl ViewportPanel {
             {
                 self.pick_on_click(ui, &response, rect, editor);
             }
-        } else if editor.tool == Tool::Sculpt {
+        } else if matches!(editor.tool, Tool::Sculpt | Tool::Paint) {
             self.pause_sculpt();
         }
         self.context_menu(&response, editor);
@@ -922,6 +924,10 @@ impl ViewportPanel {
             let alt = ui.input(|i| i.modifiers.alt);
             editor.status_hint = Some(match (alt, editor.mode.component()) {
                 (true, _) => NAV_HINT,
+                (false, _) if editor.tool == Tool::Paint && self.sculpt.is_none() => {
+                    key("Select an unlocked polygon object without deformers or hidden faces and choose the colour tag")
+                }
+                (false, _) if editor.tool == Tool::Paint => Tool::Paint.hint(),
                 (false, _) if editor.tool == Tool::Sculpt && self.sculpt.is_none() => sculpt::blocked_hint(doc, editor),
                 (false, _)
                     if editor.tool.rebuilds_mesh() && crate::commands::sculpted_active(doc, editor).is_some() =>
@@ -954,6 +960,14 @@ impl ViewportPanel {
         let target = self.component_target(editor);
         let interactive = index == self.active;
         if let Some(gpu) = &mut self.gpu {
+            self.frame.paint = if editor.tool == Tool::Paint && self.sculpt.is_some() {
+                self.sculpt
+                    .as_ref()
+                    .and_then(sculpt::Session::preview)
+                    .or_else(|| crate::painting::Target::find(doc, editor).map(|s| s.preview()))
+            } else {
+                None
+            };
             self.frame.set_camera(&self.camera, rect.aspect_ratio());
             self.frame.show_grid = self.filter.shows(FilterItem::Grid);
             self.frame.display = self.display;
@@ -1102,7 +1116,7 @@ impl ViewportPanel {
     /// The active object and the component kind of the current mode, when the
     /// mode is a component mode and the active object a visible polygon object.
     fn component_target(&self, editor: &EditorState) -> Option<(NodeId, Component)> {
-        if editor.tool == Tool::Sculpt {
+        if matches!(editor.tool, Tool::Sculpt | Tool::Paint) {
             return None;
         }
         let component = editor.mode.component()?;
@@ -1140,7 +1154,13 @@ impl ViewportPanel {
             }
             // The brush circle shows what Live Selection will paint; the cut
             // tools draw their own preview.
-            Tool::LiveSelection | Tool::LoopCut | Tool::LineCut | Tool::Pen | Tool::PolygonPen | Tool::Sculpt => {}
+            Tool::LiveSelection
+            | Tool::LoopCut
+            | Tool::LineCut
+            | Tool::Pen
+            | Tool::PolygonPen
+            | Tool::Sculpt
+            | Tool::Paint => {}
             // A click with Bevel/Bridge/Weld still selects; show what it would pick.
             Tool::Bevel | Tool::Bridge | Tool::Weld => {
                 let view = self.screen_view(rect);
@@ -1827,6 +1847,7 @@ const fn component_hint(component: Component, tool: Tool, active: bool) -> &'sta
         Tool::Weld => {
             return key("Weld: click a selected point to weld onto it, or anywhere else to weld at the centre");
         }
+        Tool::Paint => return Tool::Paint.hint(),
         Tool::Sculpt => return Tool::Sculpt.hint(),
         Tool::Pen => return Tool::Pen.hint(),
         Tool::PlaneCut => {
@@ -1927,6 +1948,63 @@ mod tests {
         doc: Document,
         editor: EditorState,
         viewport: ViewportPanel,
+    }
+
+    #[test]
+    fn paint_stroke_is_cancellable_and_undo_removes_the_first_tag() {
+        use grid4d_scene::{MeshHandle, Node, Tags, VertexColour};
+        let mut h = Harness::new();
+        h.doc = Document::new("Paint");
+        let mesh = MeshHandle::new(grid4d_geom::primitives::plane(200., 200., 4, 4));
+        let id = h.doc.scene.insert(Node::new("Plane", ObjectKind::polygon(mesh)));
+        h.editor.selection.set_single(id);
+        h.editor.tool = Tool::Paint;
+        h.editor.paint.rgba = [0.2, 0.4, 0.6, 0.8];
+        h.editor.sculpt.strength = 1.;
+        h.frame(vec![]);
+        let pos = h.viewport.screen_position(Vec3::ZERO).unwrap();
+        let press = || vec![Event::PointerMoved(pos), Harness::button(pos, true)];
+        let before = grid4d_io::to_bytes(&h.doc).unwrap();
+        h.editor.sculpt.strength = 0.;
+        h.frame(press());
+        h.frame(vec![Harness::button(pos, false)]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.editor.sculpt.strength = 1.;
+        h.frame(press());
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.frame(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        h.frame(vec![Harness::button(pos, false)]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.frame(press());
+        h.frame(vec![Harness::button(pos, false)]);
+        let layer = h
+            .doc
+            .scene
+            .get(id)
+            .unwrap()
+            .data
+            .tags
+            .vertex_colour(VertexColour::DEFAULT_NAME)
+            .unwrap();
+        assert!((layer.at(12)[0] - 0.2).abs() < 0.001);
+        assert_eq!(layer.at(0), [1.; 4]);
+        let after = grid4d_io::to_bytes(&h.doc).unwrap();
+        assert_eq!(
+            grid4d_io::to_bytes(&grid4d_io::from_bytes(&after).unwrap()).unwrap(),
+            after
+        );
+        h.editor.commands.push(EditorCommand::Undo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.editor.commands.push(EditorCommand::Redo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), after);
     }
 
     #[test]

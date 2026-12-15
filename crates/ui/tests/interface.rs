@@ -384,6 +384,25 @@ fn sculpt_tag_opens_the_bake_dialog_and_cancel_keeps_the_scene() {
 }
 
 #[test]
+fn paint_tool_opens_from_brushes_without_creating_a_tag() {
+    use grid4d_scene::{MeshHandle, Node};
+    let mut h = harness();
+    let node = Node::new(
+        "Patch",
+        ObjectKind::polygon(MeshHandle::new(grid4d_geom::primitives::plane(4., 4., 1, 1))),
+    );
+    let id = h.state_mut().doc.scene.insert(node);
+    h.state_mut().editor.selection.set_single(id);
+    h.state_mut().editor.panes.layout = Some(grid4d_ui::workspace::Layout::Sculpt);
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::Button, "Paint").click();
+    h.run_steps(4);
+    assert_eq!(h.state().editor.tool, grid4d_ui::Tool::Paint);
+    assert!(h.query_by_label("Alpha").is_some());
+    assert!(h.state().doc.scene.get(id).unwrap().data.tags.is_empty());
+}
+
+#[test]
 fn sculpt_layout_changes_brush_and_recalls_a_preset_without_editing_the_document() {
     use grid4d_geom::sculpt::Brush;
     use grid4d_ui::workspace::{Layout, Pane};

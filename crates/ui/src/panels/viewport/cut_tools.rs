@@ -51,7 +51,8 @@ impl ViewportPanel {
             | Tool::Mirror
             | Tool::Array
             | Tool::Crease
-            | Tool::Sculpt => {
+            | Tool::Sculpt
+            | Tool::Paint => {
                 self.loop_preview = None;
                 false
             }

@@ -53,6 +53,7 @@ pub enum Tool {
     /// Mesh ▸ Crease: drag to set the selected edges' crease.
     Crease,
     Sculpt,
+    Paint,
 }
 
 impl Tool {
@@ -92,6 +93,7 @@ impl Tool {
             Self::Mirror => "Mirror",
             Self::Array => "Array",
             Self::Sculpt => "Sculpt",
+            Self::Paint => "Paint",
             Self::Crease => "Crease",
         }
     }
@@ -118,7 +120,8 @@ impl Tool {
             | Self::Mirror
             | Self::Array
             | Self::Crease
-            | Self::Sculpt => "",
+            | Self::Sculpt
+            | Self::Paint => "",
             Self::Move => "E",
             Self::Scale => "T",
             Self::Rotate => "R",
@@ -160,6 +163,7 @@ impl Tool {
             }
             Self::Mirror => "Mirror: Apply mirrors the selected polygons (or the whole object) across the plane",
             Self::Array => "Array: Apply copies the selected polygons (or the whole object)",
+            Self::Paint => "Paint point colours. Shift smooths, Ctrl erases, Esc cancels",
             Self::Sculpt => "Sculpt on an editable polygon object. Ctrl inverts, Shift smooths, Esc cancels",
             Self::Crease => {
                 "Crease: in Edges mode, drag left/right to set the selected edges' crease for the Subdivision Surface"
@@ -228,7 +232,7 @@ impl Tool {
             || self.is_mesh_tool()
             || self.is_cut_tool()
             || self.is_join_tool()
-            || matches!(self, Self::Pen | Self::PolygonPen | Self::Sculpt)
+            || matches!(self, Self::Pen | Self::PolygonPen | Self::Sculpt | Self::Paint)
     }
 }
 
@@ -955,6 +959,7 @@ pub struct EditorState {
     pub tool: Tool,
     pub mode: EditMode,
     pub sculpt: grid4d_geom::sculpt::Settings,
+    pub paint: grid4d_geom::sculpt::Paint,
     pub brushes: crate::brushes::BrushBank,
     pub bake: crate::baking::Bake,
     pub selection_settings: SelectionSettings,
@@ -1085,6 +1090,7 @@ impl Default for EditorState {
             tool: Tool::Move,
             mode: EditMode::Model,
             sculpt: Default::default(),
+            paint: Default::default(),
             bake: Default::default(),
             brushes: Default::default(),
             selection_settings: SelectionSettings::default(),

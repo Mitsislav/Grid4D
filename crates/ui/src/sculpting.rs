@@ -232,6 +232,22 @@ pub(crate) fn without_tag(data: &NodeData, index: usize, mesh: MeshHandle, same_
     };
     if !same_points {
         for tag in &mut baked.tags {
+            if let Tag::VertexColour(layer) = tag
+                && layer.values.len() != mesh.mesh().point_count()
+                && let ObjectKind::Polygon { mesh: base, .. } = &data.kind
+                && let Some(Tag::Sculpt(sculpt)) = data.tags.get(index)
+                && let Some(level) = (1..=sculpt.highest()).find(|&level| {
+                    sculpt
+                        .masks
+                        .get(level)
+                        .is_some_and(|mask| mask.len() == mesh.mesh().point_count())
+                })
+                && let Some(levels) = multires::Levels::new(base.mesh(), &Default::default(), level - 1)
+            {
+                for i in 0..level {
+                    layer.refine(levels.mesh(i));
+                }
+            }
             if let Tag::VertexMap(map) = tag
                 && let MapSource::Stored(weights) = &mut map.source
             {
@@ -240,6 +256,7 @@ pub(crate) fn without_tag(data: &NodeData, index: usize, mesh: MeshHandle, same_
         }
     }
     baked.kind = ObjectKind::Polygon { mesh, components };
+    crate::painting::resize(&mut baked);
     baked
 }
 
@@ -353,6 +370,23 @@ mod tests {
         let removed = changed(apply(&layered, SculptOp::RemoveLayer));
         assert_eq!(tag(&removed).layers.len(), 1);
         assert_eq!(apply(&removed, SculptOp::RemoveLayer).err(), Some(BASE_LAYER_STAYS));
+    }
+
+    #[test]
+    fn vertex_colours_follow_the_baked_sculpt_level() {
+        let mut data = sculpted();
+        let mut c = grid4d_scene::VertexColour::white(8);
+        *c.values.get_mut(0).unwrap() = [0.; 4];
+        data.tags.push(Tag::VertexColour(c));
+        let one = changed(apply(&data, SculptOp::Subdivide));
+        let baked = baked_for_render(&one).unwrap();
+        let Tag::VertexColour(layer) = &baked.tags[0] else {
+            panic!("point colours")
+        };
+        assert_eq!(layer.values.len(), 26);
+        assert_eq!(layer.at(0), [0.; 4]);
+        assert_eq!(layer.values.iter().filter(|&&v| v == [0.5; 4]).count(), 3);
+        assert_eq!(layer.values.iter().filter(|&&v| v == [0.75; 4]).count(), 3);
     }
 
     #[test]

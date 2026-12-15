@@ -268,6 +268,7 @@ const fn tool_icon(tool: Tool) -> Icon {
         | Tool::Mirror
         | Tool::Array
         | Tool::Crease => Icon::Move,
+        Tool::Paint => Icon::Tag(grid4d_scene::TagKind::VertexColour),
         Tool::Sculpt => Icon::Tag(grid4d_scene::TagKind::Sculpt),
     }
 }
@@ -297,6 +298,7 @@ const fn tool_tooltip(tool: Tool) -> &'static str {
         Tool::Array => "Array",
         Tool::Crease => "Crease",
         Tool::Sculpt => "Sculpt",
+        Tool::Paint => "Paint",
     }
 }
 

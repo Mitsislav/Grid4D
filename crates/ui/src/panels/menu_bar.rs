@@ -351,6 +351,7 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
             });
             ui.separator();
             tool_item(ui, editor, Tool::Sculpt);
+            tool_item(ui, editor, Tool::Paint);
             let polygon_object = crate::commands::component_target(doc, editor).is_some();
             for tool in [
                 Tool::Extrude,

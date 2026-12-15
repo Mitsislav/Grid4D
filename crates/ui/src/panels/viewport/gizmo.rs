@@ -106,7 +106,8 @@ impl GizmoGeometry {
                 | Tool::Mirror
                 | Tool::Array
                 | Tool::Crease
-                | Tool::Sculpt => false,
+                | Tool::Sculpt
+                | Tool::Paint => false,
             };
             if locked {
                 return None;
@@ -265,7 +266,8 @@ impl GizmoGeometry {
                 | Tool::Mirror
                 | Tool::Array
                 | Tool::Crease
-                | Tool::Sculpt => {}
+                | Tool::Sculpt
+                | Tool::Paint => {}
             }
         }
         painter.circle_filled(self.origin_px, 3.5, p().text_strong);
@@ -459,7 +461,8 @@ impl PointEdit {
             | Tool::Mirror
             | Tool::Array
             | Tool::Crease
-            | Tool::Sculpt => Mat4::from_translation(self.moved * weight),
+            | Tool::Sculpt
+            | Tool::Paint => Mat4::from_translation(self.moved * weight),
         }
     }
 
@@ -804,7 +807,8 @@ fn apply_component_drag(
         | Tool::Mirror
         | Tool::Array
         | Tool::Crease
-        | Tool::Sculpt => return,
+        | Tool::Sculpt
+        | Tool::Paint => return,
     }
     edit.apply(geo.tool, geo.axes[axis], scene, node);
 }
@@ -882,7 +886,8 @@ fn apply_drag(
         | Tool::Mirror
         | Tool::Array
         | Tool::Crease
-        | Tool::Sculpt => return,
+        | Tool::Sculpt
+        | Tool::Paint => return,
     }
     node.data.set_transform_at(&shown, keying.frame, keying.autokey);
 }

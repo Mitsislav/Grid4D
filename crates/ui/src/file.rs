@@ -1006,6 +1006,7 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
             let split = grid4d_geom::split_hard_edges(mesh.mesh(), mesh.topology(), &edges);
             data.kind = ObjectKind::polygon(MeshHandle::new(split));
         }
+        crate::painting::snapshot(&mut data, &evaluated, id);
         // A simulated object where the simulation put it.
         if let Some(world) = simulated.get(id) {
             let parent = node

@@ -321,6 +321,7 @@ impl OutlinerPanel {
                 | Tag::Protection { .. }
                 | Tag::Target { .. }
                 | Tag::Dynamics(_)
+                | Tag::VertexColour(_)
                 | Tag::VertexMap(_)
                 | Tag::Sculpt(_)
                 | Tag::CloneSelection(_) => None,

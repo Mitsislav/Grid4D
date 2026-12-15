@@ -49,6 +49,7 @@ pub enum Tag {
     /// `docs/reference/vertex-map.md`); an object may carry several, told
     /// apart by name.
     VertexMap(VertexMap),
+    VertexColour(VertexColour),
     /// A set of a Cloner's clones by number (step 18.4,
     /// `docs/reference/mograph-cloner-2.md`): effectors' Clone Selection
     /// layers name it.
@@ -101,6 +102,50 @@ impl VertexMap {
     }
 }
 
+/// Linear, unpremultiplied RGBA in polygon point order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VertexColour {
+    pub name: String,
+    pub values: grid4d_geom::chunked::Chunked<[f32; 4]>,
+}
+
+impl VertexColour {
+    pub const DEFAULT_NAME: &'static str = "Vertex Colour";
+
+    #[must_use]
+    pub fn white(count: usize) -> Self {
+        Self {
+            name: Self::DEFAULT_NAME.into(),
+            values: grid4d_geom::chunked::Chunked::filled(count, [1.; 4]),
+        }
+    }
+
+    #[must_use]
+    pub fn at(&self, point: usize) -> [f32; 4] {
+        self.values.get(point).copied().unwrap_or([1.; 4])
+    }
+
+    /// The subdivision order is original points, edge midpoints, then face centres.
+    pub fn refine(&mut self, mesh: &grid4d_geom::PolyMesh) {
+        let topology = grid4d_geom::Topology::build(mesh);
+        let average = |points: &[u32]| {
+            let sum = points
+                .iter()
+                .map(|&p| glam::Vec4::from_array(self.at(p as usize)))
+                .sum::<glam::Vec4>();
+            (sum / points.len().max(1) as f32).min(glam::Vec4::ONE).to_array()
+        };
+        let values: Vec<_> = self
+            .values
+            .iter()
+            .copied()
+            .chain(topology.edges().iter().map(|edge| average(edge)))
+            .chain(mesh.faces().map(average))
+            .collect();
+        self.values = values.as_slice().into();
+    }
+}
+
 /// The kinds of tag, for menus and icons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TagKind {
@@ -110,18 +155,20 @@ pub enum TagKind {
     Material,
     Dynamics,
     VertexMap,
+    VertexColour,
     CloneSelection,
     Sculpt,
 }
 
 impl TagKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Phong,
         Self::Protection,
         Self::Target,
         Self::Material,
         Self::Dynamics,
         Self::VertexMap,
+        Self::VertexColour,
         Self::CloneSelection,
         Self::Sculpt,
     ];
@@ -129,7 +176,10 @@ impl TagKind {
     /// An object may carry several of these.
     #[must_use]
     pub const fn repeats(self) -> bool {
-        matches!(self, Self::Material | Self::VertexMap | Self::CloneSelection)
+        matches!(
+            self,
+            Self::Material | Self::VertexColour | Self::VertexMap | Self::CloneSelection
+        )
     }
 
     #[must_use]
@@ -141,6 +191,7 @@ impl TagKind {
             Self::Material => "Material",
             Self::Dynamics => "Rigid Body",
             Self::VertexMap => "Vertex Map",
+            Self::VertexColour => VertexColour::DEFAULT_NAME,
             Self::CloneSelection => "Clone Selection",
             Self::Sculpt => "Sculpt",
         }
@@ -171,6 +222,7 @@ impl TagKind {
                 name: String::new(),
                 source: MapSource::Stored(None),
             }),
+            Self::VertexColour => Tag::VertexColour(Default::default()),
             Self::Sculpt => Tag::Sculpt(Default::default()),
             Self::CloneSelection => Tag::CloneSelection(CloneSelection {
                 name: String::new(),
@@ -190,6 +242,7 @@ impl Tag {
             Self::Material(_) => TagKind::Material,
             Self::Dynamics(_) => TagKind::Dynamics,
             Self::VertexMap(_) => TagKind::VertexMap,
+            Self::VertexColour(_) => TagKind::VertexColour,
             Self::CloneSelection(_) => TagKind::CloneSelection,
             Self::Sculpt(_) => TagKind::Sculpt,
         }
@@ -359,6 +412,7 @@ pub trait Tags {
     fn material_tags(&self) -> impl Iterator<Item = &MaterialTag>;
     /// Its Vertex Map named `name` (the first, if two share it).
     fn vertex_map(&self, name: &str) -> Option<&VertexMap>;
+    fn vertex_colour(&self, name: &str) -> Option<&VertexColour>;
     /// Its Clone Selection named `name` (the first, if two share it).
     fn clone_selection(&self, name: &str) -> Option<&CloneSelection>;
 }
@@ -385,6 +439,7 @@ impl Tags for [Tag] {
                 | Tag::Target { .. }
                 | Tag::Material(_)
                 | Tag::Dynamics(_)
+                | Tag::VertexColour(_)
                 | Tag::VertexMap(_)
                 | Tag::Sculpt(_)
                 | Tag::CloneSelection(_) => None,
@@ -416,6 +471,7 @@ impl Tags for [Tag] {
             | Tag::Target { .. }
             | Tag::Material(_)
             | Tag::Dynamics(_)
+            | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => p,
@@ -429,6 +485,7 @@ impl Tags for [Tag] {
             | Tag::Protection { .. }
             | Tag::Material(_)
             | Tag::Dynamics(_)
+            | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => None,
@@ -450,9 +507,17 @@ impl Tags for [Tag] {
             | Tag::Protection { .. }
             | Tag::Target { .. }
             | Tag::Dynamics(_)
+            | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => None,
+        })
+    }
+
+    fn vertex_colour(&self, name: &str) -> Option<&VertexColour> {
+        self.iter().find_map(|tag| match tag {
+            Tag::VertexColour(c) if !name.is_empty() && c.name == name => Some(c),
+            _ => None,
         })
     }
 
@@ -477,6 +542,7 @@ impl Tags for [Tag] {
             | Tag::Protection { .. }
             | Tag::Target { .. }
             | Tag::Dynamics(_)
+            | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => None,

@@ -27,13 +27,19 @@ Fill applies the colour to the selection, or the whole object if empty.
 
 ## Grid4D mapping and acceptance
 
-Use chunked RGBA arrays. Carry data with Rebuilt::carry. A missing named
+Use chunked RGBA arrays. Carry data with the point origins of `Rebuilt`.
+Points with no origin start white. A missing named
 tag leaves Base Color unchanged. The viewport fetches colours by vertex
 index from a storage buffer and the tracer interpolates at each hit.
 Exchange point colours with glTF COLOR_0 and OBJ vertex colour extensions.
 
-- [ ] Two tags can differ. Painting one leaves the other unchanged.
-- [ ] A shared point has the same colour at every UV seam corner.
-- [ ] Undo of a first stroke removes its new tag. Redo and reload agree.
-- [ ] Viewport and render agree on a coloured triangle. Check glTF RGBA
+Both renderers multiply the textured base colour by a blend from white
+to the interpolated RGB, using interpolated alpha as the blend weight.
+The [manual](../manual.md#1115-paint-vertex-colours) covers tag selection
+and the choice of a single layer for exchange.
+
+- [x] Two tags can differ. Painting one leaves the other unchanged.
+- [x] A shared point has the same colour at every UV seam corner.
+- [x] Undo of a first stroke removes its new tag. Redo and reload agree.
+- [x] Viewport and render agree on a coloured triangle. Check glTF RGBA
       and OBJ RGB round trips without requiring an extra vertex attribute.
