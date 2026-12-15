@@ -143,7 +143,22 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(66) {
+    match rng.below(72) {
+        71 => EditorCommand::FinishSculptBake,
+        70 => active.map_or(EditorCommand::MakeEditable, EditorCommand::BakeSculpt),
+        69 => EditorCommand::AddTag(TagKind::VertexMap.default_tag()),
+        68 => EditorCommand::AddTag(TagKind::VertexColour.default_tag()),
+        v @ (66 | 67) => {
+            editor.tag_selection = None;
+            editor.paint_weights = v == 67;
+            if editor.paint_weights {
+                editor.weight.weight = rng.below(101) as f32 / 100.;
+                EditorCommand::FillVertexWeights
+            } else {
+                editor.paint.rgba = [0.25, 0.5, 0.75, 1.];
+                EditorCommand::FillVertexColours
+            }
+        }
         65 => {
             use crate::sculpting::SculptOp;
             // A Sculpt tag command on a sculpted object (few levels: they grow fast).
@@ -154,7 +169,30 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
             }) else {
                 return EditorCommand::MakeEditable;
             };
-            let op = match rng.below(6) {
+            let map = doc
+                .scene
+                .get(node)
+                .unwrap()
+                .data
+                .tags
+                .iter()
+                .position(|t| t.kind() == TagKind::VertexMap);
+            use grid4d_geom::sculpt::MaskOp;
+            let op = match rng.below(16) {
+                6 => SculptOp::FromSelection,
+                7 => SculptOp::ToSelection,
+                8 => SculptOp::ToMap(map),
+                9 => map.map_or(SculptOp::ToMap(None), SculptOp::FromMap),
+                n @ 10..=15 => SculptOp::Mask(
+                    [
+                        MaskOp::Clear,
+                        MaskOp::Invert,
+                        MaskOp::Grow,
+                        MaskOp::Shrink,
+                        MaskOp::Blur,
+                        MaskOp::Sharpen,
+                    ][n - 10],
+                ),
                 0 if highest < 2 => SculptOp::Subdivide,
                 0 | 1 => SculptOp::RemoveHighestLevel,
                 2 => SculptOp::ApplyToBase,
@@ -692,6 +730,20 @@ fn check(doc: &Document, editor: &EditorState, states: &mut HashMap<u64, Snapsho
             doc.scene.contains(id),
             "{context}: a selected object is not in the document"
         );
+    }
+    for (_, node) in doc.scene.iter() {
+        if let Some(tag) = grid4d_scene::Tags::sculpt(node.data.tags.as_slice()) {
+            let ObjectKind::Polygon { mesh, .. } = &node.data.kind else {
+                panic!("{context}: Sculpt on a non-polygon")
+            };
+            assert!(
+                tag.fits(mesh),
+                "{context}: {} has {} points but Sculpt has {:?}",
+                node.data.name,
+                mesh.mesh().point_count(),
+                tag.masks.iter().map(|m| m.len()).collect::<Vec<_>>()
+            );
+        }
     }
     // The selected tag may outlive its object (an undo brings both back); it
     // is only ever read through `selected_tag`, which must check.

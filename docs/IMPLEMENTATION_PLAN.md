@@ -2381,4 +2381,8 @@ normals and signed displacement on a cancellable worker, with edge padding,
 embedded or linked textures and optional material assignment in one undo
 step. Step 19.7 adds named point colours, the Paint tool, material
 modulation in both renderers and glTF and OBJ colour exchange.
-Next is 19.8, weight painting and scripting.
+Step 19.8 adds stored Vertex Map painting with a live ramp and deformer
+feedback, script access to sculpt metadata and named point data, and
+random coverage of the phase's commands.
+Next is 19.9, the illustrated manual, walkthrough, acceptance checks,
+budget measurements and v1.5 release.

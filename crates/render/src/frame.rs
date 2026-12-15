@@ -326,6 +326,25 @@ impl GridPlane {
     }
 }
 
+/// Unlit samples on the editable mesh, expanded in face corner order.
+#[derive(Clone, Debug)]
+pub enum PaintPreview {
+    Colour(grid4d_scene::VertexColour),
+    Weights(grid4d_geom::chunked::Chunked<f32>),
+}
+
+impl PaintPreview {
+    fn at(&self, p: usize) -> [f32; 4] {
+        match self {
+            Self::Colour(c) => c.at(p),
+            Self::Weights(w) => {
+                let [r, g, b] = grid4d_eval::value_colour(w.get(p).copied().unwrap_or(0.));
+                [r, g, b, 1.]
+            }
+        }
+    }
+}
+
 /// Everything the GPU needs to draw one viewport frame. Owned by the UI, filled
 /// every frame from an [`EvaluatedScene`], consumed by
 /// [`ViewportRenderer::prepare`](crate::ViewportRenderer::prepare).
@@ -376,7 +395,7 @@ pub struct FrameData {
     batches: Vec<Batch>,
     batch_index: HashMap<BatchKey, usize>,
     /// Live paint snapshot, displayed without lighting or a material.
-    pub paint: Option<(NodeId, grid4d_scene::VertexColour)>,
+    pub paint: Option<(NodeId, PaintPreview)>,
     pub(crate) colours: Vec<[f32; 4]>,
     colour_offsets: HashMap<(NodeId, MaterialId), usize>,
     frame: u64,
@@ -873,6 +892,20 @@ mod tests {
         frame.extract(&evaluated(&doc), |_| false);
         assert_eq!(frame.shadow_light, Some((1, true)), "the second light, hard");
         assert_eq!(frame.bounds, None, "only markers: nothing to cover");
+    }
+
+    #[test]
+    fn paint_weights_follow_the_field_ramp_per_corner_including_missing_values() {
+        let mut doc = Document::new("Ramp");
+        let mesh = MeshHandle::new(grid4d_geom::primitives::plane(2., 2., 1, 1));
+        let id = doc.scene.insert(Node::new("Quad", ObjectKind::polygon(mesh.clone())));
+        let mut frame = FrameData::new();
+        frame.paint = Some((id, PaintPreview::Weights(vec![0., 0.5, 1.].into())));
+        frame.extract(&evaluated(&doc), |_| false);
+        for (i, &point) in mesh.mesh().corner_points().iter().enumerate() {
+            let [r, g, b] = grid4d_eval::value_colour([0., 0.5, 1., 0.][point as usize]);
+            assert_eq!(frame.colours[i], [r, g, b, 1.]);
+        }
     }
 
     #[test]

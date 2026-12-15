@@ -135,7 +135,9 @@ impl Document {
             }
             SceneEdit::SetData { id, data } => {
                 let node = self.scene.get(id).ok_or(SceneError::NodeNotFound)?;
-                if !sculpt_fits(&node.data, &data) {
+                if !sculpt_fits(&node.data, &data)
+                    || (self.takes.sculpted_elsewhere(id) && topology_changes(&node.data, &data))
+                {
                     return Err(SceneError::SculptedMesh);
                 }
                 let node = self.scene.get_mut(id).ok_or(SceneError::NodeNotFound)?;
@@ -210,13 +212,19 @@ fn sculpt_fits(old: &NodeData, new: &NodeData) -> bool {
     let ObjectKind::Polygon { mesh, .. } = &new.kind else {
         return false;
     };
-    if let (Some(_), ObjectKind::Polygon { mesh: before, .. }) = (old.tags.sculpt(), &old.kind)
-        && before.id() != mesh.id()
-        && (before.mesh().point_count() != mesh.mesh().point_count() || !before.mesh().same_faces(mesh.mesh()))
-    {
-        return false;
+    (old.tags.sculpt().is_none() || !topology_changes(old, new)) && tag.fits(mesh)
+}
+
+fn topology_changes(old: &NodeData, new: &NodeData) -> bool {
+    use crate::ObjectKind;
+    match (&old.kind, &new.kind) {
+        (ObjectKind::Polygon { mesh: before, .. }, ObjectKind::Polygon { mesh, .. }) => {
+            before.id() != mesh.id()
+                && (before.mesh().point_count() != mesh.mesh().point_count() || !before.mesh().same_faces(mesh.mesh()))
+        }
+        (ObjectKind::Polygon { .. }, _) => true,
+        _ => false,
     }
-    tag.fits(mesh)
 }
 
 #[cfg(test)]

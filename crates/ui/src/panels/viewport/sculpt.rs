@@ -1,4 +1,4 @@
-//! Working surface at the active edit level. Only a completed stroke reaches the document.
+//! Working surface at the active edit level. A weight stroke also drives live deformers.
 use std::sync::Arc;
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Response, TouchPhase, Ui};
@@ -26,6 +26,7 @@ struct Target {
 
 struct View<'a> {
     paint: Option<grid4d_geom::sculpt::Paint>,
+    weight: grid4d_geom::sculpt::WeightPaint,
     camera: &'a OrbitCamera,
     frames: &'a [Quat],
     level: usize,
@@ -90,13 +91,13 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn preview(&self) -> Option<(NodeId, grid4d_scene::VertexColour)> {
+    pub(super) fn preview(&self) -> Option<(NodeId, grid4d_render::PaintPreview)> {
         self.paint.as_ref().map(crate::painting::Stroke::preview)
     }
 
     fn new(target: &Target, tag: Option<&Sculpt>, painting: bool) -> Self {
         let mut surface = Surface::new(target.shown.mesh().clone());
-        if let Some(mask) = tag.and_then(|t| t.masks.get(target.level)) {
+        if !painting && let Some(mask) = tag.and_then(|t| t.masks.get(target.level)) {
             surface.load_mask(mask);
         }
         Self {
@@ -168,7 +169,25 @@ impl Session {
                         paint.mode = grid4d_geom::sculpt::PaintMode::Erase;
                     }
                     if let Some(stroke) = &mut self.paint {
-                        stroke.sampled |= surface.paint(at, dab, stamp, paint, &mut stroke.layer.values);
+                        use grid4d_geom::sculpt::WeightMode;
+                        stroke.sampled |= match &mut stroke.layer {
+                            grid4d_render::PaintPreview::Colour(c) => {
+                                surface.paint(at, dab, stamp, paint, &mut c.values)
+                            }
+                            grid4d_render::PaintPreview::Weights(values) => {
+                                let mut weight = view.weight;
+                                if modifiers.shift {
+                                    weight.mode = WeightMode::Smooth;
+                                } else if modifiers.ctrl {
+                                    weight.mode = match weight.mode {
+                                        WeightMode::Add => WeightMode::Subtract,
+                                        WeightMode::Subtract => WeightMode::Add,
+                                        other => other,
+                                    };
+                                }
+                                surface.paint_weights(at, dab, stamp, weight, values)
+                            }
+                        };
                     }
                 } else {
                     surface.apply(at, dab, stamp, |i| view.contribution(i));
@@ -304,34 +323,43 @@ impl ViewportPanel {
         if !painting && tag.is_some_and(|t| t.level(SculptLevel::Edit) != level) {
             return None;
         }
+        let weights = painting && editor.paints_weights(doc);
+        let deformed = self.evaluated.deformed(id);
         if doc.scene.is_locked(id)
-            || original.id() != base.id()
-            || mesh == base.id()
-            || self.evaluated.deformed(id).is_some()
+            || (!weights && (original.id() != base.id() || mesh == base.id() || deformed.is_some()))
             || !components.hidden().polygons.is_empty()
             || (!painting && !components.state().hard.is_empty())
             || !node.world.inverse().is_finite()
         {
             return None;
         }
+        let shown = if weights {
+            deformed.or_else(|| self.evaluated.sculpted(id)).unwrap_or(base)
+        } else if painting {
+            self.evaluated.sculpted(id).unwrap_or(base)
+        } else {
+            self.evaluated.mesh(mesh)?
+        };
+        if painting && shown.mesh().point_count() != original.mesh().point_count() {
+            return None;
+        }
         Some(Target {
             id,
             base: base.clone(),
             level,
-            shown: if painting {
-                self.evaluated.sculpted(id).unwrap_or(base).clone()
-            } else {
-                self.evaluated.mesh(mesh)?.clone()
-            },
+            shown: shown.clone(),
             shading: node.drawable?.shading,
             world: node.world,
         })
     }
 
-    pub(super) fn pause_sculpt(&mut self) {
+    pub(super) fn pause_sculpt(&mut self, doc: &mut Document) {
         if let Some(session) = &mut self.sculpt {
             session.cursor = None;
             if session.active {
+                if let Some(stroke) = session.paint.take() {
+                    stroke.cancel(doc);
+                }
                 session.finish(true);
             }
             if !session.surface.corner_pages().is_empty() || !session.surface.point_pages().is_empty() {
@@ -343,8 +371,8 @@ impl ViewportPanel {
         }
     }
 
-    pub(super) fn end_sculpt(&mut self) {
-        self.pause_sculpt();
+    pub(super) fn end_sculpt(&mut self, doc: &mut Document) {
+        self.pause_sculpt(doc);
         if self.sculpt.take().is_some()
             && let Some(gpu) = &mut self.gpu
         {
@@ -374,13 +402,22 @@ impl ViewportPanel {
             .sculpt_target(doc, editor)
             .filter(|_| !painting || stroke.is_some())
         else {
-            self.end_sculpt();
+            self.end_sculpt(doc);
             return true;
         };
+        // Keep the hit surface and peak influence history stable while a
+        // live deformer moves the painted points. Refresh on the next press.
         if self.sculpt.as_ref().is_some_and(|s| {
-            s.source.id() != target.shown.id() || s.shading != target.shading || s.painting != painting
+            let same_stroke = s
+                .paint
+                .as_ref()
+                .is_some_and(|p| stroke.as_ref().is_some_and(|t| p.matches(t)));
+            (s.source.id() != target.shown.id() && !same_stroke)
+                || (s.paint.is_some() && !same_stroke)
+                || s.shading != target.shading
+                || s.painting != painting
         }) {
-            self.end_sculpt();
+            self.end_sculpt(doc);
         }
         let tag = doc.scene.get(target.id).and_then(|n| n.data.tags.sculpt());
         let session = self
@@ -397,11 +434,12 @@ impl ViewportPanel {
             .and_then(|key| key.find(textures))
             .and_then(|id| editor.textures.stamp(id, textures.get(id)?));
         if stamp_key.is_some() && stamp.is_none() {
-            self.pause_sculpt();
+            self.pause_sculpt(doc);
             return true;
         }
         let view = View {
             paint: painting.then_some(editor.paint),
+            weight: editor.weight,
             camera: &self.camera,
             frames: self.evaluated.sculpt_frames(target.id),
             level: target.level,
@@ -457,13 +495,14 @@ impl ViewportPanel {
                     _ => continue,
                 };
                 if press
+                    && !session.active
                     && !mods.alt
                     && rect.contains(pos)
                     && (response.contains_pointer() || response.is_pointer_button_down_on())
                 {
                     session.active = view.hit(&session.surface, pos).is_some();
-                    if session.active {
-                        session.paint = stroke.as_ref().map(crate::painting::Target::start);
+                    if session.active && painting {
+                        session.paint = crate::painting::Target::find(doc, editor).map(|target| target.start());
                     }
                 }
                 if session.active {
@@ -485,12 +524,19 @@ impl ViewportPanel {
                 .radius;
             Some((pos, if settings.world_units { radius / pixel } else { radius }))
         });
+        if !cancel && let Some(stroke) = &mut session.paint {
+            stroke.publish(doc);
+        }
         let mut adopted = None;
         if session.active && (released || cancel) {
             let frames = self.evaluated.sculpt_frames(target.id);
             if painting {
-                if !cancel && let Some(stroke) = session.paint.take().filter(|s| s.sampled) {
-                    stroke.commit(doc, editor);
+                if let Some(stroke) = session.paint.take() {
+                    if cancel {
+                        stroke.cancel(doc);
+                    } else {
+                        stroke.commit(doc, editor);
+                    }
                 }
                 ui.ctx().request_repaint();
             } else if !cancel && let Some((tag, mesh)) = session.commit(doc, editor, &target, frames) {

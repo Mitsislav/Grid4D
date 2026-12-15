@@ -960,6 +960,8 @@ pub struct EditorState {
     pub mode: EditMode,
     pub sculpt: grid4d_geom::sculpt::Settings,
     pub paint: grid4d_geom::sculpt::Paint,
+    pub paint_weights: bool,
+    pub weight: grid4d_geom::sculpt::WeightPaint,
     pub brushes: crate::brushes::BrushBank,
     pub bake: crate::baking::Bake,
     pub selection_settings: SelectionSettings,
@@ -1069,6 +1071,15 @@ pub struct EditorState {
 }
 
 impl EditorState {
+    pub(crate) fn paints_weights(&self, doc: &grid4d_scene::Document) -> bool {
+        use grid4d_scene::TagKind;
+        match self.selected_tag(doc).map(|(tag, _)| tag.kind) {
+            Some(TagKind::VertexMap) => true,
+            Some(TagKind::VertexColour) => false,
+            _ => self.paint_weights,
+        }
+    }
+
     /// The selected tag and its index in its object's tags, if it is still there
     /// and its object is the active one.
     #[must_use]
@@ -1091,6 +1102,8 @@ impl Default for EditorState {
             mode: EditMode::Model,
             sculpt: Default::default(),
             paint: Default::default(),
+            paint_weights: false,
+            weight: Default::default(),
             bake: Default::default(),
             brushes: Default::default(),
             selection_settings: SelectionSettings::default(),

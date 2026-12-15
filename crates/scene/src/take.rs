@@ -240,6 +240,23 @@ impl Takes {
         self.order.iter().filter_map(|&id| self.table.get(id).map(|t| (id, t)))
     }
 
+    /// Editable geometry is shared. A Sculpt tag in Main or an inactive
+    /// take still depends on the same point numbers and faces.
+    #[must_use]
+    pub fn sculpted_elsewhere(&self, id: NodeId) -> bool {
+        use crate::Tags;
+        let has_tag = |objects: &ObjectOverrides| {
+            matches!(
+                get_override(objects, id, OverrideGroup::Tags),
+                Some(Override::Tags(tags)) if tags.sculpt().is_some()
+            )
+        };
+        has_tag(self.main())
+            || self
+                .iter()
+                .any(|(take, t)| Some(take) != self.active() && has_tag(&t.objects))
+    }
+
     /// Appends `take` (not made active).
     pub fn insert(&mut self, take: Take) -> TakeId {
         let id = self.table.insert(take);
@@ -363,6 +380,35 @@ mod tests {
             step.insert(0, recorded);
         }
         step
+    }
+
+    #[test]
+    fn weight_tag_overrides_cannot_expose_an_invalid_sculpt_after_switching() {
+        use crate::{MeshHandle, Node, SceneError, Sculpt, Tag, TagKind, Tags};
+        let mut doc = Document::new("Shared");
+        let plane = |n| ObjectKind::polygon(MeshHandle::new(grid4d_geom::primitives::plane(2., 2., n, n)));
+        let id = doc.scene.insert(Node::new("Plane", plane(1)));
+        let take = doc.takes.insert(Take::new("Detail"));
+        doc.switch_take(Some(take));
+        let mut data = doc.scene.get(id).unwrap().data.clone();
+        data.tags.push(Tag::Sculpt(Sculpt::zero(4).into()));
+        edit(&mut doc, SceneEdit::SetData { id, data });
+        doc.switch_take(None);
+        let mut data = doc.scene.get(id).unwrap().data.clone();
+        assert!(data.tags.sculpt().is_none());
+        data.tags.push(TagKind::VertexMap.default_tag());
+        edit(&mut doc, SceneEdit::SetData { id, data: data.clone() });
+        data.kind = plane(2);
+        assert_eq!(
+            doc.apply(SceneEdit::SetData { id, data }),
+            Err(SceneError::SculptedMesh)
+        );
+        doc.switch_take(Some(take));
+        let data = &doc.scene.get(id).unwrap().data;
+        let ObjectKind::Polygon { mesh, .. } = &data.kind else {
+            panic!()
+        };
+        assert!(data.tags.sculpt().unwrap().fits(mesh));
     }
 
     #[test]

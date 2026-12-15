@@ -254,7 +254,7 @@ What a command can read, through `Context`:
 | `context.selection` | the selected objects, in the order they were selected |
 | `context.active` | the active object (usually the one selected last) |
 | `context.frame` | the current frame |
-| `context.mesh(id)` | an object's shape in its own space at the frame — a primitive's, a polygon object's, a generator's result or a plugin's mesh (not deformed) |
+| `context.mesh(id)` | an object's shape in its own space at the frame — a primitive's, a polygon object's at the Sculpt View level, a generator's result or a plugin's mesh, before deformers |
 | `context.world_matrix(id)` | an object's placement in the world at the frame |
 
 What it can return, in `Changes` (applied in order):

@@ -110,6 +110,12 @@ impl<T: Clone> Chunked<T> {
     }
 }
 
+impl<T: Clone> From<Vec<T>> for Chunked<T> {
+    fn from(values: Vec<T>) -> Self {
+        values.as_slice().into()
+    }
+}
+
 impl<T: Clone> From<&[T]> for Chunked<T> {
     fn from(values: &[T]) -> Self {
         Self {

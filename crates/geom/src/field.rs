@@ -1042,7 +1042,7 @@ pub enum ResolvedSource {
     Modifier(Modifier),
     /// A weight per point by its number (a stored Vertex Map; 0 past its
     /// end).
-    Weights(Arc<[f32]>),
+    Weights(crate::chunked::Chunked<f32>),
     /// Another list (a Vertex Map made by fields), with the matrix from the
     /// sampled space into its own.
     List(Arc<[Resolved]>, Option<Mat4>),
@@ -1670,7 +1670,7 @@ mod tests {
     #[test]
     fn weights_and_nested_lists_are_layers() {
         let weights = Resolved {
-            source: ResolvedSource::Weights(Arc::from([0.25f32, 2.0, f32::NAN])),
+            source: ResolvedSource::Weights(vec![0.25f32, 2.0, f32::NAN].into()),
             blend: Blend::Normal,
             opacity: 1.0,
         };

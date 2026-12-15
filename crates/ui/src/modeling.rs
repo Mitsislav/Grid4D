@@ -540,7 +540,7 @@ pub(crate) fn apply_map(data: &NodeData, index: usize, op: MapOp) -> Option<Node
         return None;
     };
     let count = mesh.mesh().point_count();
-    let weight = |p: usize| weights.as_deref().and_then(|w| w.get(p).copied()).unwrap_or(0.0);
+    let weight = |p: usize| weights.as_ref().and_then(|w| w.get(p).copied()).unwrap_or(0.0);
     let mut out = data.clone();
     match op {
         MapOp::SelectByWeight(threshold) => {
@@ -731,7 +731,11 @@ mod tests {
             panic!("the map")
         };
         for (p, &o) in origins.iter().enumerate() {
-            assert_eq!(carried[p], weights[o as usize], "point {p} from {o}");
+            assert_eq!(
+                carried.get(p).copied().unwrap(),
+                weights[o as usize],
+                "point {p} from {o}"
+            );
         }
         // Select by Weight, Invert, Clear.
         let selected = apply_map(&data, 0, MapOp::SelectByWeight(0.5)).unwrap();

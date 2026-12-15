@@ -1601,10 +1601,11 @@ Rename the active layer in **Layer Name**. **Remove Sculpt Layer** removes the
 active layer; Base stays. **Enabled** turns the whole tag off and shows
 the original mesh.
 
-While an object has a Sculpt tag its faces cannot change: Delete, Melt,
-cuts, Extrude, Bridge, Weld, Optimize and the Polygon Pen are refused with
-a message. Moving points, selections and the other tags still work. Bake a
-level to an object, or remove the tag, to model the faces again. Press
+An object's faces are shared by all Takes. A Sculpt tag in any Take,
+including Main, locks the faces. Grid4D blocks Delete, Melt, cuts,
+Extrude, Bridge, Weld, Optimize and the Polygon Pen. Moving points,
+selections and the other tags still work. To model the faces again,
+bake a level to a new object or remove the tag from each Take. Press
 **C** (**Make Editable**) to turn a sculpted object into plain polygons at
 its Render Level.
 
@@ -1697,6 +1698,35 @@ RGB after each vertex position and imports it with full alpha. Export
 uses the layer named by the material or, when the field is empty, the
 first colour tag. Import links the colours to a material automatically.
 Keep a Grid4D document to preserve every named layer.
+
+### 11.16 Paint vertex weights
+
+Select an unlocked polygon object with all faces visible. Choose **Mesh ▸
+Paint** and switch to **Vertex Map** in the Attribute Manager's **Tool**
+view. You can also click a Vertex Map tag to target it directly. With
+several maps, select the one you want. If a map uses Fields, choose
+**Add Stored Map** to keep its field list intact and paint a separate map.
+
+1. Choose **Add** and leave **Weight** at 100% to start. Drag on the
+   object. The first change creates a map if needed, with untouched points
+   at zero. Blue means zero influence and yellow means full influence.
+2. **Add** and **Subtract** increase or decrease the weight, stopping at
+   100% and 0%. **Ctrl** swaps the two. **Replace** moves towards the
+   chosen weight. At 50% strength, one full-pressure dab at the centre
+   moves a zero weight halfway towards the target. **Smooth** or **Shift**
+   blends towards the average of neighbouring points.
+3. **Fill** sets selected points to the chosen weight in one step. With
+   no points selected it sets every point. Brush strength has no effect
+   on Fill.
+4. To see the effect on a Bend, add a **Vertex Map** layer to the Bend's
+   Fields and enter the name of the painted map. The shape updates as
+   you drag. **Esc** restores the map and shape. A finished stroke takes
+   one Undo, including any map it created.
+
+Spacing, pen pressure, stamps, falloff and mirror planes work as for
+colour painting. The brush follows the surface as it was at the start
+of each stroke. Paint works at level 0. Use **Bake Level to Object** to
+paint additional points from a finer sculpt level.
 
 ## 12. Generators: Subdivision Surface, Boolean, Symmetry, Instance, Join and Reduce
 

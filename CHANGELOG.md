@@ -9,6 +9,10 @@ may grow in a minor version and change only in a major one.
 
 ### Added
 
+- Paint stored Vertex Maps with live deformer feedback, a blue-to-yellow
+  preview and a selection fill. Scripts can inspect sculpt levels and
+  layers and read or set named point weights and colours.
+
 - Paint linear RGBA colours on polygon points, fill a selection and
   multiply a material's Base Color by a named Vertex Colour tag.
   Exchange these colours with glTF (RGBA) and OBJ (RGB).

@@ -1264,7 +1264,17 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
             .color(p().text_strong),
     );
     section_heading(ui, "Options");
+    let mut weights = editor.paints_weights(doc);
     let target = if tool == Tool::Paint {
+        let was_weights = weights;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut weights, false, tr("Vertex Colour"));
+            ui.selectable_value(&mut weights, true, tr("Vertex Map"));
+        });
+        if weights != was_weights {
+            editor.tag_selection = None;
+            editor.paint_weights = weights;
+        }
         crate::painting::Target::find(doc, editor)
     } else {
         None
@@ -1483,25 +1493,58 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
                 use grid4d_geom::{sculpt::Brush, soft::Falloff};
                 let mut selected = editor.sculpt.brush;
                 if editor.tool == Tool::Paint {
-                    use grid4d_geom::sculpt::PaintMode;
-                    attr_label(ui, "Vertex Colour", LABEL_WIDTH);
-                    ui.label(target.as_ref().map_or_else(
-                        || tr("Select a polygon object and a Vertex Colour tag"),
-                        crate::painting::Target::name,
-                    ));
-                    ui.end_row();
-                    choice_row(ui, "Mode", &mut editor.paint.mode, &PaintMode::ALL, |v| tr(v.label()));
-                    attr_label(ui, "Colour", LABEL_WIDTH);
-                    let [r, g, b, a] = editor.paint.rgba;
-                    let mut rgb = [r, g, b];
-                    if widgets::colour_button(ui, &mut rgb).changed() {
-                        editor.paint.rgba = [rgb[0], rgb[1], rgb[2], a];
+                    if weights {
+                        use grid4d_geom::sculpt::WeightMode;
+                        attr_label(ui, "Vertex Map", LABEL_WIDTH);
+                        ui.label(target.as_ref().map_or_else(
+                            || tr("Field maps are read only. Select a stored map or add one."),
+                            crate::painting::Target::name,
+                        ));
+                        ui.end_row();
+                        if target.is_none()
+                            && editor.selection.active().is_some_and(|id| {
+                                !doc.scene.is_locked(id)
+                                    && doc
+                                        .scene
+                                        .get(id)
+                                        .is_some_and(|n| matches!(n.data.kind, ObjectKind::Polygon { .. }))
+                            })
+                        {
+                            ui.label("");
+                            if ui.button(tr("Add Stored Map")).clicked() {
+                                editor
+                                    .commands
+                                    .push(EditorCommand::AddTag(TagKind::VertexMap.default_tag()));
+                            }
+                            ui.end_row();
+                        }
+                        choice_row(ui, "Mode", &mut editor.weight.mode, &WeightMode::ALL, |v| tr(v.label()));
+                        fraction_row(ui, "Weight", &mut editor.weight.weight);
+                    } else {
+                        use grid4d_geom::sculpt::PaintMode;
+                        attr_label(ui, "Vertex Colour", LABEL_WIDTH);
+                        ui.label(target.as_ref().map_or_else(
+                            || tr("Select a polygon object and a Vertex Colour tag"),
+                            crate::painting::Target::name,
+                        ));
+                        ui.end_row();
+                        choice_row(ui, "Mode", &mut editor.paint.mode, &PaintMode::ALL, |v| tr(v.label()));
+                        attr_label(ui, "Colour", LABEL_WIDTH);
+                        let [r, g, b, a] = editor.paint.rgba;
+                        let mut rgb = [r, g, b];
+                        if widgets::colour_button(ui, &mut rgb).changed() {
+                            editor.paint.rgba = [rgb[0], rgb[1], rgb[2], a];
+                        }
+                        ui.end_row();
+                        fraction_row(ui, "Alpha", &mut editor.paint.rgba[3]);
                     }
-                    ui.end_row();
-                    fraction_row(ui, "Alpha", &mut editor.paint.rgba[3]);
                     ui.label("");
                     if ui.add_enabled(target.is_some(), Button::new(tr("Fill"))).clicked() {
-                        editor.commands.push(EditorCommand::FillVertexColours);
+                        editor.commands.push(if weights {
+                            EditorCommand::FillVertexWeights
+                        } else {
+                            EditorCommand::FillVertexColours
+                        });
                     }
                     ui.end_row();
                 } else {
@@ -3714,7 +3757,7 @@ fn vertex_map_rows(ui: &mut Ui, map: &mut grid4d_scene::VertexMap) {
     }
     if let MapSource::Stored(weights) = &map.source {
         let (count, set) = weights
-            .as_deref()
+            .as_ref()
             .map_or((0, 0), |w| (w.len(), w.iter().filter(|&&v| v > 0.0).count()));
         attr_label(ui, "Weights", LABEL_WIDTH);
         ui.label(trf("{0} points, {1} above 0", &[&count, &set]));

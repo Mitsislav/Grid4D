@@ -1662,7 +1662,7 @@ fn inside(mesh: &MeshHandle, to_mesh: Mat4, point: Vec3) -> bool {
 }
 
 /// A field value's preview colour: blue at 0 to yellow at 1 (linear RGB).
-fn value_colour(value: f32) -> [f32; 3] {
+pub fn value_colour(value: f32) -> [f32; 3] {
     let v = value.clamp(0.0, 1.0);
     let (low, high) = ([0.05, 0.12, 0.75], [1.0, 0.85, 0.1]);
     [0, 1, 2].map(|i| low[i] + (high[i] - low[i]) * v)
@@ -6147,6 +6147,25 @@ mod tests {
             let want = if weights[p] > 0.5 { bent[p] } else { mesh.points()[p] };
             assert!(shown[p].distance(want) < 1e-3, "point {p}");
         }
+        // The same stored input via a field-driven map, then the next dab.
+        let fields = doc.scene.get(bend).unwrap().data.fields.clone();
+        doc.scene
+            .get_mut(plane)
+            .unwrap()
+            .data
+            .tags
+            .push(Tag::VertexMap(VertexMap {
+                name: "Driven".into(),
+                source: MapSource::Fields(fields),
+            }));
+        doc.scene.get_mut(bend).unwrap().data.fields.layers[0].source = LayerSource::Map("Driven".into());
+        eval.update(&doc.scene);
+        assert_eq!(eval.deformed(plane).unwrap().mesh().points(), shown);
+        if let Tag::VertexMap(m) = &mut doc.scene.get_mut(plane).unwrap().data.tags[0] {
+            m.source = MapSource::Stored(None);
+        }
+        eval.update(&doc.scene);
+        assert_eq!(eval.deformed(plane).unwrap().mesh().points(), mesh.points());
         // A name the object has no map of: everywhere.
         if let Some(LayerSource::Map(name)) = doc
             .scene

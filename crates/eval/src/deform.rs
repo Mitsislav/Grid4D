@@ -480,17 +480,27 @@ impl Weighting {
                 continue;
             };
             layer.source = match &map.source {
-                MapSource::Stored(weights) => ResolvedSource::Weights(weights.clone().unwrap_or_else(|| Arc::from([]))),
+                MapSource::Stored(weights) => ResolvedSource::Weights(weights.clone().unwrap_or_default()),
                 MapSource::Fields(list) => {
                     let mut inner = Vec::new();
+                    let mut inputs = Vec::new();
                     resolve_layers(
                         object.scene,
                         list,
                         (world, object.frame, object.pictures),
                         |id| object.scene.world_matrix_at(id, object.frame),
                         &mut inner,
-                        None,
+                        Some(&mut inputs),
                     );
+                    // A field-made map may read painted weights. Only follow
+                    // stored inputs so a reference cycle cannot recurse.
+                    for (index, input) in inputs {
+                        if let Some(map) = object.tags.vertex_map(&input)
+                            && let MapSource::Stored(values) = &map.source
+                        {
+                            inner[index].source = ResolvedSource::Weights(values.clone().unwrap_or_default());
+                        }
+                    }
                     // Placed in the object's space by `Link::new`.
                     ResolvedSource::List(inner.into(), None)
                 }

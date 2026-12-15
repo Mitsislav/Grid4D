@@ -145,6 +145,9 @@ error.
 | `layer` | the name of its layer, or `""`; set it to a layer's name, or `""` for none |
 | `get(name)` | a parameter's value (below) |
 | `set(name, value)` | changes a parameter |
+| `get("Sculpt")` | a snapshot of the Sculpt tag, or `()` if absent |
+| `get(kind, name, point)` | a stored weight or linear RGBA array |
+| `set(kind, name, point, value)` | paints one point, creating the named stored tag if needed |
 
 Objects can be compared with `==` and `!=`, and printed (`Cube (Cube)`).
 
@@ -185,6 +188,32 @@ let gear = create("Gear");
 gear.set("Teeth", 24);
 gear.set("Tooth Width", 30);     // percent
 gear.position = [400, 0, 0];
+```
+
+### Sculpt layers and paint
+
+On a polygon object, `get("Sculpt")` returns a map with `enabled`, `edit`,
+`view`, `render` and the zero-based active layer index `active`.
+`levels` lists the point count at each level, starting at zero.
+Each entry in `layers` has `name`, `enabled` and `strength`.
+
+Use the exact tag name and a zero-based point index on the base mesh.
+`"Vertex Map"` takes a number from 0 to 1. `"Vertex Colour"` takes
+three or four linear channels in that range. The default alpha is 1.
+New maps start at zero and new colours at opaque white. A field-driven
+map has no stored values and rejects both operations.
+
+```rhai
+let plane = find("Paint Plane");
+if plane != () {
+    let sculpt = plane.get("Sculpt");
+    if sculpt != () {
+        print(sculpt.layers[sculpt.active].name);
+    }
+    plane.set("Vertex Map", "Jaw", 0, 0.75);
+    plane.set("Vertex Colour", "Skin", 0, [1, 0.5, 0, 1]);
+    print(plane.get("Vertex Map", "Jaw", 0));
+}
 ```
 
 ## Examples
@@ -377,6 +406,7 @@ Grid4D's own messages:
 
 ## What scripts cannot do (yet)
 
-Set keys or animate; create materials, layers or tags; read deformed shapes
-or meshes' points; run every frame (expressions); ask for input. The
+Scripts cannot set keys, create materials, layers or tags other than
+paint tags, read deformed shapes or point positions, run every frame
+as expressions or ask for input. The
 [implementation plan](IMPLEMENTATION_PLAN.md) lists what is planned.

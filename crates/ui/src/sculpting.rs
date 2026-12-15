@@ -198,7 +198,7 @@ pub(crate) fn apply(data: &NodeData, op: SculptOp) -> Result<Option<Outcome>, &'
         }
         SculptOp::ToMap(destination) => {
             let mut changed = data.clone();
-            let source = MapSource::Stored(Some(tag.masks[0].iter().copied().collect()));
+            let source = MapSource::Stored(Some(tag.masks[0].clone()));
             if let Some(i) = destination {
                 let Some(Tag::VertexMap(map)) = changed.tags.get_mut(i) else {
                     return Ok(None);

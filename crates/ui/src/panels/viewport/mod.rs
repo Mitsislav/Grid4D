@@ -690,7 +690,7 @@ impl ViewportPanel {
             None
         };
         if target.is_none() {
-            self.end_sculpt();
+            self.end_sculpt(doc);
         }
         self.evaluated.set_sculpt_target(target);
         self.evaluated
@@ -877,7 +877,7 @@ impl ViewportPanel {
                 self.pick_on_click(ui, &response, rect, editor);
             }
         } else if matches!(editor.tool, Tool::Sculpt | Tool::Paint) {
-            self.pause_sculpt();
+            self.pause_sculpt(doc);
         }
         self.context_menu(&response, editor);
 
@@ -924,6 +924,12 @@ impl ViewportPanel {
             let alt = ui.input(|i| i.modifiers.alt);
             editor.status_hint = Some(match (alt, editor.mode.component()) {
                 (true, _) => NAV_HINT,
+                (false, _) if editor.tool == Tool::Paint && editor.paints_weights(doc) && self.sculpt.is_none() => {
+                    key("Choose a stored Vertex Map on an unlocked polygon object without hidden faces")
+                }
+                (false, _) if editor.tool == Tool::Paint && editor.paints_weights(doc) => {
+                    key("Paint weights · Shift smooths · Ctrl swaps Add and Subtract · Esc cancels")
+                }
                 (false, _) if editor.tool == Tool::Paint && self.sculpt.is_none() => {
                     key("Select an unlocked polygon object without deformers or hidden faces and choose the colour tag")
                 }
@@ -1994,6 +2000,120 @@ mod tests {
             .unwrap();
         assert!((layer.at(12)[0] - 0.2).abs() < 0.001);
         assert_eq!(layer.at(0), [1.; 4]);
+        let after = grid4d_io::to_bytes(&h.doc).unwrap();
+        assert_eq!(
+            grid4d_io::to_bytes(&grid4d_io::from_bytes(&after).unwrap()).unwrap(),
+            after
+        );
+        h.editor.commands.push(EditorCommand::Undo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.editor.commands.push(EditorCommand::Redo);
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), after);
+    }
+
+    #[test]
+    fn paint_weights_reach_bend_while_held_and_escape_restores_the_shape() {
+        use grid4d_geom::field::{Blend, FieldLayer, LayerSource};
+        use grid4d_scene::{MapSource, MeshHandle, Node, Tag, Tags, VertexMap};
+        let mut h = Harness::new();
+        h.doc = Document::new("Live weights");
+        let mesh = MeshHandle::new(grid4d_geom::primitives::plane(200., 200., 4, 4));
+        let mut node = Node::new("Plane", ObjectKind::polygon(mesh.clone()));
+        node.data.tags.push(Tag::VertexMap(VertexMap {
+            name: "Jaw".into(),
+            source: MapSource::Stored(None),
+        }));
+        let id = h.doc.scene.insert(node);
+        let mut bend = Node::new(
+            "Bend",
+            ObjectKind::Bend(grid4d_geom::deform::Bend {
+                size: Vec3::splat(400.),
+                strength: 1.5,
+                mode: grid4d_geom::deform::DeformerMode::Unlimited,
+                ..Default::default()
+            }),
+        );
+        bend.data
+            .fields
+            .layers
+            .push(FieldLayer::new(LayerSource::Map("Jaw".into()), Blend::Normal));
+        h.doc.scene.insert_child(id, bend).unwrap();
+        h.editor.selection.set_single(id);
+        h.editor.tag_selection = crate::TagRef::at(id, &h.doc.scene.get(id).unwrap().data.tags, 0);
+        h.editor.tool = Tool::Paint;
+        h.editor.sculpt.world_units = true;
+        h.editor.sculpt.radius = 1000.;
+        h.editor.sculpt.strength = 1.;
+        h.frame(vec![]);
+        let pos = h.viewport.screen_position(Vec3::ZERO).unwrap();
+        let before = grid4d_io::to_bytes(&h.doc).unwrap();
+        let points = |h: &Harness| h.viewport.evaluated.deformed(id).unwrap().mesh().points().to_vec();
+        assert_eq!(points(&h), mesh.mesh().points());
+        h.frame(vec![Event::PointerMoved(pos), Harness::button(pos, true)]);
+        assert!(
+            h.doc
+                .scene
+                .get(id)
+                .unwrap()
+                .data
+                .tags
+                .vertex_map("Jaw")
+                .unwrap()
+                .weight(12)
+                > 0.99
+        );
+        assert_ne!(points(&h), mesh.mesh().points());
+        h.frame(vec![]);
+        assert_ne!(points(&h), mesh.mesh().points());
+        h.frame(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        assert_eq!(points(&h), mesh.mesh().points());
+        assert_eq!(h.editor.history.undo_len(), 0);
+    }
+
+    #[test]
+    fn paint_weights_create_on_change_only_and_round_trip_as_one_edit() {
+        use grid4d_scene::{MeshHandle, Node, Tags, VertexMap};
+        let mut h = Harness::new();
+        h.doc = Document::new("Paint");
+        let mesh = MeshHandle::new(grid4d_geom::primitives::plane(200., 200., 4, 4));
+        let id = h.doc.scene.insert(Node::new("Plane", ObjectKind::polygon(mesh)));
+        h.editor.selection.set_single(id);
+        h.editor.tool = Tool::Paint;
+        h.editor.paint_weights = true;
+        h.editor.sculpt.strength = 1.;
+        h.frame(vec![]);
+        let pos = h.viewport.screen_position(Vec3::ZERO).unwrap();
+        let press = || vec![Event::PointerMoved(pos), Harness::button(pos, true)];
+        let before = grid4d_io::to_bytes(&h.doc).unwrap();
+        h.editor.weight.mode = grid4d_geom::sculpt::WeightMode::Subtract;
+        h.frame(press());
+        h.frame(vec![Harness::button(pos, false)]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.editor.weight.mode = grid4d_geom::sculpt::WeightMode::Add;
+        h.frame(press());
+        let next = h.viewport.screen_position(Vec3::X * 50.).unwrap();
+        h.frame(vec![Event::PointerMoved(next)]);
+        h.frame(vec![Harness::button(next, false)]);
+        assert_eq!(h.editor.history.undo_len(), 1);
+        let map = h
+            .doc
+            .scene
+            .get(id)
+            .unwrap()
+            .data
+            .tags
+            .vertex_map(VertexMap::DEFAULT_NAME)
+            .unwrap();
+        assert!(map.weight(12) > 0.99 && map.weight(13) > 0.);
         let after = grid4d_io::to_bytes(&h.doc).unwrap();
         assert_eq!(
             grid4d_io::to_bytes(&grid4d_io::from_bytes(&after).unwrap()).unwrap(),

@@ -187,3 +187,48 @@ fn parameters_placement_hierarchy_materials_by_name() {
         assert!(script(&outcome.document, wrong).is_err(), "{wrong}");
     }
 }
+
+#[test]
+fn sculpt_script_reads_layers_and_edits_named_point_data_reversibly() {
+    use grid4d_scene::{MapSource, Sculpt, Tag, VertexMap};
+    let mut doc = Document::new("Paint");
+    let mut node = Node::new(
+        "Plane",
+        ObjectKind::polygon(MeshHandle::new(grid4d_geom::primitives::plane(2., 2., 1, 1))),
+    );
+    node.data.tags.push(Tag::Sculpt(Sculpt::zero(4).into()));
+    node.data.tags.push(Tag::VertexMap(VertexMap {
+        name: "Driven".into(),
+        source: MapSource::Fields(Default::default()),
+    }));
+    let id = doc.scene.insert(node);
+    let mut out = script(
+        &doc,
+        r#"
+        let o=find("Plane");
+        let s=o.get("Sculpt");
+        print(s.levels[0]);
+        print(s.layers[s.active].name);
+        o.set("Vertex Map","Jaw",2,0.75);
+        o.set("Vertex Colour","Skin",1,[1,0.5,0,0.25]);
+        print(o.get("Vertex Map","Jaw",2));
+        print(o.get("Vertex Colour","Skin",1)[3]);
+    "#,
+    )
+    .unwrap();
+    assert_eq!(out.output, ["4", "Base", "0.75", "0.25"]);
+    for inverse in out.inverses {
+        out.document.apply(inverse).unwrap();
+    }
+    assert_eq!(
+        out.document.scene.get(id).unwrap().data,
+        doc.scene.get(id).unwrap().data
+    );
+    for line in [
+        r#"o.set("Vertex Map","Driven",1,1)"#,
+        r#"o.set("Vertex Map","Jaw",4,1)"#,
+        r#"o.set("Vertex Colour","Skin",0,[0,2,1])"#,
+    ] {
+        assert!(script(&doc, &format!(r#"let o=find("Plane"); {line};"#)).is_err());
+    }
+}

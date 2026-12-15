@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 19 — Sculpting and painting (v1.5), started 2026-12-13 |
 | Last release | 1.4.0, tag `v1.4.0` on 6f9d03d (2026-12-01) |
-| Current step | 19.7 — vertex colours. R12 and R13 remain open |
-| Next implementation | 19.8 — weight painting and scripting |
-| Tests | 1193 workspace tests passed, 30 ignored. The native vertex colour test passed separately. Clippy and rustfmt clean. |
+| Current step | 19.8 — weight painting and scripting. R12 and R13 remain open |
+| Next implementation | 19.9 — illustrated manual, walkthrough, acceptance checks, budget and v1.5 release |
+| Tests | 1201 workspace tests passed, 30 ignored. The native vertex colour test passed separately. Clippy and rustfmt clean. |
 
 ---
 
@@ -3880,7 +3880,8 @@ risks R5 – R8 go with it.
 | 19.4 | Review of 19.3, eight new brushes, rotating stamps, custom falloff, lazy strokes and accumulation, Brushes pane, named preferences presets, Sculpt layout and Greek UI | 1164 |
 | 19.5 | `382ae63` Mask brush and filters, shared level masks in v8, selection and Vertex Map transfers, shaded preview, local mirror planes and front-face filtering | 1171 |
 | 19.6 | `cb8fc75` Bake Sculpt Maps, tangent normals and signed heights on a worker, edge padding, linear 16-bit PNG and float EXR, linked or embedded textures and optional material assignment | 1182 |
-| 19.7 | Named RGBA tags, Paint and selection Fill, material colour in the viewport and tracer, glTF and OBJ colours, binary v8 entries and the v7 upgrade | 1193 |
+| 19.7 | `8a21d89` Named RGBA tags, Paint and selection Fill, material colour in the viewport and tracer, glTF and OBJ colours, binary v8 entries and the v7 upgrade | 1193 |
+| 19.8 | Weight painting, live deformer feedback, the field ramp, scripting, random command coverage and shared topology protection across Takes | 1201 |
 
 **19.1 — Preparing for the first brush stroke**
 
@@ -4072,6 +4073,34 @@ risks R5 – R8 go with it.
   replaced libraries needed by rustdoc. A separate workspace run passed
   including doctests, with geometry at optimisation level 1 and other
   crates at level 0.
+
+**19.8 — Weight painting and scripting (2026-12-15)**
+
+- **Weights.** Paint targets the selected Vertex Map or the only map
+  on the object. Add and Subtract saturate, Replace interpolates and
+  Smooth reads the previous neighbourhood. Fill uses the point selection
+  or the full mesh. A zero-effect stroke leaves no new tag. Field-made
+  maps remain read only. Stored weights share chunks across snapshots
+  and keep the v7 representation in the v8 archive.
+- **Live preview.** The viewport displays weights on the field ramp.
+  A moving Bend changes the evaluated mesh during a stroke. Keeping
+  the starting hit surface preserves the brush path until release.
+  Each changed frame publishes the map. One inverse restores the whole
+  stroke. The viewport test checks the shape while the button is down
+  and again after Escape. A field-made map can read a stored input
+  directly, without following cycles through other field-made maps.
+- **Scripts and plugins.** Rhai reads Sculpt levels and layers, and
+  gets or sets named point colours and weights. Command plugins and
+  scripts that call them see the sculpted polygon at its View level.
+- **Takes.** The expanded random command test found a switch that
+  applied a 485-point Sculpt tag to a 487-point plane. Geometry is
+  shared across Takes. The scene and UI now check the other Takes
+  before changing topology. The random test checks that each Sculpt
+  tag fits after every command, Undo and Redo.
+- **Verification.** All 1,201 workspace tests passed with 30 ignored.
+  The local test profile used optimisation level 1 for geometry and
+  level 0 elsewhere. Clippy passed with warnings denied and the format
+  check passed.
 
 ---
 

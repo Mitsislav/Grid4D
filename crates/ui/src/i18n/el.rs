@@ -276,6 +276,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Step effector: each clone changes more than the one before",
         "Προσθήκη επιδραστή Βήμα: κάθε κλώνος αλλάζει περισσότερο από τον προηγούμενο",
     ),
+    ("Add Stored Map", "Προσθήκη αποθηκευμένου χάρτη"),
     (
         "Add Subdivision Surface (Alt: around the selected object)",
         "Προσθήκη Επιφάνειας υποδιαίρεσης (Alt: γύρω από το επιλεγμένο αντικείμενο)",
@@ -591,6 +592,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Choose a source level above the target. Subdivide first if needed.",
         "Επιλέξτε επίπεδο πηγής υψηλότερο από τον στόχο. Κάντε πρώτα υποδιαίρεση αν χρειάζεται.",
+    ),
+    (
+        "Choose a stored Vertex Map on an unlocked polygon object without hidden faces",
+        "Επίλεξε αποθηκευμένο χάρτη κορυφών σε ξεκλείδωτο πολυγωνικό αντικείμενο χωρίς κρυφές έδρες",
     ),
     (
         "Choose another picture for this texture",
@@ -1022,6 +1027,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Feet", "Πόδια"),
     ("Field", "Πεδίο"),
     ("Field Object", "Αντικείμενο πεδίου"),
+    (
+        "Field maps are read only. Select a stored map or add one.",
+        "Οι χάρτες πεδίων είναι μόνο για ανάγνωση. Επίλεξε αποθηκευμένο χάρτη ή πρόσθεσε έναν.",
+    ),
     ("Field objects", "Αντικείμενα πεδίου"),
     ("Field of View (Vertical)", "Οπτικό πεδίο (κατακόρυφο)"),
     ("Fields", "Πεδία"),
@@ -1818,9 +1827,14 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Pack Islands", "Τακτοποίηση νησιών"),
     ("Paint", "Ζωγραφική"),
     ("Paint Vertex Colours", "Ζωγραφική χρωμάτων κορυφών"),
+    ("Paint Vertex Weights", "Ζωγραφική βαρών κορυφών"),
     (
         "Paint point colours. Shift smooths, Ctrl erases, Esc cancels",
         "Ζωγραφική στις κορυφές. Shift για εξομάλυνση, Ctrl για σβήσιμο, Esc για ακύρωση",
+    ),
+    (
+        "Paint weights · Shift smooths · Ctrl swaps Add and Subtract · Esc cancels",
+        "Ζωγραφική βαρών · Shift για εξομάλυνση · Ctrl για εναλλαγή πρόσθεσης και αφαίρεσης · Esc για ακύρωση",
     ),
     ("Pan", "Μετατόπιση"),
     ("Panel", "Πάνελ"),
@@ -2182,6 +2196,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Απόδοση σε όλη τη διάρκεια του κλείστρου της κάμερας: ό,τι κινείται θολώνει (το Κλείστρο της κάμερας ορίζει πόσο)",
     ),
     ("Reparent", "Αλλαγή γονέα"),
+    ("Replace", "Αντικατάσταση"),
     ("Reset", "Επαναφορά"),
     ("Reset Coordinates", "Επαναφορά συντεταγμένων"),
     ("Reset Lattice", "Επαναφορά πλέγματος"),

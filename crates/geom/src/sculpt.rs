@@ -854,6 +854,66 @@ impl Surface {
         !self.samples.is_empty()
     }
 
+    /// Paint scalar point weights. Read the entire neighbourhood before writing
+    /// so smoothing and reflected copies never see a partially updated dab.
+    pub fn paint_weights(
+        &mut self,
+        centre: Vec3,
+        mut dab: Dab,
+        stamp: Option<Stamp<'_>>,
+        paint: WeightPaint,
+        values: &mut crate::chunked::Chunked<f32>,
+    ) -> bool {
+        // Additive dabs take the difference of peak influences when accumulation
+        // is disabled. Target modes take the remaining fraction.
+        dab.brush = match paint.mode {
+            WeightMode::Add | WeightMode::Subtract => Brush::Draw,
+            WeightMode::Replace | WeightMode::Smooth => Brush::Mask,
+        };
+        if !paint.weight.is_finite() || self.gather(centre, dab, stamp, &mut [(Vec3::ONE, 0); 8]) == 0 {
+            return false;
+        }
+        let target = paint.weight.clamp(0., 1.);
+        let read = |p| values.get(us(p)).copied().unwrap_or(0.);
+        self.next_mask.clear();
+        for &(p, strength) in &self.samples {
+            let from = read(p);
+            let influence = strength.abs().min(1.);
+            let next = match paint.mode {
+                WeightMode::Add => from + target * influence,
+                WeightMode::Subtract => from - target * influence,
+                WeightMode::Replace => from + (target - from) * influence,
+                WeightMode::Smooth => {
+                    let edges = self.topology.point_edges(us(p));
+                    if edges.is_empty() {
+                        from
+                    } else {
+                        let sum = edges
+                            .iter()
+                            .map(|&e| {
+                                let [a, b] = self.topology.edges()[us(e)];
+                                read(if a == p { b } else { a })
+                            })
+                            .sum::<f32>();
+                        from + (sum / edges.len() as f32 - from) * influence
+                    }
+                }
+            };
+            self.next_mask.push(next.clamp(0., 1.));
+        }
+        let mut changed = false;
+        for (&(p, _), &v) in self.samples.iter().zip(&self.next_mask) {
+            let i = us(p);
+            if values.get(i) != Some(&v)
+                && let Some(slot) = values.get_mut(i)
+            {
+                *slot = v;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn start(&self, i: usize) -> Vec3 {
         if self.touched.flags[i] {
             self.original[us(self.slot[i])]
@@ -907,6 +967,41 @@ impl Surface {
             self.put(p, origin + sign * delta * w);
         }
         self.refresh();
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WeightMode {
+    #[default]
+    Add,
+    Subtract,
+    Replace,
+    Smooth,
+}
+
+impl WeightMode {
+    pub const ALL: [Self; 4] = [Self::Add, Self::Subtract, Self::Replace, Self::Smooth];
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Add => "Add",
+            Self::Subtract => "Subtract",
+            Self::Replace => "Replace",
+            Self::Smooth => "Smooth",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeightPaint {
+    pub mode: WeightMode,
+    pub weight: f32,
+}
+impl Default for WeightPaint {
+    fn default() -> Self {
+        Self {
+            mode: WeightMode::Add,
+            weight: 1.,
+        }
     }
 }
 
@@ -1159,6 +1254,47 @@ mod tests {
             curve: None,
             accumulate: true,
         }
+    }
+
+    #[test]
+    fn paint_weights_saturate_replace_mirror_and_smooth_simultaneously() {
+        let mut s = Surface::new(primitives::plane(2., 2., 1, 1));
+        let p = s.mesh().points()[0];
+        let mut values = crate::chunked::Chunked::filled(4, 0.);
+        let mut d = dab(Brush::Draw, 0.1);
+        for (mode, expected) in [(WeightMode::Add, 1.), (WeightMode::Subtract, 0.)] {
+            for _ in 0..3 {
+                s.paint_weights(p, d, None, WeightPaint { mode, weight: 0.6 }, &mut values);
+            }
+            assert_eq!(values.get(0), Some(&expected));
+        }
+        d.strength = 0.5;
+        s.mirror = [true, false, false];
+        s.paint_weights(
+            p,
+            d,
+            None,
+            WeightPaint {
+                mode: WeightMode::Replace,
+                weight: 1.,
+            },
+            &mut values,
+        );
+        assert_eq!(values.iter().filter(|&&w| w == 0.5).count(), 2);
+        s.mirror = [false; 3];
+        let mut values = crate::chunked::Chunked::from(vec![1., 0., 0., 0.]);
+        s.paint_weights(
+            p,
+            dab(Brush::Draw, 1e6),
+            None,
+            WeightPaint {
+                mode: WeightMode::Smooth,
+                weight: 1.,
+            },
+            &mut values,
+        );
+        assert_eq!(values.get(0), Some(&0.));
+        assert_eq!(values.iter().filter(|&&w| w == 0.5).count(), 2);
     }
 
     #[test]

@@ -359,7 +359,7 @@ fn full_v7_document() -> (Document, SimulationCache) {
     );
     mapped.data.tags.push(Tag::VertexMap(grid4d_scene::VertexMap {
         name: "Stored".into(),
-        source: grid4d_scene::MapSource::Stored(Some(std::sync::Arc::from([0.0f32, 0.25, 0.5, 1.0]))),
+        source: grid4d_scene::MapSource::Stored(Some(vec![0.0f32, 0.25, 0.5, 1.0].into())),
     }));
     mapped.data.tags.push(Tag::VertexMap(grid4d_scene::VertexMap {
         name: "Made".into(),

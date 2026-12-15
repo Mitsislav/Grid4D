@@ -2336,7 +2336,7 @@ impl TagDto {
             Tag::VertexMap(ref map) => match &map.source {
                 MapSource::Stored(weights) => Self::VertexMap {
                     name: map.name.clone(),
-                    weights: weights.as_deref().map(<[f32]>::to_vec),
+                    weights: weights.as_ref().map(|w| w.iter().copied().collect()),
                     fields: None,
                 },
                 MapSource::Fields(list) => Self::VertexMap {

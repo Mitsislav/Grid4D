@@ -643,6 +643,7 @@ fn register_object(engine: &mut Engine, state: &Shared) {
 /// `get(name)` and `set(name, value)`: an object's parameters by their names
 /// on the Object tab.
 fn register_parameters(engine: &mut Engine, state: &Shared) {
+    register_paint(engine, state);
     let s = Rc::clone(state);
     engine.register_fn("get", move |o: &mut Object, name: &str| -> Result<Dynamic> {
         let state = s.borrow();
@@ -665,6 +666,9 @@ fn register_parameters(engine: &mut Engine, state: &Shared) {
                 Some(value) => Ok(plugin_value(spec, value)),
                 None => error(format!("{} has no parameter \"{name}\"", kind_name(kind))),
             };
+        }
+        if name.eq_ignore_ascii_case("Sculpt") {
+            return Ok(sculpt_info(state.data(o.0)?));
         }
         let param = kind
             .params()
@@ -777,3 +781,151 @@ pub fn run(
 
 #[cfg(test)]
 mod tests;
+
+/// Script snapshots contain metadata only, never the displacement buffers.
+fn sculpt_info(data: &NodeData) -> Dynamic {
+    use grid4d_scene::Tags;
+    let Some(tag) = data.tags.sculpt() else {
+        return Dynamic::UNIT;
+    };
+    let mut info = Map::new();
+    info.insert("enabled".into(), tag.enabled.into());
+    for (name, level) in [("edit", tag.edit), ("view", tag.view), ("render", tag.render)] {
+        info.insert(name.into(), i64::from(level).into());
+    }
+    info.insert("active".into(), i64::try_from(tag.active).unwrap_or_default().into());
+    let counts: Array = tag
+        .masks
+        .iter()
+        .map(|mask| Dynamic::from(i64::try_from(mask.len()).unwrap_or_default()))
+        .collect();
+    info.insert("levels".into(), Dynamic::from_array(counts));
+    let layers: Array = tag
+        .layers
+        .iter()
+        .map(|layer| {
+            let mut m = Map::new();
+            m.insert("name".into(), layer.name.clone().into());
+            m.insert("enabled".into(), layer.enabled.into());
+            m.insert("strength".into(), f64::from(layer.strength).into());
+            Dynamic::from_map(m)
+        })
+        .collect();
+    info.insert("layers".into(), Dynamic::from_array(layers));
+    Dynamic::from_map(info)
+}
+
+fn paint_point(data: &NodeData, point: i64) -> Result<(usize, usize)> {
+    let ObjectKind::Polygon { mesh, .. } = &data.kind else {
+        return error("painting requires a polygon object");
+    };
+    let count = mesh.mesh().point_count();
+    match usize::try_from(point) {
+        Ok(i) if i < count => Ok((i, count)),
+        _ => error("point index out of range"),
+    }
+}
+
+fn paint_value(value: &Dynamic) -> Result<f32> {
+    match number(value) {
+        Some(v) if (0.0..=1.0).contains(&v) => Ok(v),
+        _ => error("expected a number from 0 to 1"),
+    }
+}
+
+fn register_paint(engine: &mut Engine, state: &Shared) {
+    use grid4d_scene::{MapSource, Tags, VertexColour, VertexMap};
+    let s = Rc::clone(state);
+    engine.register_fn(
+        "get",
+        move |o: &mut Object, kind: &str, name: &str, point: i64| -> Result<Dynamic> {
+            let state = s.borrow();
+            let data = state.data(o.0)?;
+            let (p, _) = paint_point(data, point)?;
+            if kind.eq_ignore_ascii_case("Vertex Map") {
+                let Some(map) = data.tags.vertex_map(name) else {
+                    return error("unknown Vertex Map");
+                };
+                if matches!(map.source, MapSource::Fields(_)) {
+                    return error("field maps have no stored weights");
+                }
+                Ok(f64::from(map.weight(p)).into())
+            } else if kind.eq_ignore_ascii_case("Vertex Colour") {
+                let Some(c) = data.tags.vertex_colour(name) else {
+                    return error("unknown Vertex Colour");
+                };
+                Ok(Dynamic::from_array(c.at(p).map(|x| Dynamic::from(f64::from(x))).into()))
+            } else {
+                error("expected Vertex Map or Vertex Colour")
+            }
+        },
+    );
+    let s = Rc::clone(state);
+    engine.register_fn(
+        "set",
+        move |o: &mut Object, kind: &str, name: &str, point: i64, value: Dynamic| -> Result<()> {
+            s.borrow_mut().edit(o.0, |data| {
+                let (p, count) = paint_point(data, point)?;
+                if name.trim().is_empty() {
+                    return error("expected a tag name");
+                }
+                if kind.eq_ignore_ascii_case("Vertex Map") {
+                    let v = paint_value(&value)?;
+                    let index = data
+                        .tags
+                        .iter()
+                        .position(|t| matches!(t, Tag::VertexMap(m) if m.name == name));
+                    let mut map = match index.and_then(|i| data.tags.get(i)) {
+                        Some(Tag::VertexMap(m)) => m.clone(),
+                        _ => VertexMap {
+                            name: name.into(),
+                            source: MapSource::Stored(None),
+                        },
+                    };
+                    let Some(mut w) = map.stored(count) else {
+                        return error("field maps are read only");
+                    };
+                    if let Some(slot) = w.get_mut(p) {
+                        *slot = v;
+                    }
+                    map.source = MapSource::Stored(Some(w));
+                    if let Some(i) = index {
+                        data.tags[i] = Tag::VertexMap(map);
+                    } else {
+                        data.tags.push(Tag::VertexMap(map));
+                    }
+                } else if kind.eq_ignore_ascii_case("Vertex Colour") {
+                    let Some(a) = value.try_cast::<Array>() else {
+                        return error("expected RGB or RGBA");
+                    };
+                    if !(3..=4).contains(&a.len()) {
+                        return error("expected RGB or RGBA");
+                    }
+                    let mut rgba = [1.; 4];
+                    for (slot, v) in rgba.iter_mut().zip(&a) {
+                        *slot = paint_value(v)?;
+                    }
+                    let index = data
+                        .tags
+                        .iter()
+                        .position(|t| matches!(t, Tag::VertexColour(c) if c.name == name))
+                        .unwrap_or_else(|| {
+                            let mut c = VertexColour::white(count);
+                            c.name = name.into();
+                            data.tags.push(Tag::VertexColour(c));
+                            data.tags.len() - 1
+                        });
+                    if let Tag::VertexColour(c) = &mut data.tags[index] {
+                        let Some(slot) = c.values.get_mut(p) else {
+                            return error("invalid Vertex Colour length");
+                        };
+                        *slot = rgba;
+                    }
+                } else {
+                    return error("expected Vertex Map or Vertex Colour");
+                }
+                Ok(())
+            })
+        },
+    );
+}

@@ -154,6 +154,22 @@ keeps colour samples in triangle order, interpolating them with the hit
 weights. Both multiply the textured base by the interpolation from white
 to RGB at the sampled alpha. Paint displays the layer unlit on white.
 
+**Weight painting.** Stored Vertex Maps and resolved weight layers share
+`Chunked<f32>` buffers. The archive still uses the v7 list of floats and
+a missing tail means zero. A field-driven map has no writable buffer.
+`ui::painting` resolves the selected tag or a unique layer of the requested
+kind. Each changed frame publishes a `SetData` edit, which invalidates
+dependent field evaluations. A field-driven map can also read a stored
+map. Resolving only stored inputs inside such a list prevents cycles.
+The stroke keeps its starting hit mesh so a new deformed mesh cannot
+reset the spacing or peak influence history.
+Release records the original data once through `CommitLive`. Cancellation
+reinstates it immediately. `PaintPreview` expands weights in face corner
+order through the field preview's `value_colour` ramp. Scripts use the
+same tag data through the document copy's reversible edits.
+A Sculpt tag in any Take keeps the shared base topology locked, including
+when a tag override hides that Sculpt tag in the current Take.
+
 **Sculpt baking.** `ui::baking` snapshots the polygon object and validates
 the level pair, UVs and image size before starting a worker. It builds both
 levels through `grid4d_eval::sculpt_surface`, sharing the renderer's

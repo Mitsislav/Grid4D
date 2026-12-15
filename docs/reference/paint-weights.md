@@ -34,8 +34,8 @@ The v7 meaning of stored weights carries through to v8.
 
 ## Acceptance criteria
 
-- [ ] Repeated Add and Subtract saturate at 1 and 0.
-- [ ] Replace with 50% influence moves a zero weight halfway to the target.
-- [ ] A Bend responds during the stroke. Esc restores the map and shape.
-- [ ] Undo removes an automatically created map. Redo and save/load
+- [x] Repeated Add and Subtract saturate at 1 and 0.
+- [x] Replace with 50% influence moves a zero weight halfway to the target.
+- [x] A Bend responds during the stroke. Esc restores the map and shape.
+- [x] Undo removes an automatically created map. Redo and save/load
       preserve each value. Field-made maps retain their original lists.

@@ -38,7 +38,7 @@ pub use components::{
 pub use display::{DisplayMode, DisplayStyle, ShadingMode};
 pub use effects::ViewEffects;
 pub use filter::{FilterItem, ViewFilter};
-pub use frame::{FrameData, GridPlane, InstanceRaw, LightRaw};
+pub use frame::{FrameData, GridPlane, InstanceRaw, LightRaw, PaintPreview};
 pub use gpu::{GpuTargetConfig, ViewportRenderer};
 pub use mesh::{TessellationScratch, Vertex, tessellate};
 pub use picking::{pick, pick_clone, pick_curve};

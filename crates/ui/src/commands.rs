@@ -313,6 +313,7 @@ pub enum EditorCommand {
     /// Open the map settings, then attach a completed worker result in one undo step.
     BakeSculpt(NodeId),
     FillVertexColours,
+    FillVertexWeights,
     FinishSculptBake,
     /// A Sculpt tag command on polygon object `node` (one undo step; an alert
     /// says why when it cannot be done). Bake Level to Object inserts the
@@ -1218,7 +1219,11 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 );
             }
         }
-        EditorCommand::FillVertexColours => crate::painting::fill(doc, editor),
+        EditorCommand::FillVertexColours | EditorCommand::FillVertexWeights => {
+            if editor.paints_weights(doc) == matches!(command, EditorCommand::FillVertexWeights) {
+                crate::painting::fill(doc, editor);
+            }
+        }
         EditorCommand::BakeSculpt(node) => editor.bake.open(doc, node),
         EditorCommand::FinishSculptBake => crate::baking::finish(doc, editor),
         EditorCommand::SculptCommand { node, op } => sculpt_command(doc, editor, node, op),
@@ -1998,7 +2003,8 @@ fn locked_alert(editor: &mut EditorState) {
 fn sculpted(doc: &Document, id: NodeId) -> bool {
     doc.scene.get(id).is_some_and(|n| {
         matches!(n.data.kind, ObjectKind::Polygon { .. })
-            && n.data.tags.iter().any(|t| matches!(t, grid4d_scene::Tag::Sculpt(_)))
+            && (n.data.tags.iter().any(|t| matches!(t, grid4d_scene::Tag::Sculpt(_)))
+                || doc.takes.sculpted_elsewhere(id))
     })
 }
 
@@ -2770,9 +2776,14 @@ pub fn can_bake_current_state(doc: &Document, selection: &Selection) -> bool {
 /// polygon object's mesh, a generator's result, a primitive's or a
 /// generator plugin's mesh.
 pub(crate) fn shape_of(scene: &Scene, id: NodeId, frame: f64) -> Option<PolyMesh> {
-    let kind = scene.get(id)?.data.kind_at(frame);
+    use grid4d_scene::{SculptLevel, Tags};
+    let data = &scene.get(id)?.data;
+    let kind = data.kind_at(frame);
     match &*kind {
-        ObjectKind::Polygon { mesh, .. } => Some(mesh.mesh().clone()),
+        ObjectKind::Polygon { mesh, components } => match data.tags.sculpt().filter(|s| s.enabled) {
+            Some(tag) => grid4d_eval::sculpt_mesh(mesh, components, tag, tag.level(SculptLevel::View)),
+            None => Some(mesh.mesh().clone()),
+        },
         kind if kind.is_generator() => grid4d_eval::generator_mesh(scene, id, frame),
         kind => grid4d_eval::editable_mesh(kind),
     }
@@ -5101,6 +5112,20 @@ mod tests {
         assert_eq!(amplitude(&doc), Some(PluginValue::Float(20.0)), "Main's value");
         run(&mut doc, &mut editor, &mut vp, &[EditorCommand::SwitchTake(Some(take))]);
         assert_eq!(amplitude(&doc), Some(PluginValue::Float(55.0)), "the take's");
+    }
+
+    #[test]
+    fn plugin_commands_and_scripts_sample_the_sculpt_view_level() {
+        use grid4d_scene::{Sculpt, Tag};
+        let mut doc = Document::new("Plugin input");
+        let mesh = MeshHandle::new(grid4d_geom::primitives::plane(2., 2., 1, 1));
+        let mut node = Node::new("Plane", ObjectKind::polygon(mesh));
+        let mut tag = Sculpt::zero(4).subdivided(9);
+        tag.render = 0;
+        tag.edit = 0;
+        node.data.tags.push(Tag::Sculpt(tag.into()));
+        let id = doc.scene.insert(node);
+        assert_eq!(shape_of(&doc.scene, id, 0.).unwrap().point_count(), 9);
     }
 
     #[test]

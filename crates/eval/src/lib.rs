@@ -40,6 +40,7 @@ pub use deform::{Pictures, is_deformer};
 pub use drawable::{Drawable, Shading, Surface, drawable, editable_mesh};
 pub use evaluated::{
     EvaluatedInstance, EvaluatedLight, EvaluatedNode, EvaluatedScene, MAX_LINKED_LIGHTS, PickShape, Purpose,
+    value_colour,
 };
 pub use generator::{
     Built, GeneratorNote, generator_at_level, generator_built, generator_built_with, generator_color, generator_curve,

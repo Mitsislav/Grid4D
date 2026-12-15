@@ -75,7 +75,7 @@ impl CloneSelection {
 pub enum MapSource {
     /// A weight per point (0 – 1), kept with the object; `None`: none yet
     /// (every weight 0). Shorter than the mesh: the rest are 0.
-    Stored(Option<std::sync::Arc<[f32]>>),
+    Stored(Option<grid4d_geom::chunked::Chunked<f32>>),
     /// Made by fields at each point (in the world), every frame.
     Fields(crate::FieldList),
 }
@@ -91,6 +91,31 @@ pub struct VertexMap {
 impl VertexMap {
     /// The name a new map gets.
     pub const DEFAULT_NAME: &'static str = "Vertex Map";
+
+    /// Editable point data, zero-padded or truncated to the current mesh.
+    /// Field lists have no writable storage.
+    #[must_use]
+    pub fn stored(&self, count: usize) -> Option<grid4d_geom::chunked::Chunked<f32>> {
+        let MapSource::Stored(values) = &self.source else {
+            return None;
+        };
+        match values {
+            Some(w) if w.len() == count => Some(w.clone()),
+            Some(w) if w.len() > count => w.prefix(count),
+            Some(w) => {
+                let mut padded = grid4d_geom::chunked::Chunked::filled(count, 0.);
+                for (i, &v) in w.iter().enumerate() {
+                    if v != 0.
+                        && let Some(slot) = padded.get_mut(i)
+                    {
+                        *slot = v;
+                    }
+                }
+                Some(padded)
+            }
+            None => Some(grid4d_geom::chunked::Chunked::filled(count, 0.)),
+        }
+    }
 
     /// Its stored weight at point `p` (0 when made by fields or past its end).
     #[must_use]
