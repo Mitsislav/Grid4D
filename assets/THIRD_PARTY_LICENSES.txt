@@ -1686,7 +1686,7 @@ Apache License
 
 --------------------------------------------------------------------------------
 Apache License 2.0
-Used by: ab_glyph 0.2.32, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.2, gl_generator 0.14.0, khronos_api 3.1.0, owned_ttf_parser 0.25.3, parry3d 0.31.1, rapier3d 0.36.1, spirv 0.4.0+sdk-1.4.341.0
+Used by: ab_glyph 0.2.33, ab_glyph_rasterizer 0.1.10, accesskit_winit 0.34.2, gl_generator 0.14.0, khronos_api 3.1.0, owned_ttf_parser 0.25.3, parry3d 0.31.1, rapier3d 0.36.1, spirv 0.4.0+sdk-1.4.341.0
 --------------------------------------------------------------------------------
 
 Apache License

@@ -4145,6 +4145,12 @@ risks R5 – R8 go with it.
   (RUSTSEC-2026-0650). serde_json moves to 1.0.157.
 - serde, serde_core, serde_derive, owned_ttf_parser and pin-project-lite
   move off withdrawn versions. The licence list is regenerated.
+- The first tagged build failed on Linux, so no package came out of it.
+  owned_ttf_parser 0.25.3 made a field private that ab_glyph 0.2.32
+  reads. Only Linux uses the pair (window decorations), so Windows
+  checks could not show it. ab_glyph moves to 0.2.33.
+- Push a dependency update to `main` and wait for CI on all three
+  systems before tagging.
 - Run `cargo deny check` to the end before tagging a release. The Release
   workflow does not wait for CI.
 
