@@ -13,7 +13,7 @@ solved them. Newest steps at the bottom of each phase.
 | | |
 |-|-|
 | Current phase | 19 — Sculpting and painting (v1.5), 2026-12-13 to 2026-12-16 |
-| Last release | 1.5.0, local tag `v1.5.0` (2026-12-16). Publication pending |
+| Last release | 1.5.1, tag `v1.5.1` (2026-12-16), a library security update for 1.5.0 |
 | Current step | 19.9 — illustrated walkthrough, acceptance tests and v8 freeze. R12 and R13 remain open |
 | Next implementation | Phase 20 — Characters and animation 2 (v1.6) |
 | Tests | 1205 workspace tests passed, 31 ignored. Native GPU checks ran separately. Clippy and rustfmt clean. |
@@ -4136,6 +4136,17 @@ risks R5 – R8 go with it.
   and fixtures are frozen. The local workspace run used optimisation
   level 1 for geometry and 0 elsewhere. The native timing, patch and
   vertex colour checks used a release build.
+
+**1.5.1 — Library security update (2026-12-16)**
+
+- CI's advisory check failed after 1.5.0 was tagged. Three advisories
+  against serde_json 1.0.154 had been published. One applies to Grid4D:
+  a crafted glTF or older `.g4d` could overflow the stack while opening
+  (RUSTSEC-2026-0650). serde_json moves to 1.0.157.
+- serde, serde_core, serde_derive, owned_ttf_parser and pin-project-lite
+  move off withdrawn versions. The licence list is regenerated.
+- Run `cargo deny check` to the end before tagging a release. The Release
+  workflow does not wait for CI.
 
 ---
 

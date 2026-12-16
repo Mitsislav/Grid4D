@@ -7,6 +7,20 @@ may grow in a minor version and change only in a major one.
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-16
+
+A security update for 1.5.0, which brought sculpting and painting.
+Documents and features stay the same.
+
+### Security
+
+- A maliciously crafted glTF file, or a `.g4d` labelled as an older
+  version, could overflow the stack and crash Grid4D while opening. The
+  JSON library is updated to a version that limits the nesting
+  ([RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650)).
+  The update also covers RUSTSEC-2026-0649 and RUSTSEC-2026-0659, and
+  five library versions withdrawn by their authors are replaced.
+
 ## [1.5.0] - 2026-12-16
 
 Sculpt on multiple levels, bake detail into textures and paint point
