@@ -7215,4 +7215,62 @@ mod tests {
         run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Redo]);
         assert_eq!(doc.scene.get(id).unwrap().data, made);
     }
+
+    #[test]
+    fn colours_painted_in_a_take_survive_a_cut_in_main_and_still_save() {
+        use grid4d_scene::{Tag, Tags, VertexColour};
+        let mut doc = Document::new("takes");
+        let id = doc.scene.insert(Node::new("Cube", ObjectKindTag::Cube.default_kind()));
+        let take = doc.takes.insert(grid4d_scene::Take::new("Painted"));
+        let mut editor = EditorState::default();
+        let mut vp = viewport();
+        editor.selection.set_single(id);
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[EditorCommand::MakeEditable, EditorCommand::SwitchTake(Some(take))],
+        );
+        let mut data = doc.scene.get(id).unwrap().data.clone();
+        let mut layer = VertexColour::white(mesh_of(&doc, id).mesh().point_count());
+        *layer.values.get_mut(0).unwrap() = [0.25, 0.5, 0.75, 1.0];
+        data.tags.push(Tag::VertexColour(layer));
+        let edit = SceneEdit::SetData { id, data };
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[
+                EditorCommand::Edit {
+                    edit,
+                    label: "Edit Tag",
+                },
+                EditorCommand::SwitchTake(None),
+            ],
+        );
+        assert!(doc.scene.get(id).unwrap().data.tags.is_empty());
+        // Main's mesh gains points while the take keeps its colours.
+        let before = mesh_of(&doc, id).mesh().point_count();
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[EditorCommand::LoopCut {
+                node: id,
+                edge: 0,
+                fractions: vec![0.5],
+            }],
+        );
+        let after = mesh_of(&doc, id).mesh().point_count();
+        assert!(after > before);
+        let saved = grid4d_io::to_bytes(&doc).expect("saves from Main");
+        let mut back = grid4d_io::from_bytes(&saved).expect("opens");
+        let painted = back.takes.ids()[0];
+        back.switch_take(Some(painted));
+        let data = back.scene.iter().next().unwrap().1.data.clone();
+        let layer = data.tags.vertex_colour(VertexColour::DEFAULT_NAME).unwrap();
+        assert_eq!((layer.values.len(), layer.at(0)), (after, [0.25, 0.5, 0.75, 1.0]));
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::SwitchTake(Some(take))]);
+        grid4d_io::to_bytes(&doc).expect("saves from the take");
+    }
 }

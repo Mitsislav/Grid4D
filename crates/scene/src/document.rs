@@ -79,6 +79,74 @@ impl Document {
         from
     }
 
+    /// A copy whose Vertex Colour tags all hold one colour per point of their
+    /// object's mesh, as files store them; `None` when they already do. Takes
+    /// share the mesh but keep tags of their own, so editing the mesh in one
+    /// take leaves the colours of the others with the old number of points.
+    #[must_use]
+    pub fn with_fitted_colours(&self) -> Option<Self> {
+        use crate::{NodeId, ObjectKind, Tag, take::Override};
+        let count = |id: NodeId| match &self.scene.get(id)?.data.kind {
+            ObjectKind::Polygon { mesh, .. } => Some(mesh.mesh().point_count()),
+            _ => None,
+        };
+        let misfits = |tags: &[Tag], count: usize| {
+            tags.iter()
+                .any(|t| matches!(t, Tag::VertexColour(c) if c.values.len() != count))
+        };
+        let stale = |id: NodeId, values: &[Override]| {
+            count(id).is_some_and(|n| {
+                values
+                    .iter()
+                    .any(|v| matches!(v, Override::Tags(tags) if misfits(tags, n)))
+            })
+        };
+        let nodes: Vec<NodeId> = self
+            .scene
+            .iter()
+            .filter_map(|(id, node)| misfits(&node.data.tags, count(id)?).then_some(id))
+            .collect();
+        let in_takes = self
+            .takes
+            .iter()
+            .flat_map(|(_, take)| &take.objects)
+            .chain(self.takes.main())
+            .any(|(&id, values)| stale(id, values));
+        if nodes.is_empty() && !in_takes {
+            return None;
+        }
+        let fit = |tags: &mut Vec<Tag>, count: usize| {
+            for tag in tags {
+                if let Tag::VertexColour(colours) = tag {
+                    colours.fit(count);
+                }
+            }
+        };
+        let mut doc = self.clone();
+        for id in nodes {
+            if let (Some(n), Some(node)) = (count(id), doc.scene.get_mut(id)) {
+                fit(&mut node.data.tags, n);
+            }
+        }
+        let fit_overrides = |objects: &mut crate::take::ObjectOverrides| {
+            for (&id, values) in objects {
+                let Some(n) = count(id) else { continue };
+                for value in values {
+                    if let Override::Tags(tags) = value {
+                        fit(tags, n);
+                    }
+                }
+            }
+        };
+        for take in doc.takes.ids().to_vec() {
+            if let Some(take) = doc.takes.get_mut(take) {
+                fit_overrides(&mut take.objects);
+            }
+        }
+        fit_overrides(doc.takes.main_mut());
+        Some(doc)
+    }
+
     /// Auto Take: while a take other than Main is active, what the edits whose
     /// inverses are `inverses` changed (object values, render settings)
     /// becomes that take's overrides, Main's values kept beside them. Returns

@@ -16,7 +16,7 @@ solved them. Newest steps at the bottom of each phase.
 | Last release | 1.5.0, local tag `v1.5.0` (2026-12-16). Publication pending |
 | Current step | 19.9 — illustrated walkthrough, acceptance tests and v8 freeze. R12 and R13 remain open |
 | Next implementation | Phase 20 — Characters and animation 2 (v1.6) |
-| Tests | 1204 workspace tests passed, 31 ignored. Native GPU checks ran separately. Clippy and rustfmt clean. |
+| Tests | 1205 workspace tests passed, 31 ignored. Native GPU checks ran separately. Clippy and rustfmt clean. |
 
 ---
 
@@ -3882,7 +3882,7 @@ risks R5 – R8 go with it.
 | 19.6 | `cb8fc75` Bake Sculpt Maps, tangent normals and signed heights on a worker, edge padding, linear 16-bit PNG and float EXR, linked or embedded textures and optional material assignment | 1182 |
 | 19.7 | `8a21d89` Named RGBA tags, Paint and selection Fill, material colour in the viewport and tracer, glTF and OBJ colours, binary v8 entries and the v7 upgrade | 1193 |
 | 19.8 | `4aeaa29` Weight painting, live deformer feedback, the field ramp, scripting, random command coverage and shared topology protection across Takes | 1201 |
-| 19.9 | `v1.5.0` Guardian walkthrough and example, end-to-end sculpt and paint tests, native timing and the v8 freeze | 1204 |
+| 19.9 | `v1.5.0` Guardian walkthrough and example, end-to-end sculpt and paint tests, native timing and the v8 freeze | 1205 |
 
 **19.1 — Preparing for the first brush stroke**
 
@@ -4123,6 +4123,12 @@ risks R5 – R8 go with it.
   A warm stroke on a million quads made zero tracked CPU allocations.
   Guardian peaked at 516.38 MiB of working set. The separate 100-step
   history used 33.97 MiB.
+- **Colours in Takes.** The release review found a document that would
+  not save. Paint colours in a take, return to Main and cut the mesh.
+  The take kept one colour per old point and the v8 writer refused it.
+  Saving now fits such layers to the mesh, keeping the first points'
+  colours, and a stroke starts from the fitted layer. An editor test
+  covers the cut, the save and the reopened take.
 - **Remaining checks.** Pressure used synthetic touch events. A real
   Windows pen was unavailable (R13). Animated layer strengths and the
   export of sculpted generator inputs at Render level remain deferred.

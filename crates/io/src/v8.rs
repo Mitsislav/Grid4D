@@ -6460,6 +6460,8 @@ pub(crate) fn write(
     cache: Option<&SimulationCache>,
     folder: Option<&std::path::Path>,
 ) -> Result<Vec<u8>, IoError> {
+    let fitted = doc.with_fitted_colours();
+    let doc = fitted.as_ref().unwrap_or(doc);
     // Pre-order: a parent is always written (and indexed) before its children.
     // Indexed first, so tags can refer to objects written after them.
     let mut order: Vec<NodeId> = Vec::with_capacity(doc.scene.len());

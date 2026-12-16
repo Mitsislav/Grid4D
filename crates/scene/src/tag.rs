@@ -150,6 +150,15 @@ impl VertexColour {
         self.values.get(point).copied().unwrap_or([1.; 4])
     }
 
+    /// Makes the layer hold `count` colours: those of the first points stay,
+    /// points it has none for are white.
+    pub fn fit(&mut self, count: usize) {
+        if self.values.len() != count {
+            let values: Vec<_> = (0..count).map(|p| self.at(p)).collect();
+            self.values = values.as_slice().into();
+        }
+    }
+
     /// The subdivision order is original points, edge midpoints, then face centres.
     pub fn refine(&mut self, mesh: &grid4d_geom::PolyMesh) {
         let topology = grid4d_geom::Topology::build(mesh);

@@ -104,7 +104,12 @@ impl<'a> Target<'a> {
     pub fn start(&self) -> Stroke {
         let layer = match self.data.tags.get(self.index) {
             Some(Tag::VertexMap(map)) => PaintPreview::Weights(map.stored(self.count).unwrap_or_default()),
-            Some(Tag::VertexColour(c)) => PaintPreview::Colour(c.clone()),
+            // A take's colours can be older than the mesh it shares with Main.
+            Some(Tag::VertexColour(c)) => {
+                let mut c = c.clone();
+                c.fit(self.count);
+                PaintPreview::Colour(c)
+            }
             _ if self.weights => PaintPreview::Weights(Chunked::filled(self.count, 0.)),
             _ => PaintPreview::Colour(VertexColour::white(self.count)),
         };
@@ -254,11 +259,8 @@ pub(crate) fn resize(data: &mut NodeData) {
         return;
     };
     for tag in &mut data.tags {
-        if let Tag::VertexColour(c) = tag
-            && mesh.mesh().point_count() != c.values.len()
-        {
-            let rgba: Vec<_> = (0..mesh.mesh().point_count()).map(|i| c.at(i)).collect();
-            c.values = rgba.as_slice().into();
+        if let Tag::VertexColour(c) = tag {
+            c.fit(mesh.mesh().point_count());
         }
     }
 }
