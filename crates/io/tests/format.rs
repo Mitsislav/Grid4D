@@ -1,9 +1,9 @@
 //! File-level tests: the golden fixture pins the on-disk format, older fixtures
 //! must keep loading, and save/load go through the real filesystem.
 //!
-//! Version 8 is open until Grid4D 1.5. Regenerate only its fixtures with
-//! `GRID4D_UPDATE_FIXTURES=1 cargo test -p grid4d-io --test format`.
-//! Versions 1 through 7 are frozen.
+//! Grid4D 1.5 freezes demo_v8.g4d and full_v8.g4d alongside versions
+//! 1 through 7. Format changes require a new version and its own fixtures.
+//! GRID4D_UPDATE_FIXTURES applies only to the current writer.
 //!
 //! The golden archive is compared entry by entry, decompressed: the compressed
 //! bytes may legitimately change with the deflate library.

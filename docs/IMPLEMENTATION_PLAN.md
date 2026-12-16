@@ -1954,8 +1954,8 @@ undoes, everything is saved, and a million polygons stay interactive.
   `v7::upgrade` goes JSON → JSON. New: the Sculpt tag (levels, layers,
   masks; binary `sculpt/<n>.bin` entries beside `meshes/`), the Vertex
   Colour tag (`colours/<n>.bin`) and the material's vertex-colour link.
-  `FILE_FORMAT.md` gains v8, with v8 golden fixtures. v8 grows
-  additively until 1.5 ships, then freezes.
+  `FILE_FORMAT.md` documents the layout. Version 8 and its golden
+  fixtures are frozen with 1.5.
 * **Multi-resolution: the Sculpt tag** (D53), on a polygon object:
   * **levels** 0 … *L* (*L* ≤ 6): level 0 is the object's own mesh, and
     level *n + 1* is level *n* subdivided by Catmull-Clark (creases and
@@ -2122,8 +2122,9 @@ undoes, everything is saved, and a million polygons stay interactive.
 ### Acceptance
 
 A user sculpts a creature's bust:
-1. Starts from a 1 500-polygon base and adds four levels (about 1.5
-   million polygons at the top).
+1. Starts from a 1,500-quad base and adds four levels (384,000
+   quads at the top). The separate viewport timing case uses 5,890
+   base quads to reach 1,507,840 at level 4.
 2. Blocks out the shape at level 1 with **Grab** and **Draw** in **X
    symmetry**.
 3. Adds wrinkles at level 4 with **Crease**, using a pen's pressure on
@@ -2314,7 +2315,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D49 | Time-dependent results | Delay / Decay layers, the Delay effector and Trails read earlier frames from a history stepped from the start frame and cached per frame in editor state, keyed by its inputs, like the simulation cache (D12); renders take a replay copy; without such objects evaluation stays a pure function of the frame | Phase 18 |
 | D50 | Vertex maps | A Vertex Map tag holding a weight per point (stored and carried by `Rebuilt::carry`) or made live by a field list; deformers can be restricted to one; the base for weight painting (Phase 19) and skin weights (Phase 20) | Phase 18 |
 | D51 | Fracture | Connected parts by the topology; Voronoi cells as convex solids intersected with the input through the exact Boolean (D39), so every piece is closed and its inner faces are known; pieces cached by inputs and seeds, drawn as clones | Phase 18 |
-| D52 | The file format in 1.5 | `.g4d` v8 holds Phase 19's data (Sculpt tags with levels, layers and masks in binary entries, Vertex Colour tags, the material's vertex-colour link); `v7.rs` read-only with `ADDED` / `NEW_VALUES`, upgraded as JSON; additive until 1.5 ships, then frozen | Phase 19 |
+| D52 | The file format in 1.5 | `.g4d` v8 holds Phase 19's data (Sculpt tags with levels, layers and masks in binary entries, Vertex Colour tags, the material's vertex-colour link); `v7.rs` read-only with `ADDED` / `NEW_VALUES`, upgraded as JSON; frozen with Grid4D 1.5 | Phase 19 |
 | D53 | Multi-resolution | A Sculpt tag on a polygon object: levels by Catmull-Clark (old points keep their numbers), one offset per point and level in the local frame of the level below, so lower-level edits carry the detail; sculpt layers; edit / view / render levels; the base's topology locked while the tag is on | Phase 19 |
 | D54 | Per-point data and undo | Offsets, masks, colours and painted weights in copy-on-write chunks (`Arc` chunks of 4 096 values): a stroke copies only the chunks it touches, undo steps share the rest; meshes keep whole snapshots (D5) | Phase 19 |
 | D55 | The live stroke | A sculpt session in editor state owns the working points, a refitted BVH and partial normals; the renderer patches the GPU mesh by dirty pages; the stroke ends in one undo step and hands its mesh to evaluation and the renderer without a new upload | Phase 19 |
@@ -2328,9 +2329,9 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R9 | Live generators under a drag | A Boolean or Reduce rebuilt on every frame of an input's drag can drop the viewport below its budget; measured from 17.1, and if one rebuild exceeds its share the drag shows the last result and rebuilds on release (said in the status bar). 17.3: built — a generator whose last rebuild took over 33 ms keeps its result while any pointer button is held | Phase 17 |
 | R10 | Fields on the hot path | Every clone or point samples every layer each frame: 10 000 clones × a few layers, or 100 000 deformed points, must stay within the frame budget — batched sampling, layers skipped outside their bounds, results kept while nothing they read changes; measured from 18.1 and guarded by `steady_frame.rs` | Phase 18 |
 | R11 | Scrubbing history | Jumping backwards through Delay, Decay or Trails recomputes from the start frame; stepped within a frame budget like the simulation, with progress in the status bar; a scene without them pays nothing | Phase 18 |
-| R12 | Brushes on millions | A dab on a million-polygon level must not rebuild the BVH, re-triangulate or re-upload the mesh: refits, partial normals and GPU page patches (D55), measured from 19.1 and guarded by `steady_frame.rs`; if a dab still exceeds its share, dabs are merged per refresh | Phase 19 |
-| R13 | Pen pressure across systems | Windows probe added in 19.1. Real pen check pending. Use full pressure on macOS and Linux until winit supplies it | Phase 19 |
-| R14 | Memory | Levels of a million points, their layers, masks and undo steps: chunk sharing (D54), levels reconstructed rather than stored when not edited, Undo Depth applies; peak memory measured in the acceptance | Phase 19 |
+| R12 | Brushes on millions | Refits, partial normals and GPU page patches (D55) avoid full rebuilds. The [19.9 viewport test](performance.md#release-measurements-199) clears 30 fps at 0.501 and 1.001 cm/px. Keep open for the wide view at 1.691 cm/px (25.44 fps) | Phase 19 |
+| R13 | Pen pressure across systems | Windows probe added in 19.1. Synthetic pressure tested in 19.9. Real pen check pending. Use full pressure on macOS and Linux until winit supplies it | Phase 19 |
+| R14 | Memory | Chunk sharing (D54) and Undo Depth limit history. [19.9 measurements](performance.md#release-measurements-199) give 33.97 MiB retained for 100 edits on 1,500,002 points and a separate 516.38 MiB process peak for Guardian | Phase 19 |
 
 ---
 
@@ -2384,5 +2385,7 @@ modulation in both renderers and glTF and OBJ colour exchange.
 Step 19.8 adds stored Vertex Map painting with a live ramp and deformer
 feedback, script access to sculpt metadata and named point data, and
 random coverage of the phase's commands.
-Next is 19.9, the illustrated manual, walkthrough, acceptance checks,
-budget measurements and v1.5 release.
+Step 19.9 adds the [illustrated Guardian walkthrough](manual.md#1117-sculpt-and-paint-a-creature),
+the end-to-end acceptance tests and [native viewport timing](performance.md#sculpting).
+Grid4D 1.5.0 freezes the v8 archive on 2026-12-16. The next phase is
+[characters and animation](#phase-20--characters-and-animation-2-v16--outline).

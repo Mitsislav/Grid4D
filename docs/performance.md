@@ -557,6 +557,58 @@ The initial layer and the vector of history slots are preallocated.
 This measures offset storage only. Reproduce with
 `cargo test --workspace --test steady_frame a_hundred_sculpt_snapshots -- --nocapture`.
 
+### Release measurements (19.9)
+
+On 2026-12-16 the reference laptop ran Grid4D 1.5.0 with Rust
+1.100.0 and NVIDIA driver 610.91 (Vulkan). Run
+`cargo run --release --locked --example sculpt_view -- 148` on an
+idle desktop. Use 296 or 500 in place of 148 to frame a wider area.
+The argument sets the size in cm of a cube used to frame the camera.
+The sculpt itself stays at 500 cm with 5,890 base quads and 1,507,840
+quads at level 4. The Guardian walkthrough uses a separate 1,500-quad
+base, which reaches 384,000 quads after four subdivisions.
+
+The native window uses the Sculpt layout in Front view at 1280 × 720
+and 100% scaling. A synthetic pointer traces a circle of radius 90 px,
+moving about 20 px per frame with a 200 px diameter Draw brush. After
+12 warm-up frames the example times 120 intervals between input hooks,
+including the editor, rendering and presentation. It excludes initial
+setup and release. The run must move points and produce one undo step.
+
+| Framing (cm) | cm/px | Distinct points moved | Mean | Median | p95 | Mean fps |
+|---:|---:|---:|---:|---:|---:|---:|
+| 148 | 0.501 | 27,617 | 5.11 ms | 4.94 ms | 6.48 ms | 195.56 |
+| 296 | 1.001 | 110,476 | 17.08 ms | 14.67 ms | 24.80 ms | 58.56 |
+| 500 | 1.691 | 393,648 | 39.31 ms | 36.95 ms | 69.11 ms | 25.44 |
+
+The close view meets the 60 fps target. The middle view clears the
+30 fps minimum. The wide view misses it, so R12 remains open. A fixed
+screen diameter covers more of the surface as the camera zooms out.
+
+For comparison, repeat the isolated measurements with
+`cargo test --release --locked -p grid4d-render --lib sculpt_budget -- --ignored --nocapture --test-threads=1`.
+On the million-quad plane a point edit took 7.96 ms, the first pick
+709.75 ms, tessellation 177.89 ms and a full upload with wait 192.36 ms.
+On the 1.5-million-quad cube the dirty page counts and bytes matched
+19.2. The handover took 6.56 ms.
+
+| Radius (cm) | Pick, dab and refit | Normals, page writes and submit | Total |
+|---:|---:|---:|---:|
+| 25 | 0.32 ms | 0.73 ms | 1.04 ms |
+| 50 | 1.67 ms | 2.29 ms | 3.96 ms |
+| 100 | 7.48 ms | 5.89 ms | 13.37 ms |
+
+**Memory.** Run `cargo test --workspace --locked --test steady_frame -- --nocapture --test-threads=1`.
+The counting allocator recorded 361.48 MiB retained on the test thread
+after building the million-quad CPU surface. Five consecutive warm
+dabs, including picking, refits, dirty normals and cancellation, made
+zero allocations. The separate 100-step history test retained 33.97 MiB.
+For the full Guardian test (`phase_19_creature_bust` run alone), the
+Windows process peak working set sampled every 100 ms reached 516.38 MiB.
+This includes the editor, baking and CPU rendering. These tests used
+the local test profile with optimisation level 1 for geometry and 0
+elsewhere. The memory figures exclude GPU memory.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

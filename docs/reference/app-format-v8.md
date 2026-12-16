@@ -30,7 +30,7 @@ strokes stay out of the archive.
 ## Reading and writing
 
 - grid4d-io writes v8 on every save. Its v8 module owns the current types.
-  Until 1.5 ships, additions must be optional with defaults or new variants.
+  Version 8 and its two golden archives are frozen with Grid4D 1.5.
 - Upgrade archived JSON one version at a time through v7, then call
   `v7::upgrade`. List new optional fields in `ADDED` to discard them
   from v7 input. List new enum values in `NEW_VALUES` to reject them
@@ -46,5 +46,5 @@ strokes stay out of the archive.
 - [x] Random v7 scenes including fields and history round-trip through v8.
 - [x] Exercise damaged fixtures and seed the load fuzz target with v8.
 - [x] Level-zero offsets round-trip. Invalid entries and tags labelled v7 fail.
-- [ ] Each later step extends the full v8 fixture, upgrade lists, tests
-      and file format together. Freeze v8 at release.
+- [x] Freeze the v8 writer, upgrade lists, tests and golden archives
+      with Grid4D 1.5 on 2026-12-16.

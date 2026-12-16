@@ -123,6 +123,10 @@ reads a stamp and a callback for the active layer's contribution. Erase
 subtracts that contribution from each touched point's initial position.
 Layer and non-accumulating strokes track peak influence until release.
 
+`examples/sculpt_view.rs` drives the native editor with a continuous
+Draw stroke. It checks that release produces a single undo step and
+measures [frame times at three zoom levels](performance.md#release-measurements-199).
+
 **Masks and symmetry.** Each Sculpt level has one shared
 `Chunked<f32>` mask. A session tracks the original weights of touched
 points until release. Mask strokes update dirty corner pages without

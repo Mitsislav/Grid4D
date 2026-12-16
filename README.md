@@ -34,6 +34,10 @@ Direct3D 12 or Metal (any from the last decade).
   along a spline, weld, melt, dissolve, optimize) with snapping and soft
   selection; live Booleans, Symmetry, Instances, Join and Reduce;
   Subdivision Surfaces with edge creases; hard edges and weighted normals.
+- **Sculpting and painting** — shape a mesh in layers with thirteen
+  brushes, masks and symmetry. Bake fine detail into normal and
+  displacement maps. Paint vertex colours and deformer weights.
+  [Try the illustrated walkthrough](docs/manual.md#1117-sculpt-and-paint-a-creature).
 - **Splines** — spline shapes, the Pen, point and handle editing; Spline
   Booleans; surfaces from splines: Extrude, Lathe, Sweep, Loft; 3D text.
 - **Deformers and clones** — Bend, Twist, Taper, Bulge, FFD, Wrap, Follow
@@ -79,7 +83,7 @@ Direct3D 12 or Metal (any from the last decade).
 - [The `.g4d` file format](docs/FILE_FORMAT.md), so other programs can read
   and write it.
 - [Changelog](CHANGELOG.md) and the [plan](docs/IMPLEMENTATION_PLAN.md),
-  including what comes after 1.4.
+  including what comes after 1.5.
 - [Architecture](docs/ARCHITECTURE.md) — how the code is organised, for
   contributors; [performance](docs/performance.md) — what is measured.
 

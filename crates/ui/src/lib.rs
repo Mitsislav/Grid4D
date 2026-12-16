@@ -15,6 +15,8 @@
 //! * GPU work is delegated to `grid4d-render`, which draws the 3D view into its own
 //!   offscreen target; this crate only shows that target as an egui texture.
 
+#[cfg(test)]
+mod acceptance_19;
 pub mod autosave;
 pub mod baking;
 pub mod brushes;

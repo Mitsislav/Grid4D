@@ -1,7 +1,7 @@
 # The `.g4d` file format
 
 The specification of Grid4D's document files, so that other programs can read
-and write them. The 1.5 development build writes **format version 8**.
+and write them. Grid4D 1.5 writes **format version 8** (frozen).
 Version 7 was frozen with Grid4D 1.4 on 2026-12-01. Versions 3 through 8
 share the same container. For the differences see
 [Version 8 and version 7](#version-8-and-version-7),
@@ -11,8 +11,8 @@ share the same container. For the differences see
 [Version 4 and version 3](#version-4-and-version-3) and
 [Versions](#versions).
 
-> Version 8 is open to additions until Grid4D 1.5 ships. Every released
-> version remains frozen.
+> Version 8 was frozen with Grid4D 1.5 on 2026-12-16. Further format
+> changes require a new version, migration and fixtures.
 
 ## The container
 
@@ -415,8 +415,7 @@ truncated and oversized entries are errors. A material's optional
 string disables the multiplier. The version 7 upgrade discards this
 material field and rejects the new tag type.
 
-See the [Phase 19 format plan](reference/app-format-v8.md) for later
-additions.
+See the [version 8 specification](reference/app-format-v8.md) for migration tests.
 
 ## Version 7 and version 6
 
@@ -545,7 +544,7 @@ its `version` says `3`.
 | 5 | the same archive with version 5's additions; Grid4D 1.2 (frozen) | yes, converted when opened |
 | 6 | the same archive with version 6's additions; Grid4D 1.3 (frozen) | yes, converted when opened |
 | 7 | the same archive with version 7's additions; Grid4D 1.4 (frozen) | yes, converted when opened |
-| 8 | the same archive, Grid4D 1.5 in development | read and written |
+| 8 | the same archive, Grid4D 1.5 (frozen) | read and written |
 
 A version grows during development only by optional fields and new types.
 **From Grid4D 1.0 a released version never changes:** new data means a new

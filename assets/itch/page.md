@@ -37,7 +37,12 @@ hand.
 > weighted normals; splines drawn with the Pen, Spline Booleans, and
 > surfaces made from splines: Extrude, Lathe, Sweep, Loft and 3D text.
 >
-> **Deform and clone** (new in 1.4) — fields that say where and how much
+> **Sculpt and paint** (new in 1.5) — work in layers with thirteen
+> brushes, mirror your strokes and protect details with a mask. Bake
+> normal and displacement maps, paint colours directly on the model
+> and brush on weights to control how it bends.
+>
+> **Deform and clone** — fields that say where and how much
 > (shapes, noise, formulas, pictures, stacked with blend modes) for
 > effectors, deformers and Vertex Maps; a Cloner along splines, over
 > surfaces and in honeycombs; a Matrix, Text Clones whose letters fly in,

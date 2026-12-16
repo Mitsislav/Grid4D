@@ -12,11 +12,11 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 19 — Sculpting and painting (v1.5), started 2026-12-13 |
-| Last release | 1.4.0, tag `v1.4.0` on 6f9d03d (2026-12-01) |
-| Current step | 19.8 — weight painting and scripting. R12 and R13 remain open |
-| Next implementation | 19.9 — illustrated manual, walkthrough, acceptance checks, budget and v1.5 release |
-| Tests | 1201 workspace tests passed, 30 ignored. The native vertex colour test passed separately. Clippy and rustfmt clean. |
+| Current phase | 19 — Sculpting and painting (v1.5), 2026-12-13 to 2026-12-16 |
+| Last release | 1.5.0, local tag `v1.5.0` (2026-12-16). Publication pending |
+| Current step | 19.9 — illustrated walkthrough, acceptance tests and v8 freeze. R12 and R13 remain open |
+| Next implementation | Phase 20 — Characters and animation 2 (v1.6) |
+| Tests | 1204 workspace tests passed, 31 ignored. Native GPU checks ran separately. Clippy and rustfmt clean. |
 
 ---
 
@@ -3869,7 +3869,7 @@ risks R5 – R8 go with it.
 
 ---
 
-## Phase 19 — Sculpting and painting (2026-12-13 – )
+## Phase 19 — Sculpting and painting (2026-12-13 – 2026-12-16)
 
 | Step | What was built | Tests |
 |------|----------------|-------|
@@ -3881,7 +3881,8 @@ risks R5 – R8 go with it.
 | 19.5 | `382ae63` Mask brush and filters, shared level masks in v8, selection and Vertex Map transfers, shaded preview, local mirror planes and front-face filtering | 1171 |
 | 19.6 | `cb8fc75` Bake Sculpt Maps, tangent normals and signed heights on a worker, edge padding, linear 16-bit PNG and float EXR, linked or embedded textures and optional material assignment | 1182 |
 | 19.7 | `8a21d89` Named RGBA tags, Paint and selection Fill, material colour in the viewport and tracer, glTF and OBJ colours, binary v8 entries and the v7 upgrade | 1193 |
-| 19.8 | Weight painting, live deformer feedback, the field ramp, scripting, random command coverage and shared topology protection across Takes | 1201 |
+| 19.8 | `4aeaa29` Weight painting, live deformer feedback, the field ramp, scripting, random command coverage and shared topology protection across Takes | 1201 |
+| 19.9 | `v1.5.0` Guardian walkthrough and example, end-to-end sculpt and paint tests, native timing and the v8 freeze | 1204 |
 
 **19.1 — Preparing for the first brush stroke**
 
@@ -4101,6 +4102,34 @@ risks R5 – R8 go with it.
   The local test profile used optimisation level 1 for geometry and
   level 0 elsewhere. Clippy passed with warnings denied and the format
   check passed.
+
+**19.9 — Guardian and Grid4D 1.5.0 (2026-12-16)**
+
+- **Walkthrough.** The [illustrated chapter](manual.md#1117-sculpt-and-paint-a-creature)
+  starts with [Guardian](examples/guardian.g4d), a 1,500-quad head
+  with six UV islands. The native walkthrough test generates the file
+  and the three views. Four subdivisions give 384,000 quads. The
+  separate timing scene starts at 5,890 to reach 1,507,840.
+- **Acceptance.** The editor test drives mirrored strokes, masked eyes,
+  wrinkles following a coarse jaw edit and a scar layer at half strength.
+  It bakes both maps at levels 0 and 1. At 80 × 80 and four samples,
+  the mean absolute RGB difference between the level 4 render and
+  baked level 1 was 0.56 on a 0–255 scale. It checks skin colour,
+  weighted Bend, undo, redo and a byte-for-byte v8 round trip.
+  The editor also opens all 15 fixtures from versions 1 to 8.
+- **Budget.** The [native measurements](performance.md#release-measurements-199)
+  reached 195.56, 58.56 and 25.44 fps with the same 200 px brush
+  at increasing viewing distances. R12 stays open for the wide view.
+  A warm stroke on a million quads made zero tracked CPU allocations.
+  Guardian peaked at 516.38 MiB of working set. The separate 100-step
+  history used 33.97 MiB.
+- **Remaining checks.** Pressure used synthetic touch events. A real
+  Windows pen was unavailable (R13). Animated layer strengths and the
+  export of sculpted generator inputs at Render level remain deferred.
+- **Release.** The 15 workspace packages move to 1.5.0. The v8 format
+  and fixtures are frozen. The local workspace run used optimisation
+  level 1 for geometry and 0 elsewhere. The native timing, patch and
+  vertex colour checks used a release build.
 
 ---
 

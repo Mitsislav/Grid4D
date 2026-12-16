@@ -2110,3 +2110,97 @@ fn readme_pictures() {
     )
     .unwrap();
 }
+
+#[path = "support/bust.rs"]
+mod bust;
+
+/// Capture the Sculpt layout, skin colours and the jaw weights in the same view.
+#[test]
+#[ignore = "renders the sculpt and paint walkthrough on a graphics adapter"]
+fn sculpt_and_paint_pictures() {
+    use glam::Vec3;
+    use grid4d_geom::sculpt::Brush;
+    use grid4d_scene::{MapSource, MeshHandle, Node, ObjectKind, Sculpt, Tag, Tags, VertexColour, VertexMap};
+    use grid4d_ui::{Tool, workspace::Layout};
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = Document::new("Guardian");
+    let mesh = MeshHandle::new(bust::head());
+    let mut skin = VertexColour::white(mesh.mesh().point_count());
+    skin.name = "Lagoon".into();
+    let mut weights = Vec::new();
+    for (i, p) in mesh.mesh().points().iter().enumerate() {
+        let x = p.x.abs();
+        let mask = |a: f32, b: f32, w: f32, h: f32| (-((x - a) / w).powi(2) - ((p.y - b) / h).powi(2)).exp();
+        let front = (p.z / 32.).clamp(0., 1.);
+        weights.push(front * mask(21., -49., 51., 35.));
+        let ocean = Vec3::new(0.012, 0.12, 0.18);
+        let turquoise = Vec3::new(0.03, 0.63, 0.56);
+        let gold = Vec3::new(1., 0.43, 0.067);
+        let colour = ocean
+            .lerp(turquoise, (p.y / 180. + 0.5).clamp(0., 1.))
+            .lerp(Vec3::new(0.72, 0.89, 0.72), front * mask(0., -33., 48., 40.))
+            .lerp(ocean, front * mask(36., 26., 29., 17.))
+            .lerp(
+                gold,
+                front * (mask(0., 69., 13., 30.) + mask(56., -3., 25., 10.)).min(1.),
+            );
+        *skin.values.get_mut(i).unwrap() = [colour.x, colour.y, colour.z, 1.];
+    }
+    let mut tag = Sculpt::zero(mesh.mesh().point_count());
+    for depth in 1..=2 {
+        tag = tag.subdivided(grid4d_geom::multires::count_at(mesh.mesh(), mesh.topology(), depth).unwrap());
+    }
+    let head = Node::new("Guardian", ObjectKind::polygon(mesh));
+    let id = doc.scene.insert(head);
+    grid4d_io::save(&doc, &dir.join("guardian.g4d")).unwrap();
+    doc.scene.get_mut(id).unwrap().data.tags = vec![
+        Tag::Sculpt(tag.into()),
+        Tag::VertexColour(skin),
+        Tag::VertexMap(VertexMap {
+            name: "Jaw".into(),
+            source: MapSource::Stored(Some(weights.into())),
+        }),
+    ];
+    let mut h = harness_with(doc, Language::English, ColorTheme::Dark);
+    let shell = h.state_mut();
+    shell.workspace.use_layout(Layout::Sculpt);
+    shell.panels.viewport.show_views(Some(3));
+    shell.panels.viewport.frame_scene(&shell.doc.scene);
+    let editor = &mut shell.editor;
+    editor.tool = Tool::Sculpt;
+    editor.brushes.show_options = true;
+    editor.brushes.mirror = [true, false, false];
+    editor.sculpt.brush = Brush::Mask;
+    editor.sculpt.radius = 33.;
+    editor.sculpt.strength = 1.;
+    h.run_steps(4);
+    let at = |h: &Harness<'_, Shell>, x, y| h.state().panels.viewport.screen_position(Vec3::new(x, y, 0.)).unwrap();
+    let eye = at(&h, 37., 27.);
+    click(&mut h, eye);
+    assert!(
+        h.state().doc.scene.get(id).unwrap().data.tags.sculpt().unwrap().masks[2]
+            .iter()
+            .any(|&v| v > 0.)
+    );
+    let editor = &mut h.state_mut().editor;
+    editor.sculpt.brush = Brush::Inflate;
+    editor.sculpt.strength = 0.35;
+    editor.sculpt.radius = 51.;
+    let cheek = at(&h, 45., 2.);
+    click(&mut h, cheek);
+    h.hover_at(cheek);
+    save(&mut h, &dir, "sculpt");
+    for (weights, name, y) in [(false, "paint-colours", 58.), (true, "paint-weights", -42.)] {
+        let editor = &mut h.state_mut().editor;
+        editor.tool = Tool::Paint;
+        editor.paint_weights = weights;
+        editor.paint.rgba = [0.03, 0.63, 0.56, 1.];
+        editor.sculpt.strength = 0.75;
+        editor.brushes.show_options = true;
+        h.hover_at(at(&h, 20., y));
+        h.run_steps(4);
+        save(&mut h, &dir, name);
+    }
+}

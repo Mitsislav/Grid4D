@@ -22,6 +22,9 @@ screenshots come from the application itself.
 9. [Files](#9-files)
 10. [Timeline and playback](#10-timeline-and-playback)
 11. [Polygon modelling](#11-polygon-modelling)
+    · [Sculpt](#1112-sculpt)
+    · [Paint](#1115-paint-vertex-colours)
+    · [Creature walkthrough](#1117-sculpt-and-paint-a-creature)
 12. [Generators: Subdivision Surface, Boolean, Symmetry, Instance, Join and Reduce](#12-generators-subdivision-surface-boolean-symmetry-instance-join-and-reduce)
 13. [Splines](#13-splines)
 14. [Deformers](#14-deformers)
@@ -945,9 +948,9 @@ earlier version.
 **Files and Grid4D versions.** Each Grid4D opens every file an earlier one
 saved, unchanged, and saves in its own version of the format, which holds
 what it adds: Grid4D 1.1 saves version 4, Grid4D 1.2 version 5, Grid4D 1.3
-version 6 and Grid4D 1.4 version 7. The 1.5 development build writes
-**version 8**. To keep working in 1.4 as well, use **Save As** in the
-development build and choose a different name. Grid4D 1.4 cannot open
+version 6 and Grid4D 1.4 version 7. Grid4D 1.5 writes **version 8**.
+To keep working in 1.4 as well, use **Save As** in 1.5 and choose a
+different name. Grid4D 1.4 cannot open
 a version 8 file, even if you only changed the name of an object.
 
 ## 10. Timeline and playback
@@ -1727,6 +1730,63 @@ Spacing, pen pressure, stamps, falloff and mirror planes work as for
 colour painting. The brush follows the surface as it was at the start
 of each stroke. Paint works at level 0. Use **Bake Level to Object** to
 paint additional points from a finer sculpt level.
+
+### 11.17 Sculpt and paint a creature
+
+Open [Guardian](examples/guardian.g4d) in Grid4D 1.5. Save a working
+copy before starting. The head has 1,500 quads and six UV islands with
+space between them. The steps below take it from a smooth base to a
+painted character with a jaw that bends independently.
+
+**Shape the face.** Select Guardian. Choose **Layout ▸ Sculpt** and
+press **F4** for the front view. Press **H** to frame the scene. Add a
+**Sculpt** tag from the Object Manager's **Tags** menu and click
+**Subdivide** once. Choose **Grab** in Brushes and turn on **Mirror X**.
+Pull one cheek out a little. Both cheeks should widen in one stroke.
+Switch to **Draw** and build up the brows. Use **Shift** to soften a
+ridge. Try Undo and Redo to check both sides together.
+
+**Keep the sockets clear.** Choose **Mask** at full strength and paint
+one eye. Look for a matching dark patch over the other eye. Switch to
+**Inflate**, reduce Strength to about 35% and stroke across the cheek
+towards the lower eyelid. The masked points stay in place.
+
+![Sculpt layout with Inflate, Mirror X and both eye sockets masked](images/manual/sculpt.png)
+
+**Add detail and revise the jaw.** Subdivide until the tag shows level
+4. Each subdivision splits a quad into four, giving 384,000 faces here.
+Draw short wrinkles beside the mouth with a small **Crease** brush.
+Set **Edit Level** to 2, widen the jaw with **Grab**, then return to
+level 4. The wrinkles follow the new shape. Turn off **Mirror X**,
+choose **Add Sculpt Layer**, name it *Scars* and add a single crease.
+Set that layer's strength to 50% to soften just the scar.
+
+**Bake a lighter version.** Save the sculpt. In **Bake Sculpt Maps…**
+choose level 4 as the source, level 1 as the target and **Both** maps.
+Choose **Embedded** and **Connect Material**. Click **Bake**, then
+render. The new material supplies the detail while the render uses
+level 1. Use Undo and render again to compare with the original level
+4 surface. Redo restores the baked maps. For maps on the original
+1,500 quads, repeat with target level 0.
+
+**Colour the skin.** Choose **Paint ▸ Vertex Colour** in the Tool view.
+Deselect all points. Use **Fill** for the base colour, then **Mix** to
+paint a lighter muzzle and contrasting marks. Name the Vertex Colour
+tag *Lagoon*. In the baked material, enter *Lagoon* in **Base ▸ Vertex
+Colour** and set **Base Color** to white. Render to check the tint.
+
+![Paint in Mix mode with the Lagoon colour set on the base points](images/manual/paint-colours.png)
+
+**Isolate the jaw.** Switch Paint to **Vertex Map**. Enable **Mirror X**
+and brush the chin with **Add** at 100% weight. Name the map *Jaw*.
+Add a **Bend** as a child of Guardian. In the Bend's **Fields** tab,
+add a **Vertex Map** layer named *Jaw*. Give the Bend a small,
+nonzero strength. Select Guardian again and paint the yellow area
+out towards the cheeks. Check that the blue forehead stays put.
+Press **Esc** during a stroke to restore the previous bend. Save and
+reopen the working copy to pick up where you left off.
+
+![The Jaw map with full weight at the chin fading to zero above the mouth](images/manual/paint-weights.png)
 
 ## 12. Generators: Subdivision Surface, Boolean, Symmetry, Instance, Join and Reduce
 

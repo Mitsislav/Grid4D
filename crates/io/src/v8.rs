@@ -1,4 +1,4 @@
-//! Format version 8 (current, open until Grid4D 1.5): a zip
+//! Format version 8 (current, frozen with Grid4D 1.5): a zip
 //! archive. `document.json` holds the document (under the tag `"grid4d"`),
 //! and each mesh is a binary file `meshes/<index>.bin`.
 //!
@@ -7,8 +7,8 @@
 //! point indices (faces counter-clockwise, in order), then — if `uvs` —
 //! `corners × 2` f32 UVs.
 //!
-//! Phase 19 extends the frozen version 7 layout. List each addition in
-//! `v7.rs` and docs/FILE_FORMAT.md, and extend the full v8 fixture. Older
+//! The v8 layout is frozen. New data requires a new version, migration
+//! and fixtures. See docs/FILE_FORMAT.md for the v8 additions. Older
 //! archives reach these types after the JSON upgrades through [`crate::v7::upgrade`].
 
 use std::{

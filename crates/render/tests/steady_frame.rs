@@ -347,6 +347,46 @@ fn warm_sculpt_dabs_and_dirty_normals_allocate_nothing() {
     assert_eq!(measured.count_total, 0, "warm stroke allocated {measured:?}");
 }
 
+/// A continuous 200 px diameter stroke at 0.5 cm/px. Keep the surface
+/// alive across passes and check all work from picking to dirty normals.
+#[test]
+fn a_warm_stroke_on_a_million_quads_allocates_nothing() {
+    use grid4d_geom::{
+        Smoothing, primitives,
+        sculpt::{PAGE, Settings, Surface},
+    };
+    let mut surface = None;
+    let setup = allocation_counter::measure(|| {
+        surface = Some(Surface::new(primitives::plane(1000., 1000., 1000, 1000)));
+    });
+    println!("Million-quad surface setup {setup:?}");
+    let mut surface = surface.unwrap();
+    let dab = Settings {
+        radius: 50.,
+        ..Settings::default()
+    }
+    .dab(None, false, false);
+    let mut pass = || {
+        for offset in [-20., -10., 0., 10., 20.] {
+            let at = surface.hit(Vec3::new(offset, 100., 0.), -Vec3::Y).unwrap();
+            surface.dab(at, dab);
+            assert!(!surface.corner_pages().is_empty());
+            for &page in surface.corner_pages() {
+                let first = page as usize * PAGE;
+                for c in first..first + PAGE {
+                    std::hint::black_box(surface.corner_normal(c, Smoothing::Smooth));
+                }
+            }
+            surface.clear_pages();
+        }
+        surface.finish(true);
+        surface.clear_pages();
+    };
+    pass();
+    let measured = allocation_counter::measure(pass);
+    assert_eq!(measured.count_total, 0, "warm stroke allocated {measured:?}");
+}
+
 /// Keep the complete undo history alive. A 51 by 51 area on a mesh with
 /// 501 points per row crosses seven or eight chunks depending on alignment.
 #[test]

@@ -7,12 +7,17 @@ may grow in a minor version and change only in a major one.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-16
+
+Sculpt on multiple levels, bake detail into textures and paint point
+colours or deformer weights. The [illustrated walkthrough](docs/manual.md#1117-sculpt-and-paint-a-creature)
+covers a complete workflow.
+
 ### Added
 
 - Paint stored Vertex Maps with live deformer feedback, a blue-to-yellow
   preview and a selection fill. Scripts can inspect sculpt levels and
   layers and read or set named point weights and colours.
-
 - Paint linear RGBA colours on polygon points, fill a selection and
   multiply a material's Base Color by a named Vertex Colour tag.
   Exchange these colours with glTF (RGBA) and OBJ (RGB).
@@ -41,6 +46,20 @@ may grow in a minor version and change only in a major one.
 
 - Saving a document now writes `.g4d` version 8. All earlier versions
   still open. Keep a separate copy for use with Grid4D 1.4 or earlier.
+
+### Fixed
+
+- A Sculpt tag in another Take now protects the shared mesh from edits
+  that would make its point offsets invalid.
+
+### Known limitations
+
+- On dense meshes a wide view can bring drawing below 30 fps. Zoom in
+  or reduce the radius to cover fewer points. See the [viewport measurements](docs/performance.md#release-measurements-199).
+- Pressure was tested with simulated input. Verification with a Windows
+  pen is pending.
+- Sculpt layer strength cannot be animated. When exporting a generator,
+  its sculpted inputs use their View level.
 
 ## [1.4.0] - 2026-12-01
 
