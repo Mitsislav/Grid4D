@@ -12,7 +12,8 @@ use crate::i18n::tr;
 use crate::{
     EditorState,
     panels::{
-        AttributesPanel, CoordinatesPanel, FCurvePanel, MaterialsPanel, OutlinerPanel, TimelinePanel, ViewportPanel,
+        AttributesPanel, CoordinatesPanel, DopeSheetPanel, FCurvePanel, MaterialsPanel, OutlinerPanel, TimelinePanel,
+        ViewportPanel,
     },
     theme::{self, metrics, palette as p},
 };
@@ -30,6 +31,7 @@ pub enum Pane {
     Coordinates,
     Layers,
     Timeline,
+    DopeSheet,
     FCurve,
     Materials,
     Textures,
@@ -38,7 +40,7 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Viewport,
         Self::Objects,
         Self::Takes,
@@ -46,6 +48,7 @@ impl Pane {
         Self::Coordinates,
         Self::Layers,
         Self::Timeline,
+        Self::DopeSheet,
         Self::FCurve,
         Self::Materials,
         Self::Textures,
@@ -64,6 +67,7 @@ impl Pane {
             Self::Coordinates => "Coordinates",
             Self::Layers => "Layers",
             Self::Timeline => "Timeline",
+            Self::DopeSheet => "Dope Sheet",
             Self::FCurve => "F-Curve",
             Self::Materials => "Materials",
             Self::Textures => "Textures",
@@ -83,6 +87,7 @@ impl Pane {
             Self::Coordinates => "Coordinate Manager",
             Self::Layers => "Layer Manager",
             Self::Timeline => "Timeline",
+            Self::DopeSheet => "Dope Sheet",
             Self::FCurve => "F-Curve Editor",
             Self::Materials => "Material Manager",
             Self::Textures => "Texture Manager",
@@ -100,8 +105,9 @@ impl Pane {
             Self::Attributes => &[Self::Coordinates, Self::Layers],
             Self::Coordinates => &[Self::Attributes, Self::Layers],
             Self::Layers => &[Self::Attributes, Self::Objects],
-            Self::Timeline => &[Self::FCurve, Self::Materials],
-            Self::FCurve => &[Self::Timeline, Self::Materials],
+            Self::Timeline => &[Self::FCurve, Self::DopeSheet, Self::Materials],
+            Self::DopeSheet => &[Self::Timeline, Self::FCurve, Self::Materials],
+            Self::FCurve => &[Self::Timeline, Self::DopeSheet, Self::Materials],
             Self::Materials => &[Self::Timeline, Self::FCurve, Self::Objects],
             Self::Textures => &[Self::Materials, Self::Timeline, Self::Objects],
             Self::Brushes => &[Self::Attributes, Self::Objects],
@@ -190,6 +196,7 @@ pub struct Panels {
     pub attributes: AttributesPanel,
     pub coordinates: CoordinatesPanel,
     pub timeline: TimelinePanel,
+    pub dope_sheet: DopeSheetPanel,
     pub fcurve: FCurvePanel,
     pub materials: MaterialsPanel,
     pub textures: crate::panels::TextureManagerPanel,
@@ -207,6 +214,7 @@ impl Panels {
             attributes: AttributesPanel::default(),
             coordinates: CoordinatesPanel::default(),
             timeline: TimelinePanel::default(),
+            dope_sheet: DopeSheetPanel::default(),
             fcurve: FCurvePanel::default(),
             materials: MaterialsPanel,
             textures: crate::panels::TextureManagerPanel::default(),
@@ -379,6 +387,7 @@ impl Behavior<Pane> for Dispatch<'_> {
                         Pane::Attributes => panels.attributes.show(ui, doc, editor),
                         Pane::Coordinates => panels.coordinates.show(ui, doc, editor),
                         Pane::Timeline => panels.timeline.show(ui, doc, editor),
+                        Pane::DopeSheet => panels.dope_sheet.show(ui, doc, editor),
                         Pane::FCurve => panels.fcurve.show(ui, doc, editor),
                         Pane::Materials => panels.materials.show(ui, doc, editor),
                         Pane::Textures => panels.textures.show(ui, doc, editor),
@@ -488,15 +497,15 @@ fn linear(tiles: &mut Tiles<Pane>, horizontal: bool, children: &[(TileId, f32)])
 /// The tree of a preset layout.
 fn preset(layout: Layout) -> Tree<Pane> {
     use Pane::{
-        Attributes, Brushes, Coordinates, FCurve, Layers, Materials, Objects, Takes, Textures, Timeline, UvEditor,
-        Viewport,
+        Attributes, Brushes, Coordinates, DopeSheet, FCurve, Layers, Materials, Objects, Takes, Textures, Timeline,
+        UvEditor, Viewport,
     };
     let mut tiles = Tiles::default();
     let t = &mut tiles;
     let root = match layout {
         Layout::Standard => {
             let viewport = tabs(t, &[Viewport]);
-            let bottom = tabs(t, &[Timeline, FCurve, Materials, Textures, UvEditor]);
+            let bottom = tabs(t, &[Timeline, DopeSheet, FCurve, Materials, Textures, UvEditor]);
             let left = linear(t, false, &[(viewport, 0.8), (bottom, 0.2)]);
             let objects = tabs(t, &[Objects, Takes]);
             let attributes = tabs(t, &[Attributes, Coordinates, Layers, Brushes]);
@@ -505,7 +514,7 @@ fn preset(layout: Layout) -> Tree<Pane> {
         }
         Layout::Modeling => {
             let viewport = tabs(t, &[Viewport, UvEditor]);
-            let bottom = tabs(t, &[Timeline, FCurve]);
+            let bottom = tabs(t, &[Timeline, DopeSheet, FCurve]);
             let left = linear(t, false, &[(viewport, 0.86), (bottom, 0.14)]);
             let objects = tabs(t, &[Objects, Takes, Layers, Materials, Textures]);
             let attributes = tabs(t, &[Attributes, Brushes]);
@@ -516,7 +525,7 @@ fn preset(layout: Layout) -> Tree<Pane> {
         }
         Layout::Sculpt => {
             let brushes = tabs(t, &[Brushes, Materials, Textures]);
-            let viewport = tabs(t, &[Viewport, UvEditor, Timeline, FCurve]);
+            let viewport = tabs(t, &[Viewport, UvEditor, Timeline, DopeSheet, FCurve]);
             let objects = tabs(t, &[Objects, Takes, Layers]);
             let attributes = tabs(t, &[Attributes, Coordinates]);
             let right = linear(t, false, &[(objects, 0.35), (attributes, 0.65)]);
@@ -524,7 +533,7 @@ fn preset(layout: Layout) -> Tree<Pane> {
         }
         Layout::Animate => {
             let viewport = tabs(t, &[Viewport]);
-            let bottom = tabs(t, &[FCurve, Timeline, Materials, Textures, UvEditor]);
+            let bottom = tabs(t, &[FCurve, DopeSheet, Timeline, Materials, Textures, UvEditor]);
             let left = linear(t, false, &[(viewport, 0.55), (bottom, 0.45)]);
             let objects = tabs(t, &[Objects, Takes, Layers]);
             let attributes = tabs(t, &[Attributes, Coordinates, Brushes]);

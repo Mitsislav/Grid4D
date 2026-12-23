@@ -18,10 +18,14 @@ gltf.workspace = true
 tobj.workspace = true
 png.workspace = true
 image.workspace = true
+rav1e.workspace = true
 flate2.workspace = true
+symphonia.workspace = true
 half.workspace = true
 
 [dev-dependencies]
+# Reads our movies' sound back in the tests.
+symphonia = { workspace = true, features = ["isomp4"] }
 criterion.workspace = true
 exr.workspace = true
 proptest.workspace = true

@@ -20,11 +20,11 @@ next start.
 
 You need Rust **1.95 or newer** (`rustup update stable`). On Windows also the
 MSVC build tools (installed with Visual Studio's "Desktop development with
-C++"); on Linux the usual X11 / Wayland development packages:
+C++"); on Linux the usual X11 / Wayland and ALSA development packages:
 
 ```bash
 sudo apt-get install libxkbcommon-dev libwayland-dev libx11-dev \
-  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
+  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev
 ```
 
 Then:

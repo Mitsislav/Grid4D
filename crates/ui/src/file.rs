@@ -13,7 +13,7 @@ use std::{
 use egui::ViewportCommand;
 use grid4d_io::{ObjectEntry, Objects};
 
-use grid4d_scene::{Document, ImageFormat, MeshHandle, NodeData, NodeId, ObjectKind, PngPasses, SceneEdit, Tags};
+use grid4d_scene::{Document, ImageFormat, MeshHandle, Node, NodeData, NodeId, ObjectKind, PngPasses, SceneEdit, Tags};
 
 use crate::i18n::{key, tr, trf};
 use crate::{
@@ -58,6 +58,16 @@ pub trait FileDialogs: std::fmt::Debug {
     /// A picture to link a texture to (Relink…), or `None` if cancelled.
     fn pick_texture(&mut self, directory: Option<&Path>) -> Option<PathBuf> {
         self.pick_open(directory)
+    }
+    /// The document's sound (Animate ▸ Sound ▸ Add Sound…), or `None` if
+    /// cancelled.
+    fn pick_sound(&mut self, directory: Option<&Path>) -> Option<PathBuf> {
+        self.pick_open(directory)
+    }
+    /// Where to write an embedded sound out (Unembed…), or `None` if
+    /// cancelled. `suggested` is its original file name.
+    fn pick_sound_save(&mut self, directory: Option<&Path>, suggested: &str) -> Option<PathBuf> {
+        self.pick_save(directory, suggested)
     }
     /// Saved documents for the Render Queue (Add Files…); empty if cancelled.
     fn pick_documents(&mut self, directory: Option<&Path>) -> Vec<PathBuf> {
@@ -121,9 +131,18 @@ impl FileDialogs for NativeDialogs {
     }
 
     fn pick_render_output(&mut self, directory: Option<&Path>, suggested: &str) -> Option<PathBuf> {
+        let movie = Path::new(suggested)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ["mp4", "mov"].iter().any(|m| ext.eq_ignore_ascii_case(m)));
+        let (name, extensions) = if movie {
+            (tr("Movies (MP4, MOV)"), ["mp4", "mov"])
+        } else {
+            (tr("Pictures (PNG, OpenEXR)"), ["png", "exr"])
+        };
         with_directory(rfd::FileDialog::new(), directory)
             .set_title(tr("Save Render As"))
-            .add_filter(tr("Pictures (PNG, OpenEXR)"), &["png", "exr"])
+            .add_filter(name, &extensions)
             .set_file_name(suggested)
             .save_file()
     }
@@ -149,6 +168,24 @@ impl FileDialogs for NativeDialogs {
             .set_title(tr("Relink Texture"))
             .add_filter(tr("Pictures"), &grid4d_io::TEXTURE_EXTENSIONS)
             .pick_file()
+    }
+
+    fn pick_sound(&mut self, directory: Option<&Path>) -> Option<PathBuf> {
+        with_directory(rfd::FileDialog::new(), directory)
+            .set_title(tr("Add Sound"))
+            .add_filter(tr("Sounds"), &grid4d_io::SOUND_EXTENSIONS)
+            .pick_file()
+    }
+
+    fn pick_sound_save(&mut self, directory: Option<&Path>, suggested: &str) -> Option<PathBuf> {
+        let dialog = with_directory(rfd::FileDialog::new(), directory)
+            .set_title(tr("Unembed Sound"))
+            .set_file_name(suggested);
+        match Path::new(suggested).extension().and_then(|ext| ext.to_str()) {
+            Some(extension) => dialog.add_filter(tr("Sounds"), &[extension]),
+            None => dialog,
+        }
+        .save_file()
     }
 
     fn pick_folder(&mut self, directory: Option<&Path>) -> Option<PathBuf> {
@@ -222,6 +259,8 @@ fn with_extension(path: PathBuf) -> PathBuf {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileAction {
     New,
+    /// Start from an untitled copy of a starter scene.
+    NewFromExample(crate::examples::Example),
     /// Ask for a document, then open it.
     Open,
     /// Open this document (File ▸ Open Recent).
@@ -423,6 +462,14 @@ fn perform(action: FileAction, doc: &mut Document, editor: &mut EditorState, vie
             new.render = grid4d_scene::RenderSettings::for_new_documents();
             replace(doc, editor, viewport, new, None);
         }
+        FileAction::NewFromExample(example) => {
+            let opened = example.open();
+            replace(doc, editor, viewport, opened.doc, None);
+            // The free camera sees all of it; the view looks through the scene's own.
+            viewport.frame_scene(&doc.scene);
+            editor.view_camera = Some(opened.camera);
+            editor.selection.set_single(opened.selected);
+        }
         FileAction::Open => {
             let directory = editor.file.directory().map(Path::to_path_buf);
             if let Some(path) = editor.file.dialogs.pick_open(directory.as_deref()) {
@@ -442,7 +489,7 @@ pub(crate) fn open_path(path: PathBuf, doc: &mut Document, editor: &mut EditorSt
         let name = path
             .file_stem()
             .map_or_else(|| "Untitled".into(), |s| s.to_string_lossy());
-        grid4d_io::import(&path).map(|imported| (imported.into_document(&name), None, None))
+        grid4d_io::import(&path, None).map(|imported| (imported.into_document(&name), None, None))
     } else {
         grid4d_io::load_with_cache(&path).map(|(doc, cache)| (doc, Some(path.clone()), cache))
     };
@@ -481,6 +528,15 @@ fn replace(
     // Another document: the Render View showed the old one.
     editor.renders.clear_view();
     editor.selection.clear();
+    // Its keys and frames too: copied keys name its objects.
+    editor.dope = crate::keys::DopeSheet {
+        only_selected: editor.dope.only_selected,
+        ..crate::keys::DopeSheet::default()
+    };
+    editor.time_view.reset();
+    // Nor through one of its cameras: the new document may use the same id.
+    editor.view_camera = None;
+    viewport.unlink_camera();
     viewport.reset_view();
     editor.file.path = path;
     editor.file.saved_state = editor.history.state_id();
@@ -589,7 +645,7 @@ pub(crate) fn merge(path: &Path, doc: &mut Document, editor: &mut EditorState, v
             message: format!("{}\n\n{message}", path.display()),
         });
     };
-    let imported = match grid4d_io::import(path) {
+    let imported = match grid4d_io::import(path, Some(doc.time.settings())) {
         Ok(imported) => imported,
         Err(err) => return failed(editor, err.to_string()),
     };
@@ -724,9 +780,11 @@ pub(crate) fn export(doc: &Document, editor: &mut EditorState) {
     let Some(path) = editor.file.dialogs.pick_export(directory.as_deref(), &suggested) else {
         return;
     };
-    let mut simulated = grid4d_eval::Overrides::default();
-    editor.simulation.overrides(doc.time.frame(), &mut simulated);
-    if let Err(err) = grid4d_io::export(&exportable_at(doc, &simulated), &path) {
+    // OBJ has no animation.
+    let moving = !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("obj"));
+    let simulation = editor.simulation.replay(doc);
+    let objects = exportable_with(doc, simulation, editor.grey_pictures.pictures(), moving);
+    if let Err(err) = grid4d_io::export(&objects, &path) {
         editor.file.alert = Some(Alert {
             title: "Could Not Export",
             message: format!("{}\n\n{err}", path.display()),
@@ -737,12 +795,13 @@ pub(crate) fn export(doc: &Document, editor: &mut EditorState) {
 /// Saves a frame a render has just finished where its Render Settings said
 /// (its folder made if needed; a numbered file for an animation, PNG or
 /// OpenEXR), and notes the outcome on the picture. The first failure of a
-/// render also shows an alert.
+/// render also shows an alert. A movie's frames are in it already.
 pub(crate) fn save_rendered_frame(editor: &mut EditorState, done: &FinishedFrame) {
     let Some(picture) = editor.renders.picture(done.number) else {
         return;
     };
     let output = match &picture.target {
+        SaveTarget::File(output) if output.format().is_movie() => return,
         SaveTarget::File(output) => output,
         SaveTarget::Nowhere(why) => {
             let why = tr(why).to_owned();
@@ -769,6 +828,14 @@ pub(crate) fn save_rendered_frame(editor: &mut EditorState, done: &FinishedFrame
             editor.renders.set_note(done.number, trf("Not saved: {0}", &[&err]));
         }
     }
+}
+
+/// Tells that the movie of a render could not be written.
+pub(crate) fn movie_failed(editor: &mut EditorState, path: &Path, why: &str) {
+    editor.file.alert = Some(Alert {
+        title: "Could Not Save the Render",
+        message: format!("{}\n\n{why}", path.display()),
+    });
 }
 
 /// Writes a finished frame in `output`'s format and alpha setting, making its
@@ -823,6 +890,8 @@ fn write_frame(done: &FinishedFrame, output: &Output, path: &Path) -> Result<(),
             }
             grid4d_io::save_exr_layers(path, image.width, image.height, &layers, &attributes)
         }
+        // The render's worker writes movies (see `movies.rs`).
+        ImageFormat::Mp4 | ImageFormat::Mov => Ok(()),
     }
 }
 
@@ -934,12 +1003,35 @@ pub(crate) fn pick_render_output(doc: &Document, editor: &mut EditorState) -> Op
 /// path, sections), a switched-off generator as a Null over its children.
 #[must_use]
 pub fn exportable(doc: &Document) -> Objects {
-    exportable_at(doc, &grid4d_eval::Overrides::default())
+    exportable_with(doc, None, &grid4d_eval::Pictures::default(), true)
 }
 
-/// [`exportable`], with simulated objects where `simulated` (the simulation at
-/// the current frame) puts them.
-pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Objects {
+/// What puts an exported object where it is, when not its own keys.
+enum Placement {
+    /// A Target tag turns it; its position and scale are its own.
+    Aimed(NodeId),
+    /// A simulation or an Along Path tag.
+    Placed(NodeId),
+    /// One of the clones of a Cloner (or of the shapes of an Instance).
+    Clone(NodeId, crate::current_state::ClonePlace),
+}
+
+/// [`exportable`] with what an evaluation reads besides the document: simulated
+/// objects from `simulation`, the pictures of Displace deformers and fields.
+/// With `moving` the result says how everything moves over the document's range,
+/// else only where it is at the current frame.
+pub fn exportable_with(
+    doc: &Document,
+    mut simulation: Option<grid4d_sim::Replay>,
+    pictures: &grid4d_eval::Pictures,
+    moving: bool,
+) -> Objects {
+    let frame = f64::from(doc.time.frame());
+    let mut simulated = grid4d_eval::Overrides::default();
+    if let Some(simulation) = &mut simulation {
+        simulation.overrides(doc.time.frame(), &mut simulated);
+    }
+    let mut placed: Vec<(usize, Placement)> = Vec::new();
     let mut nodes = Vec::new();
     let mut index_of: HashMap<NodeId, usize> = HashMap::new();
     let mut stack: Vec<NodeId> = doc.scene.roots().iter().rev().copied().collect();
@@ -947,10 +1039,13 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
     let mut evaluated = grid4d_eval::EvaluatedScene::new();
     evaluated.set_frame(f64::from(doc.time.frame()));
     evaluated.set_fps(doc.time.fps());
-    evaluated.set_overrides(simulated);
+    evaluated.set_overrides(&simulated);
+    evaluated.set_pictures(pictures);
+    evaluated.set_history(crate::history_cache::history_at(doc, frame, pictures));
     // Sculpted objects at the level renders show.
     evaluated.set_sculpt_level(grid4d_scene::SculptLevel::Render);
     evaluated.update(&doc.scene);
+    let worlds: HashMap<NodeId, glam::Mat4> = evaluated.nodes().iter().map(|n| (n.id, n.world)).collect();
     while let Some(id) = stack.pop() {
         let Some(node) = doc.scene.get(id) else { continue };
         let mut data = node.data.clone();
@@ -986,9 +1081,19 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
                     data.kind = ObjectKind::Null;
                 }
             }
-        } else if matches!(data.kind, ObjectKind::Instance { .. }) {
+        } else if matches!(data.kind, ObjectKind::Instance { .. } | ObjectKind::TextClones { .. }) {
             // Written as a group of the shapes it shows (below).
             data.kind = ObjectKind::Null;
+        } else if matches!(data.kind, ObjectKind::Fracture { .. }) {
+            // Its pieces, not the objects it breaks.
+            if data.enabled {
+                inputs = node.children();
+            }
+            data.kind = ObjectKind::Null;
+        } else if matches!(data.kind, ObjectKind::Camera { .. } | ObjectKind::Light { .. }) {
+            if doc.scene.animates(id) {
+                data.kind = data.kind_at(frame).into_owned();
+            }
         } else if let Some(mesh) = grid4d_eval::editable_mesh(&data.kind_at(f64::from(doc.time.frame()))) {
             data.kind = ObjectKind::polygon(MeshHandle::new(mesh));
         }
@@ -1007,13 +1112,26 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
             data.kind = ObjectKind::polygon(MeshHandle::new(split));
         }
         crate::painting::snapshot(&mut data, &evaluated, id);
-        // A simulated object where the simulation put it.
-        if let Some(world) = simulated.get(id) {
-            let parent = node
-                .parent()
-                .and_then(|p| evaluated.nodes().iter().find(|n| n.id == p))
-                .map_or(glam::Mat4::IDENTITY, |n| n.world);
-            data.transform = grid4d_scene::Transform::from_matrix(&(parent.inverse() * world));
+        // Where it is at the current frame: by its keys (unless its layer
+        // holds it still), or where a simulation or a tag puts it.
+        if doc.scene.animates(id) {
+            data.transform = data.transform_at(frame);
+        } else {
+            data.tracks.clear();
+        }
+        if let Some(world) = worlds.get(&id) {
+            let elsewhere = simulated.get(id).is_some() || evaluated.on_path(id);
+            if elsewhere || data.tags.aim().is_some() {
+                let parent = parent_world(&doc.scene, &worlds, id, frame);
+                let shown = grid4d_scene::Transform::from_matrix(&(parent.inverse() * *world));
+                if elsewhere {
+                    data.transform = shown;
+                    placed.push((nodes.len(), Placement::Placed(id)));
+                } else {
+                    data.transform.rotation = shown.rotation;
+                    placed.push((nodes.len(), Placement::Aimed(id)));
+                }
+            }
         }
         // A generator without a material shows its cage's Material tags.
         if let Some(cage) = cage.and_then(|c| doc.scene.get(c))
@@ -1031,20 +1149,24 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
         let parent = node.parent().and_then(|p| index_of.get(&p).copied());
         let index = nodes.len();
         index_of.insert(id, index);
-        let cloner =
-            node.data.enabled && matches!(node.data.kind, ObjectKind::Cloner { .. } | ObjectKind::Instance { .. });
+        let cloner = node.data.enabled
+            && matches!(
+                node.data.kind,
+                ObjectKind::Cloner { .. }
+                    | ObjectKind::Instance { .. }
+                    | ObjectKind::TextClones { .. }
+                    | ObjectKind::Fracture { .. }
+            );
         nodes.push(ObjectEntry { parent, data });
         // A Cloner is written as a group of its clones.
         if cloner {
-            let frame = f64::from(doc.time.frame());
-            nodes.extend(
-                crate::current_state::clone_objects(&evaluated, &doc.scene, id, frame)
-                    .into_iter()
-                    .map(|data| ObjectEntry {
-                        parent: Some(index),
-                        data,
-                    }),
-            );
+            for (place, data) in crate::current_state::clone_parts(&evaluated, &doc.scene, id, frame) {
+                placed.push((nodes.len(), Placement::Clone(id, place)));
+                nodes.push(ObjectEntry {
+                    parent: Some(index),
+                    data,
+                });
+            }
         }
         stack.extend(node.children().iter().rev().filter(|child| !inputs.contains(child)));
     }
@@ -1054,7 +1176,127 @@ pub fn exportable_at(doc: &Document, simulated: &grid4d_eval::Overrides) -> Obje
         textures: doc.scene.textures().clone(),
         layers: doc.scene.layers().clone(),
         sources: Vec::new(),
+        time: moving.then(|| doc.time.settings()),
+        samples: if moving {
+            samples(doc, &placed, simulation, pictures)
+        } else {
+            Vec::new()
+        },
     }
+}
+
+/// The world matrix of `id`'s parent: evaluated (`worlds`), or by its keys when
+/// it is hidden.
+fn parent_world(
+    scene: &grid4d_scene::Scene,
+    worlds: &HashMap<NodeId, glam::Mat4>,
+    id: NodeId,
+    frame: f64,
+) -> glam::Mat4 {
+    scene
+        .get(id)
+        .and_then(Node::parent)
+        .map_or(glam::Mat4::IDENTITY, |parent| {
+            worlds
+                .get(&parent)
+                .copied()
+                .unwrap_or_else(|| scene.world_matrix_at(parent, frame))
+        })
+}
+
+/// Where the `placed` objects (with their places in the exported list) are at
+/// every frame of the document's range; nothing when none of it moves.
+fn samples(
+    doc: &Document,
+    placed: &[(usize, Placement)],
+    mut simulation: Option<grid4d_sim::Replay>,
+    pictures: &grid4d_eval::Pictures,
+) -> Vec<grid4d_io::Samples> {
+    if placed.is_empty() {
+        return Vec::new();
+    }
+    // Values changed at the current frame and not recorded are not movement.
+    let mut scene = doc.scene.clone();
+    scene.discard_unkeyed(f64::INFINITY);
+    let (start, end, fps) = (doc.time.start(), doc.time.end(), doc.time.fps());
+    let clones = placed.iter().any(|(_, p)| matches!(p, Placement::Clone(..)));
+    let mut evaluated = grid4d_eval::EvaluatedScene::new();
+    evaluated.set_fps(fps);
+    evaluated.set_pictures(pictures);
+    let mut history = None;
+    let mut simulated = grid4d_eval::Overrides::default();
+    // By object, then by frame; `None` while it is not shown.
+    let mut poses: Vec<Vec<Option<glam::Mat4>>> = vec![Vec::new(); placed.len()];
+    let mut moved = false;
+    for frame in start..=end {
+        evaluated.set_frame(f64::from(frame));
+        if let Some(simulation) = &mut simulation {
+            simulation.overrides(frame, &mut simulated);
+            evaluated.set_overrides(&simulated);
+        }
+        evaluated.set_history(crate::history_cache::stepped_to(
+            &mut history,
+            (&scene, start, fps),
+            pictures,
+            frame,
+        ));
+        if !evaluated.update(&scene) && frame > start {
+            for poses in &mut poses {
+                poses.push(poses.last().copied().flatten());
+            }
+            continue;
+        }
+        moved |= frame > start;
+        let worlds: HashMap<NodeId, glam::Mat4> = evaluated.nodes().iter().map(|n| (n.id, n.world)).collect();
+        let shown = if clones {
+            crate::current_state::clone_worlds(&evaluated)
+        } else {
+            HashMap::new()
+        };
+        for ((_, placement), poses) in placed.iter().zip(&mut poses) {
+            let (parent, world) = match placement {
+                Placement::Aimed(id) | Placement::Placed(id) => (
+                    parent_world(&scene, &worlds, *id, f64::from(frame)),
+                    worlds.get(id).copied(),
+                ),
+                Placement::Clone(owner, place) => (
+                    worlds.get(owner).copied().unwrap_or(glam::Mat4::IDENTITY),
+                    shown.get(&(*owner, *place)).copied(),
+                ),
+            };
+            let local = world.map(|world| parent.inverse() * world).filter(|m| m.is_finite());
+            // Not shown at this frame: it stays where it was.
+            poses.push(local.or_else(|| poses.last().copied().flatten()));
+        }
+    }
+    if !moved {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(placed.len());
+    for ((node, placement), poses) in placed.iter().zip(poses) {
+        let Some(first) = poses.iter().copied().flatten().next() else {
+            continue; // never shown
+        };
+        let mut samples = grid4d_io::Samples {
+            node: *node,
+            ..grid4d_io::Samples::default()
+        };
+        let aimed = matches!(placement, Placement::Aimed(_));
+        for pose in poses {
+            let (scale, rotation, translation) = pose.unwrap_or(first).to_scale_rotation_translation();
+            samples.rotations.push(if rotation.is_finite() {
+                rotation
+            } else {
+                glam::Quat::IDENTITY
+            });
+            if !aimed {
+                samples.translations.push(translation);
+                samples.scales.push(scale);
+            }
+        }
+        out.push(samples);
+    }
+    out
 }
 
 /// Saves to the current file, or asks where (always with `ask_path`, i.e. Save As).
@@ -1140,8 +1382,16 @@ pub fn accept_dropped_files(ctx: &egui::Context, editor: &mut EditorState) {
         Some(Ok(DropAction::Open(path))) => editor.commands.push(EditorCommand::OpenFile(path)),
         Some(Ok(DropAction::Merge(path))) => editor.commands.push(EditorCommand::MergeFile(path)),
         Some(Ok(DropAction::Textures(paths))) => editor.commands.push(EditorCommand::AddTextureFiles(paths)),
+        Some(Ok(DropAction::Sound(path))) => editor.commands.push(EditorCommand::SetSoundFile(path)),
         Some(Err(alert)) => editor.file.alert = Some(alert),
     }
+}
+
+/// `true` for sounds Grid4D reads (any letter case).
+#[must_use]
+pub fn is_sound(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| grid4d_io::is_sound_extension(&ext.to_string_lossy()))
 }
 
 /// `true` for pictures Grid4D reads as textures (any letter case).
@@ -1160,10 +1410,12 @@ enum DropAction {
     Merge(PathBuf),
     /// Pictures: add them as textures.
     Textures(Vec<PathBuf>),
+    /// A sound: the document's from now on.
+    Sound(PathBuf),
 }
 
 /// The first `.g4d` among `paths` (opened), else the first glTF file (merged),
-/// else every picture (added as textures); `None` if nothing was dropped, an
+/// else every picture (added as textures), else the first sound; `None` if nothing was dropped, an
 /// alert if none of them can be used. (One document is open at a time, so
 /// further files in the same drop are ignored.)
 fn choose_dropped(paths: &[&Path]) -> Option<Result<DropAction, Alert>> {
@@ -1181,9 +1433,15 @@ fn choose_dropped(paths: &[&Path]) -> Option<Result<DropAction, Alert>> {
     Some(match paths.iter().find(|path| grid4d_io::is_importable(path)) {
         Some(path) => Ok(DropAction::Merge(path.to_path_buf())),
         None if !pictures.is_empty() => Ok(DropAction::Textures(pictures)),
+        None if paths.iter().any(|path| is_sound(path)) => {
+            let sound = paths.iter().find(|path| is_sound(path));
+            Ok(DropAction::Sound(
+                sound.map(|path| path.to_path_buf()).unwrap_or_default(),
+            ))
+        }
         None => {
             let mut message = trf(
-                "None of the dropped files is a Grid4D document (.{0}), a model (.gltf, .glb, .obj) or a picture:",
+                "None of the dropped files is a Grid4D document (.{0}), a model (.gltf, .glb, .obj), a picture or a sound:",
                 &[&grid4d_io::EXTENSION],
             );
             message.push('\n');
@@ -1476,6 +1734,129 @@ mod tests {
         }
     }
 
+    /// Applies frames until nothing renders and no movie is being written.
+    fn wait_for_movies(f: &mut Fixture) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while f.editor.renders.is_busy() {
+            assert!(std::time::Instant::now() < deadline, "the movie did not end");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            f.run(&[]);
+        }
+    }
+
+    /// The pictures in a movie file: its `stsz` box's count.
+    fn pictures_in(file: &Path) -> u32 {
+        let bytes = std::fs::read(file).unwrap();
+        let at = bytes.windows(4).rposition(|w| w == b"stsz").unwrap();
+        u32::from_be_bytes(bytes[at + 12..at + 16].try_into().unwrap())
+    }
+
+    #[test]
+    fn an_animation_is_saved_as_one_movie_in_either_format() {
+        for (format, name) in [(ImageFormat::Mp4, "still.mp4"), (ImageFormat::Mov, "still.mov")] {
+            let mut f = Fixture::new(&format!("render_movie_{name}"), None, Some("shot.g4d"));
+            crate::rendering::tests::small(&mut f.doc, 1);
+            f.doc.render.width = 32;
+            f.doc.render.height = 18;
+            f.doc.render.frames = grid4d_scene::FrameRange::Manual { from: 3, to: 8 };
+            f.doc.render.frame_step = 2;
+            f.doc.render.format = format;
+            render_and_wait(&mut f);
+            wait_for_movies(&mut f);
+            let file = f.dir.join("renders").join(name);
+            assert_eq!(pictures_in(&file), 3);
+            let picture = f.editor.renders.shown_picture().unwrap();
+            assert_eq!(picture.state, crate::rendering::RenderState::Finished);
+            assert_eq!((picture.frames, picture.saved, picture.failed), (3, 3, false));
+            assert_eq!(picture.note, format!("Saved a movie of 3 frames to {}", file.display()));
+            assert_eq!(
+                std::fs::read_dir(f.dir.join("renders")).unwrap().count(),
+                1,
+                "no numbered pictures, nothing temporary"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stopped_movie_keeps_its_frames_and_quitting_completes_it() {
+        for quit in [false, true] {
+            let mut f = Fixture::new(&format!("render_movie_stop_{quit}"), None, Some("shot.g4d"));
+            crate::rendering::tests::small(&mut f.doc, 1);
+            f.doc.render.width = 32;
+            f.doc.render.height = 18;
+            f.doc.render.frames = grid4d_scene::FrameRange::Manual { from: 0, to: 100_000 };
+            f.doc.render.format = ImageFormat::Mov;
+            f.run(&[EditorCommand::SaveAs, EditorCommand::BrowseRenderOutput]);
+            f.run(&[EditorCommand::RenderToPictureViewer]);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while f.editor.renders.shown_picture().unwrap().saved < 2 {
+                assert!(std::time::Instant::now() < deadline, "no frames");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                f.run(&[]);
+            }
+            let file = f.dir.join("renders").join("still.mov");
+            assert!(!file.exists(), "a file with the movie's name is complete");
+            if quit {
+                f.editor.renders.finish_movies();
+            } else {
+                f.run(&[EditorCommand::StopRender]);
+                wait_for_movies(&mut f);
+            }
+            let picture = f.editor.renders.shown_picture().unwrap();
+            assert_eq!(picture.state, crate::rendering::RenderState::Stopped);
+            assert!(picture.saved >= 2);
+            assert_eq!(pictures_in(&file), picture.saved);
+            assert_eq!(
+                picture.note,
+                format!(
+                    "Stopped: saved a movie of {} frames to {}",
+                    picture.saved,
+                    file.display()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_render_of_the_same_movie_waits_for_the_stopped_one() {
+        let mut f = Fixture::new("render_movie_again", None, Some("shot.g4d"));
+        crate::rendering::tests::small(&mut f.doc, 1);
+        f.doc.render.width = 32;
+        f.doc.render.height = 18;
+        f.doc.render.frames = grid4d_scene::FrameRange::Manual { from: 0, to: 3 };
+        f.doc.render.format = ImageFormat::Mp4;
+        f.run(&[EditorCommand::SaveAs, EditorCommand::BrowseRenderOutput]);
+        for _ in 0..3 {
+            f.run(&[EditorCommand::RenderToPictureViewer]);
+        }
+        wait_for_movies(&mut f);
+        assert!(f.editor.file.alert.is_none(), "{:?}", f.editor.file.alert);
+        assert_eq!(pictures_in(&f.dir.join("renders").join("still.mp4")), 4);
+        assert_eq!(f.editor.renders.history().len(), 3);
+        assert_eq!(f.editor.renders.shown_picture().unwrap().saved, 4);
+    }
+
+    #[test]
+    fn a_movie_that_cannot_be_written_stops_the_render_and_is_told_once() {
+        let mut f = Fixture::new("render_movie_fails", None, Some("shot.g4d"));
+        crate::rendering::tests::small(&mut f.doc, 1);
+        // Lower than any movie.
+        f.doc.render.height = 8;
+        f.doc.render.frames = grid4d_scene::FrameRange::Manual { from: 0, to: 100_000 };
+        f.doc.render.format = ImageFormat::Mp4;
+        render_and_wait(&mut f);
+        wait_for_movies(&mut f);
+        let picture = f.editor.renders.shown_picture().unwrap();
+        assert!(picture.failed);
+        assert_eq!((picture.saved, picture.frames_done), (0, 0));
+        assert!(picture.note.starts_with("Not saved: "), "{}", picture.note);
+        let alert = f.editor.file.alert.take().unwrap();
+        assert_eq!(alert.title, "Could Not Save the Render");
+        assert!(alert.message.contains("still.mp4") && alert.message.contains("16 × 16"));
+        f.run(&[]);
+        assert!(f.editor.file.alert.is_none());
+    }
+
     #[test]
     fn passes_go_into_the_openexr_file_with_the_names_of_the_ids() {
         use grid4d_scene::Pass;
@@ -1626,7 +2007,7 @@ mod tests {
     fn open_asks_about_unsaved_changes_then_replaces_the_document() {
         let mut f = Fixture::new("open", Some("other.g4d"), None);
         let mut other = Document::new("Other");
-        other.scene.insert(grid4d_scene::Node::new("Lonely", ObjectKind::Null));
+        other.scene.insert(Node::new("Lonely", ObjectKind::Null));
         grid4d_io::save(&other, &f.dir.join("other.g4d")).unwrap();
         f.make_dirty();
         let before = f.doc.scene.len();
@@ -1999,6 +2380,27 @@ mod tests {
     }
 
     #[test]
+    fn a_merged_object_rides_the_path_that_came_with_it() {
+        let mut f = Fixture::new("merge_path", None, None);
+        let mut other = Document::new("rails");
+        let path = other
+            .scene
+            .insert(Node::new("Rail", ObjectKindTag::Circle.default_kind()));
+        let mut rider = Node::new("Rider", ObjectKindTag::Cube.default_kind());
+        rider.data.tags = vec![grid4d_scene::Tag::AlongPath(grid4d_scene::AlongPath {
+            spline: Some(path),
+            ..grid4d_scene::AlongPath::default()
+        })];
+        other.scene.insert(rider);
+        let file = f.dir.join("rails.g4d");
+        grid4d_io::save(&other, &file).unwrap();
+        f.run(&[EditorCommand::MergeFile(file)]);
+        let find = |name: &str| f.doc.scene.iter().find(|(_, n)| n.data.name == name).unwrap();
+        let tag = find("Rider").1.data.along_path_at(0.0).unwrap();
+        assert_eq!(tag.spline, Some(find("Rail").0));
+    }
+
+    #[test]
     fn opening_a_gltf_file_makes_an_untitled_document_named_after_it() {
         let mut f = Fixture::new("open_gltf", None, Some("saved.g4d"));
         let path = write_gltf(&f.dir);
@@ -2027,20 +2429,17 @@ mod tests {
     #[test]
     fn exportable_leaves_a_sweeps_profile_and_path_out_in_its_own_colour() {
         let mut doc = Document::new("sweep");
-        let mut sweep = grid4d_scene::Node::new("Sweep", ObjectKindTag::Sweep.default_kind());
+        let mut sweep = Node::new("Sweep", ObjectKindTag::Sweep.default_kind());
         sweep.data.display_color = [0.1, 0.2, 0.3];
         let sweep = doc.scene.insert(sweep);
         for (name, tag) in [("Circle", ObjectKindTag::Circle), ("Helix", ObjectKindTag::Helix)] {
             doc.scene
-                .insert_child(sweep, grid4d_scene::Node::new(name, tag.default_kind()))
+                .insert_child(sweep, Node::new(name, tag.default_kind()))
                 .unwrap();
         }
         let extra = doc
             .scene
-            .insert_child(
-                sweep,
-                grid4d_scene::Node::new("Cube", ObjectKindTag::Cube.default_kind()),
-            )
+            .insert_child(sweep, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
             .unwrap();
         let objects = exportable(&doc);
         let names: Vec<&str> = objects.nodes.iter().map(|n| n.data.name.as_str()).collect();
@@ -2124,7 +2523,7 @@ mod tests {
         assert_eq!(f.editor.file.path(), None, "the document keeps its own file");
         assert!(f.editor.file.alert.is_none());
 
-        let back = grid4d_io::import(&f.dir.join("scene.glb")).unwrap();
+        let back = grid4d_io::import(&f.dir.join("scene.glb"), None).unwrap();
         let expected: Vec<String> = exportable(&f.doc).nodes.into_iter().map(|n| n.data.name).collect();
         let got: Vec<String> = back.nodes.iter().map(|n| n.data.name.clone()).collect();
         assert_eq!(got, expected);
@@ -2134,7 +2533,7 @@ mod tests {
         f.run(&[EditorCommand::Export]);
         assert!(f.dir.join("scene.gltf").is_file() && f.dir.join("scene.bin").is_file());
         assert_eq!(
-            grid4d_io::import(&f.dir.join("scene.gltf")).unwrap().nodes.len(),
+            grid4d_io::import(&f.dir.join("scene.gltf"), None).unwrap().nodes.len(),
             f.doc.scene.len()
         );
 
@@ -2148,6 +2547,83 @@ mod tests {
         let mut f = Fixture::new("export_fail", None, Some("missing/folder/scene.glb"));
         f.run(&[EditorCommand::Export]);
         assert_eq!(f.editor.file.alert.as_ref().unwrap().title, "Could Not Export");
+    }
+
+    #[test]
+    fn animation_goes_out_and_comes_back_by_open_and_merge() {
+        use grid4d_scene::{Axis, Curve, Key, Param, TimeSettings, Track, Tracks};
+        let mut f = Fixture::new("gltf_motion", Some("moving.glb"), Some("moving.glb"));
+        f.doc = Document::new("Moving");
+        let x = Param::Position(Axis::X);
+        let mut cube = Node::new("Runner", ObjectKindTag::Cube.default_kind());
+        cube.data.tracks.push(Track {
+            param: x,
+            curve: Curve::from_keys([Key::new(0.0, 0.0), Key::new(12.0, 80.0), Key::new(24.0, 300.0)]),
+        });
+        f.doc.scene.insert(cube);
+        let time = |fps, start, end| TimeSettings {
+            fps,
+            start,
+            end,
+            looping: true,
+        };
+        f.doc.time.set_settings(time(24, 0, 48));
+        f.run(&[EditorCommand::Export]);
+        assert!(f.editor.file.alert.is_none());
+
+        // Merged into a document of another rate: the same seconds, one step.
+        let mut g = Fixture::new("gltf_motion_merge", None, None);
+        g.doc.time.set_settings(time(48, 10, 40));
+        let before = g.doc.time.settings();
+        g.run(&[EditorCommand::MergeFile(f.dir.join("moving.glb"))]);
+        let runner = |doc: &Document| {
+            let node = doc.scene.iter().find(|(_, n)| n.data.name == "Runner")?.1;
+            Some(node.data.tracks.track(x)?.curve.clone())
+        };
+        let curve = runner(&g.doc).unwrap();
+        let frames: Vec<f64> = curve.keys().iter().map(|k| k.frame).collect();
+        assert_eq!(frames, [10.0, 34.0, 58.0]);
+        assert!((curve.value_at(34.0).unwrap() - 80.0).abs() < 1e-3);
+        assert_eq!(g.doc.time.settings(), before, "the document keeps its range");
+        assert_eq!(g.editor.history.undo_label(), Some("Merge"));
+        g.run(&[EditorCommand::Undo]);
+        assert!(runner(&g.doc).is_none());
+
+        // Opened: a document at the file's rate, as long as its keys.
+        let path = f.dir.join("moving.glb");
+        f.editor.file.saved_state = f.editor.history.state_id();
+        f.run(&[EditorCommand::OpenFile(path)]);
+        assert_eq!(f.doc.time.settings(), time(24, 0, 24));
+        assert_eq!(runner(&f.doc).unwrap().keys().len(), 3);
+    }
+
+    #[test]
+    fn text_clones_and_fractures_are_exported_as_their_pieces() {
+        let mut doc = Document::new("pieces");
+        doc.scene
+            .insert(Node::new("Title", ObjectKindTag::TextClones.default_kind()));
+        let fracture = doc
+            .scene
+            .insert(Node::new("Fracture", ObjectKindTag::Fracture.default_kind()));
+        let cube = doc
+            .scene
+            .insert_child(fracture, Node::new("Whole", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        let objects = exportable(&doc);
+        let under = |name: &str| {
+            let parent = objects.nodes.iter().position(|n| n.data.name == name).unwrap();
+            assert!(matches!(objects.nodes[parent].data.kind, ObjectKind::Null));
+            objects
+                .nodes
+                .iter()
+                .filter(|n| n.parent == Some(parent) && matches!(n.data.kind, ObjectKind::Polygon { .. }))
+                .count()
+        };
+        assert!(under("Title") > 1);
+        assert!(under("Fracture") >= 1);
+        assert!(!objects.nodes.iter().any(|n| n.data.name == "Whole"), "broken up");
+        assert!(doc.scene.contains(cube));
+        assert!(objects.samples.is_empty(), "nothing moves");
     }
 
     #[test]
@@ -2244,16 +2720,14 @@ mod tests {
     fn export_writes_deformed_shapes() {
         use grid4d_geom::deform::Bend;
         let mut doc = Document::new("t");
-        let cube = doc
-            .scene
-            .insert(grid4d_scene::Node::new("Cube", ObjectKindTag::Cube.default_kind()));
+        let cube = doc.scene.insert(Node::new("Cube", ObjectKindTag::Cube.default_kind()));
         let bend = Bend {
             size: glam::Vec3::splat(200.0),
             strength: 1.5,
             ..Bend::default()
         };
         doc.scene
-            .insert_child(cube, grid4d_scene::Node::new("Bend", ObjectKind::Bend(bend)))
+            .insert_child(cube, Node::new("Bend", ObjectKind::Bend(bend)))
             .unwrap();
         let objects = exportable(&doc);
         let entry = objects.nodes.iter().find(|e| e.data.name == "Cube").unwrap();
@@ -2345,6 +2819,81 @@ mod tests {
         f.run(&[EditorCommand::Undo]);
         f.run(&[EditorCommand::DeleteTexture(id)]);
         assert!(f.doc.scene.textures().is_empty());
+        let _ = std::fs::remove_dir_all(&f.dir);
+    }
+
+    #[test]
+    fn a_sound_is_added_replaced_embedded_and_fitted_one_undo_step_each() {
+        use grid4d_scene::{Sound, TextureSource};
+
+        assert_eq!(
+            choose_dropped(&[Path::new("notes.txt"), Path::new("Beat.OGG")]),
+            Some(Ok(DropAction::Sound("Beat.OGG".into())))
+        );
+        let mut f = Fixture::new("sound", Some("music/beat.wav"), Some("copy.wav"));
+        let beat = f.dir.join("music").join("beat.wav");
+        std::fs::create_dir_all(beat.parent().unwrap()).unwrap();
+        std::fs::write(&beat, crate::sound::tests::wav(2.0)).unwrap();
+        // Until it is decoded.
+        let decode = |f: &mut Fixture| {
+            let started = std::time::Instant::now();
+            f.run(&[]);
+            while matches!(f.editor.sound.status(), crate::sound::Status::Loading) {
+                assert!(started.elapsed().as_secs() < 20);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                f.run(&[]);
+            }
+        };
+
+        f.run(&[EditorCommand::AddSound]);
+        assert_eq!(f.doc.sound, Some(Sound::new(TextureSource::Linked(beat.clone()))));
+        decode(&mut f);
+        f.doc.sound.as_mut().unwrap().start = 15;
+        f.doc.sound.as_mut().unwrap().volume = 60;
+
+        // Two seconds from frame 15: frames 15 to 74.
+        f.run(&[EditorCommand::FitRangeToSound]);
+        assert_eq!((f.doc.time.start(), f.doc.time.end()), (0, 74));
+        f.run(&[EditorCommand::FitRangeToSound]);
+        assert_eq!(f.editor.history.undo_len(), 2, "nothing more to do");
+
+        // Another file keeps its place and volume.
+        let other = f.dir.join("other.wav");
+        f.run(&[
+            EditorCommand::SetSoundFile(other.clone()),
+            EditorCommand::SetSoundFile(f.dir.join("a.txt")),
+        ]);
+        let placed = |source| {
+            Some(Sound {
+                source,
+                start: 15,
+                volume: 60,
+            })
+        };
+        assert_eq!(f.doc.sound, placed(TextureSource::Linked(other)));
+        decode(&mut f);
+        assert!(matches!(f.editor.sound.status(), crate::sound::Status::Missing));
+        f.run(&[EditorCommand::EmbedSound, EditorCommand::FitRangeToSound]);
+        assert_eq!(f.editor.file.alert.take().map(|a| a.title), Some("Cannot Embed Sound"));
+        assert_eq!(f.editor.history.undo_len(), 3);
+
+        f.run(&[EditorCommand::AddSound, EditorCommand::EmbedSound]);
+        let bytes = std::fs::read(&beat).unwrap();
+        let inside = TextureSource::Embedded {
+            file_name: "beat.wav".into(),
+            bytes: bytes.clone().into(),
+        };
+        assert_eq!(f.doc.sound, placed(inside));
+        f.run(&[EditorCommand::UnembedSound]);
+        let copy = f.dir.join("copy.wav");
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        assert_eq!(f.doc.sound, placed(TextureSource::Linked(copy)));
+
+        f.run(&[EditorCommand::RemoveSound, EditorCommand::RemoveSound]);
+        assert_eq!(f.doc.sound, None);
+        assert_eq!(f.editor.history.undo_len(), 7);
+        f.run(&[const { EditorCommand::Undo }; 7]);
+        assert_eq!((f.doc.sound.as_ref(), f.doc.time.end()), (None, 90));
         let _ = std::fs::remove_dir_all(&f.dir);
     }
 

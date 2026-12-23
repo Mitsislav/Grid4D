@@ -20,3 +20,7 @@ accepted = [
 ignore-build-dependencies = false
 ignore-dev-dependencies = true
 private = { ignore = true }
+
+# Only in rav1e's own fuzzing builds (`cfg(fuzzing)`), never in the program.
+[libfuzzer-sys]
+accepted = ["NCSA"]

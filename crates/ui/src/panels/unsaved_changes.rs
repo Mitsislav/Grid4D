@@ -48,7 +48,9 @@ pub fn show(ctx: &egui::Context, doc: &Document, editor: &mut EditorState) {
 
 const fn consequence(action: &FileAction) -> &'static str {
     match action {
-        FileAction::New => key("Your changes will be lost if you start a new document without saving."),
+        FileAction::New | FileAction::NewFromExample(_) => {
+            key("Your changes will be lost if you start a new document without saving.")
+        }
         FileAction::Open | FileAction::OpenPath(_) => {
             key("Your changes will be lost if you open another document without saving.")
         }

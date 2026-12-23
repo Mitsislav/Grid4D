@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 
-use crate::{NodeData, ObjectKind, ObjectParam, Transform};
+use crate::{AlongPath, NodeData, ObjectKind, ObjectParam, Tag, Tags, Transform};
 
 /// An axis of a vector parameter (H, P, B for rotations).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,6 +43,8 @@ pub enum Param {
     Scale(Axis),
     /// One of the object's own numbers (a radius, an offset, …).
     Object(ObjectParam),
+    /// Its Along Path tag's Position (a share of the path's length).
+    PathPosition,
 }
 
 impl Param {
@@ -72,11 +74,12 @@ impl Param {
             Self::Scale(Axis::Y) => "Scale . Y",
             Self::Scale(Axis::Z) => "Scale . Z",
             Self::Object(param) => param.label(),
+            Self::PathPosition => "Path Position",
         }
     }
 
     /// A distinct number: the position in [`Param::TRANSFORM`], then the object
-    /// parameters after them.
+    /// parameters after them (a plugin's last), then the tags'.
     #[must_use]
     pub const fn index(self) -> usize {
         match self {
@@ -84,27 +87,28 @@ impl Param {
             Self::Rotation(axis) => 3 + axis.index(),
             Self::Scale(axis) => 6 + axis.index(),
             Self::Object(param) => 9 + param.index(),
+            Self::PathPosition => 9 + ObjectParam::COUNT + ObjectParam::PLUGIN_PARAMS,
         }
     }
 
-    /// This parameter's value in `transform`; `None` for object parameters.
+    /// This parameter's value in `transform`; `None` for the others.
     #[must_use]
     pub fn get(self, transform: &Transform) -> Option<f32> {
         match self {
             Self::Position(axis) => Some(transform.position[axis.index()]),
             Self::Rotation(axis) => Some(transform.rotation[axis.index()]),
             Self::Scale(axis) => Some(transform.scale[axis.index()]),
-            Self::Object(_) => None,
+            Self::Object(_) | Self::PathPosition => None,
         }
     }
 
-    /// Sets this parameter in `transform` (object parameters are not in it).
+    /// Sets this parameter in `transform` (the others are not in it).
     pub fn set(self, transform: &mut Transform, value: f32) {
         match self {
             Self::Position(axis) => transform.position[axis.index()] = value,
             Self::Rotation(axis) => transform.rotation[axis.index()] = value,
             Self::Scale(axis) => transform.scale[axis.index()] = value,
-            Self::Object(_) => {}
+            Self::Object(_) | Self::PathPosition => {}
         }
     }
 }
@@ -275,6 +279,45 @@ impl Curve {
         }
     }
 
+    /// Scales the times of the keys whose frame is `selected` by `factor` about
+    /// `pivot`, to whole frames ([`scaled_frame`]); they replace keys already at
+    /// their new frames. Manual tangents are scaled with them, so the curve keeps
+    /// its shape. A negative factor also runs them backwards: tangents and the
+    /// interpolation between the keys are mirrored.
+    pub fn scale_keys(&mut self, selected: impl Fn(f64) -> bool, pivot: f64, factor: f64) {
+        let (mut moved, kept): (Vec<Key>, Vec<Key>) = self.keys.drain(..).partition(|k| selected(k.frame));
+        self.keys = kept;
+        let mirrored = factor < 0.0;
+        if mirrored {
+            // The segment after a key runs before it now: its interpolation
+            // goes to the key at the other end.
+            let mut between: Vec<Interpolation> = moved.iter().map(|k| k.interpolation).collect();
+            let one = between.len().min(1);
+            between.rotate_right(one);
+            for (key, interpolation) in moved.iter_mut().zip(between) {
+                key.interpolation = interpolation;
+            }
+        }
+        for key in &mut moved {
+            key.frame = scaled_frame(key.frame, pivot, factor);
+            if let Tangents::Manual { left, right } = key.tangents {
+                let length = |(frames, value): (f64, f32)| (frames * factor.abs(), value);
+                let (left, right) = (length(left), length(right));
+                key.tangents = if mirrored {
+                    Tangents::Manual {
+                        left: (right.0, -right.1),
+                        right: (left.0, -left.1),
+                    }
+                } else {
+                    Tangents::Manual { left, right }
+                };
+            }
+        }
+        for key in moved {
+            self.set_key(key);
+        }
+    }
+
     /// Sets the interpolation of the key at `frame`; `true` if there is one.
     pub fn set_interpolation(&mut self, frame: f64, interpolation: Interpolation) -> bool {
         let Ok(i) = self.keys.binary_search_by(|k| k.frame.total_cmp(&frame)) else {
@@ -404,6 +447,14 @@ impl Curve {
     }
 }
 
+/// Where a key at `frame` lands when times are scaled by `factor` about `pivot`:
+/// a whole frame.
+#[must_use]
+pub fn scaled_frame(frame: f64, pivot: f64, factor: f64) -> f64 {
+    // `+ 0.0`: never the negative zero, which is another frame to `total_cmp`.
+    (pivot + (frame - pivot) * factor).round() + 0.0
+}
+
 /// The value of the cubic Bézier `p0 … p3` (points as (frame, value)) at `frame`,
 /// for a curve whose frame grows from `p0` to `p3`: the curve parameter is found
 /// by bisection on the frame.
@@ -518,7 +569,7 @@ impl NodeData {
     pub fn param_label(&self, param: Param) -> &str {
         match param {
             Param::Object(p) => self.kind.param_label(p),
-            Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => param.label(),
+            Param::Position(_) | Param::Rotation(_) | Param::Scale(_) | Param::PathPosition => param.label(),
         }
     }
 
@@ -528,6 +579,7 @@ impl NodeData {
     pub fn base_value(&self, param: Param) -> f32 {
         match param {
             Param::Object(p) => self.kind.param(p).unwrap_or(0.0),
+            Param::PathPosition => self.tags.along_path().map_or(0.0, |path| path.position),
             Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => param.get(&self.transform).unwrap_or(0.0),
         }
     }
@@ -535,6 +587,13 @@ impl NodeData {
     fn set_base_value(&mut self, param: Param, value: f32) {
         match param {
             Param::Object(p) => self.kind.set_param(p, value),
+            Param::PathPosition => {
+                for tag in &mut self.tags {
+                    if let Tag::AlongPath(path) = tag {
+                        path.position = value;
+                    }
+                }
+            }
             Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => param.set(&mut self.transform, value),
         }
     }
@@ -588,6 +647,35 @@ impl NodeData {
         Cow::Owned(kind)
     }
 
+    /// Its Along Path tag's settings at `frame`; `None` without the tag.
+    #[must_use]
+    pub fn along_path_at(&self, frame: f64) -> Option<AlongPath> {
+        let path = *self.tags.along_path()?;
+        Some(AlongPath {
+            position: self.value_at(Param::PathPosition, frame),
+            ..path
+        })
+    }
+
+    /// Writes `edited`, its Along Path tag's settings as edited at `frame`,
+    /// back like [`set_transform_at`](Self::set_transform_at): an animated
+    /// Position becomes a key or a temporary value, the rest is set for all
+    /// frames.
+    pub fn set_along_path_at(&mut self, edited: AlongPath, frame: f64, autokey: bool) {
+        let shown = self.value_at(Param::PathPosition, frame);
+        for tag in &mut self.tags {
+            if let Tag::AlongPath(path) = tag {
+                *path = AlongPath {
+                    position: path.position,
+                    ..edited
+                };
+            }
+        }
+        if edited.position != shown {
+            self.set_value_at(Param::PathPosition, edited.position, frame, autokey);
+        }
+    }
+
     /// Writes `shown`, the transform as edited at `frame`, back: each parameter
     /// whose shown value changed is set — an unanimated one in the base
     /// transform; an animated one as a key at `frame` with `autokey`, else as a
@@ -614,7 +702,7 @@ impl NodeData {
             .iter()
             .filter_map(|t| match t.param {
                 Param::Object(p) => Some(p),
-                Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => None,
+                Param::Position(_) | Param::Rotation(_) | Param::Scale(_) | Param::PathPosition => None,
             })
             .collect();
         let mut base = edited.clone();
@@ -725,6 +813,30 @@ impl NodeData {
         removed
     }
 
+    /// `true` if this object has the number `param` (every object has a
+    /// transform; its own numbers depend on what it is).
+    #[must_use]
+    pub fn has_param(&self, param: Param) -> bool {
+        match param {
+            Param::Object(p) => self.kind.param(p).is_some(),
+            Param::PathPosition => self.tags.along_path().is_some(),
+            Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => true,
+        }
+    }
+
+    /// Adds `key` with its tangents and interpolation to `param`'s track (a new
+    /// one if it has none), replacing a key at the same frame.
+    pub fn insert_key(&mut self, param: Param, key: Key) {
+        match self.tracks.iter_mut().find(|t| t.param == param) {
+            Some(track) => track.curve.set_key(key),
+            None => self.tracks.push(Track {
+                param,
+                curve: Curve::from_keys([key]),
+            }),
+        }
+        self.forget_unkeyed(param);
+    }
+
     /// Moves every key whose frame is `selected` by `by` frames, on every track.
     pub fn move_keys(&mut self, selected: impl Fn(f64) -> bool + Copy, by: f64) {
         for track in &mut self.tracks {
@@ -750,6 +862,137 @@ impl NodeData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A curve of every kind of segment and tangent.
+    fn mixed_curve() -> Curve {
+        let mut curve = curve(
+            &[(0.0, 0.0), (10.0, 5.0), (20.0, -5.0), (40.0, 8.0)],
+            Interpolation::Spline,
+        );
+        curve.set_interpolation(10.0, Interpolation::Linear);
+        curve.set_tangents(
+            20.0,
+            Tangents::Manual {
+                left: (4.0, 1.0),
+                right: (6.0, 3.0),
+            },
+        );
+        curve
+    }
+
+    #[test]
+    fn scaling_keys_keeps_the_curves_shape() {
+        let before = mixed_curve();
+        let mut twice = before.clone();
+        twice.scale_keys(|_| true, 10.0, 2.0);
+        let frames: Vec<f64> = twice.keys().iter().map(|k| k.frame).collect();
+        assert_eq!(frames, [-10.0, 10.0, 30.0, 70.0]);
+        for i in 0..=80 {
+            let frame = f64::from(i) * 0.5;
+            let (a, b) = (before.value_at(frame), twice.value_at(10.0 + (frame - 10.0) * 2.0));
+            assert!((a.unwrap() - b.unwrap()).abs() < 1e-3, "at {frame}: {a:?} {b:?}");
+        }
+        twice.scale_keys(|_| true, 10.0, 0.5);
+        assert_eq!(twice, before, "and back");
+    }
+
+    #[test]
+    fn a_negative_scale_runs_keys_backwards() {
+        let before = mixed_curve();
+        let mut mirrored = before.clone();
+        mirrored.scale_keys(|_| true, 20.0, -1.0);
+        for i in 0..=80 {
+            let frame = f64::from(i) * 0.5;
+            let (a, b) = (before.value_at(frame), mirrored.value_at(40.0 - frame));
+            assert!((a.unwrap() - b.unwrap()).abs() < 1e-3, "at {frame}: {a:?} {b:?}");
+        }
+        mirrored.scale_keys(|_| true, 20.0, -1.0);
+        assert_eq!(mirrored, before, "twice gives it back");
+    }
+
+    #[test]
+    fn scaled_keys_land_on_whole_frames_and_replace_what_is_there() {
+        let mut c = curve(
+            &[(0.0, 0.0), (4.0, 1.0), (5.0, 2.0), (12.0, 3.0)],
+            Interpolation::Linear,
+        );
+        c.scale_keys(|f| f < 10.0, 0.0, 2.4);
+        let keys: Vec<(f64, f32)> = c.keys().iter().map(|k| (k.frame, k.value)).collect();
+        assert_eq!(
+            keys,
+            [(0.0, 0.0), (10.0, 1.0), (12.0, 2.0)],
+            "9.6 rounds; 12 is replaced"
+        );
+        assert!(scaled_frame(1.0, 0.0, -0.1).is_sign_positive(), "no negative zero");
+    }
+
+    #[test]
+    fn a_path_position_is_keyed_like_any_other_number() {
+        let position = Param::PathPosition;
+        let mut data = NodeData::new("a", ObjectKind::Null);
+        assert!(!data.has_param(position) && data.along_path_at(0.0).is_none());
+        data.tags.push(Tag::AlongPath(AlongPath::default()));
+        assert!(data.has_param(position));
+        // Unanimated: set for all frames.
+        let edited = AlongPath {
+            position: 0.25,
+            offset: 0.1,
+            ..AlongPath::default()
+        };
+        data.set_along_path_at(edited, 5.0, true);
+        assert_eq!(data.along_path_at(90.0), Some(edited));
+        assert!(data.tracks.is_empty(), "Autokeying needs a track");
+        // Keyed at 0 and, by Autokeying, at 10.
+        data.toggle_key(position, 0.0);
+        data.set_along_path_at(
+            AlongPath {
+                position: 1.25,
+                ..edited
+            },
+            10.0,
+            true,
+        );
+        assert_eq!(data.tracks.track(position).map(|t| t.curve.keys().len()), Some(2));
+        let middle = data.along_path_at(5.0).unwrap();
+        assert!((middle.position - 0.75).abs() < 1e-4 && middle.offset == 0.1);
+        assert!((middle.share() - 0.85).abs() < 1e-4);
+        // Without it a temporary value, shown only at its frame.
+        data.set_along_path_at(
+            AlongPath {
+                position: 3.0,
+                ..edited
+            },
+            5.0,
+            false,
+        );
+        assert_eq!(data.along_path_at(5.0).unwrap().position, 3.0);
+        assert_eq!(data.key_state(position, 5.0), KeyState::Changed { key: false });
+        assert_eq!(data.along_path_at(10.0).unwrap().position, 1.25);
+        data.delete_track(position, 5.0);
+        assert_eq!(data.along_path_at(10.0).unwrap().position, 3.0);
+        // Every parameter has its own bit.
+        assert!(position.index() < 128);
+        let mut set = ParamSet::default();
+        set.insert(position);
+        let last = u8::try_from(ObjectParam::PLUGIN_PARAMS - 1).unwrap();
+        assert!(set.contains(position) && !set.contains(Param::Object(ObjectParam::Plugin(last))));
+        set.remove(position);
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn inserted_keys_keep_their_tangents_and_make_a_track() {
+        let mut data = NodeData::new("a", ObjectKind::Null);
+        let key = mixed_curve().keys()[2];
+        let x = Param::Position(Axis::X);
+        data.insert_key(x, key);
+        assert_eq!(data.tracks.track(x).map(|t| t.curve.keys()), Some(&[key][..]));
+        assert!(data.has_param(x));
+        assert!(
+            !data.has_param(Param::Object(ObjectParam::Radius)),
+            "a Null has no radius"
+        );
+    }
 
     fn curve(keys: &[(f64, f32)], interpolation: Interpolation) -> Curve {
         Curve::from_keys(keys.iter().map(|&(frame, value)| Key {

@@ -79,6 +79,7 @@ struct Snapshot {
     takes: Takes,
     render: RenderSettings,
     simulation: SimulationSettings,
+    sound: Option<grid4d_scene::Sound>,
     /// Pre-order: id, parent, depth, data.
     nodes: Vec<(NodeId, Option<NodeId>, u32, NodeData)>,
 }
@@ -101,6 +102,7 @@ fn snapshot(doc: &Document) -> Snapshot {
         takes: doc.takes.clone(),
         render: doc.render.clone(),
         simulation: doc.simulation,
+        sound: doc.sound.clone(),
         nodes,
     }
 }
@@ -143,7 +145,24 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(72) {
+    match rng.below(73) {
+        // The document's sound: added, moved, fitted to, removed (its file
+        // need not exist; embedding a missing one is an alert).
+        72 => match (&mut doc.sound, rng.below(5)) {
+            (Some(_), 0) => EditorCommand::RemoveSound,
+            (Some(_), 1) => EditorCommand::EmbedSound,
+            (Some(_), 2) => EditorCommand::FitRangeToSound,
+            (Some(sound), 3) => {
+                let before = sound.clone();
+                sound.start += i32::try_from(rng.below(90)).unwrap() - 45;
+                sound.volume = u32::try_from(rng.below(200)).unwrap();
+                EditorCommand::CommitLive {
+                    inverse: SceneEdit::SetSound(Some(before)),
+                    label: "Move Sound",
+                }
+            }
+            _ => EditorCommand::SetSoundFile(std::path::PathBuf::from(format!("sounds/{}.wav", rng.below(5)))),
+        },
         71 => EditorCommand::FinishSculptBake,
         70 => active.map_or(EditorCommand::MakeEditable, EditorCommand::BakeSculpt),
         69 => EditorCommand::AddTag(TagKind::VertexMap.default_tag()),
@@ -305,6 +324,40 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         19 => EditorCommand::RecordKeys {
             at: i32::try_from(rng.below(40)).unwrap(),
         },
+        20 if rng.chance(2) => {
+            // Keys of every animated object, in the Dope Sheet.
+            use crate::keys::{DopeOp, KeyClipboard};
+            editor.dope.keys = doc
+                .scene
+                .iter()
+                .flat_map(|(node, n)| {
+                    n.data.tracks.iter().flat_map(move |t| {
+                        t.curve.keys().iter().map(move |k| CurveKey {
+                            node,
+                            param: t.param,
+                            frame: k.frame,
+                        })
+                    })
+                })
+                .filter(|_| rng.chance(2))
+                .collect();
+            let op = match rng.below(5) {
+                0 => DopeOp::Curve(CurveOp::Delete),
+                1 => DopeOp::Scale { factor: -1.0 },
+                2 => DopeOp::Scale { factor: 1.7 },
+                3 => {
+                    editor.dope.clipboard = KeyClipboard::copy(doc, &editor.dope.keys);
+                    DopeOp::Paste {
+                        onto_selected: rng.chance(2),
+                    }
+                }
+                _ => DopeOp::Add {
+                    tracks: editor.dope.keys.iter().map(|k| (k.node, k.param)).collect(),
+                    frame: f64::from(u8::try_from(rng.below(40)).unwrap()),
+                },
+            };
+            EditorCommand::EditDopeKeys { op }
+        }
         20 => {
             editor.keys.frames = vec![f64::from(u8::try_from(rng.below(40)).unwrap())];
             if rng.chance(2) {
@@ -705,6 +758,8 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         },
         47 => EditorCommand::Undo,
         48 => EditorCommand::Redo,
+        // Render ▸ Render Preset, now and then.
+        49 if rng.chance(4) => EditorCommand::ApplyRenderPreset(grid4d_scene::RenderPreset::ALL[rng.below(4)]),
         // A click on the timeline: temporary values give way to the curves.
         49 | 50 => {
             doc.time.set_frame(i32::try_from(rng.below(60)).unwrap());

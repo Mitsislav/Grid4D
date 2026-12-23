@@ -25,7 +25,7 @@ grid4d-geom ◀── grid4d-scene ◀── grid4d-eval ◀── grid4d-render
 | `grid4d-render` | The wgpu viewport: per-frame extraction, mesh cache, shading modes, textures (pictures handed over by the interface, a bind group per textured material), shadows, SSAO, a Sky's or Environment's background pass and ambient light, picking, snapping. Reads the evaluated scene, never the document (the materials' texture slots come with the frame) | geom, scene, eval |
 | `grid4d-raytrace` | The final renderer: a deterministic CPU path tracer over the evaluated scene, with the document's materials (Material tags as layers), the texture pictures the interface hands over and glass; lights with a surface (area lights, glowing surfaces) sampled from one table by power, and the surround (Sky, Environment) by importance over its brightness, with multiple importance sampling; a thin lens and motion blur (triangles at moments of the shutter, blended per sample); render passes gathered beside the picture (light by kind and by light group, first-hit data, IDs by vote); adaptive sampling (pixels stop once clean); a denoiser (an à-trous filter guided by the first surface's colour, normal and depth) | geom, scene, eval |
 | `grid4d-sim` | Rigid-body simulation, cached per frame; the only crate that sees `rapier3d` | geom, scene, eval |
-| `grid4d-io` | `.g4d` files (a versioned zip: JSON, binary meshes, embedded pictures), glTF and OBJ import / export, PNG and multi-layer OpenEXR out, texture pictures in (decoded with mip-maps) | geom, scene |
+| `grid4d-io` | `.g4d` files (a versioned zip: JSON, binary meshes, embedded pictures), glTF (with object animation) and OBJ import / export, PNG and multi-layer OpenEXR out, texture pictures in (decoded with mip-maps) | geom, scene |
 | `grid4d-script` | Rhai scripts working on a copy of the document | geom, scene, plugin |
 | `grid4d-ui` | The egui interface: panels, theme, icons, shortcuts, commands, undo history, translations, autosave, crash reports, texture pictures loaded and material previews rendered in the background, the UV Editor, renders in the background and the Render Queue (kept by the app) | all of the above |
 | `grid4d` | The binary: the window, start-up (the logger and the panic hook first), settings kept between sessions, the list of built-in plugins — the interface itself is `grid4d_ui::shell::Shell` | ui, scene, plugin, plugins |
@@ -209,14 +209,38 @@ generators and Fracture pieces, use the requested sculpt level before
 the cache lookup. Hard edge changes invalidate the subdivision cache.
 
 **Files.** A released `.g4d` version never changes. The current module
-(`io/src/v8.rs`) reads and writes. Older archives pass through JSON
-upgrades one version at a time (`v3.rs` through `v7.rs`). Each frozen
+(`io/src/v9.rs`) reads and writes. Older archives pass through JSON
+upgrades one version at a time (`v3.rs` through `v8.rs`). Each frozen
 version describes how to reach the next. The shared `upgrade.rs` drops
 fields ignored by the old reader and rejects new enum values.
 Loading never trusts sizes a file claims and rejects
 numbers that are not finite. Files are read through `grid4d_io::read_file`
 (the memory reserved first, so a file too large is an error, not an abort)
 and written to a temporary file that replaces the old one only when complete.
+
+**Movies.** `grid4d_io::MovieWriter` encodes one picture at a time (AV1 with
+`rav1e`, or JPEG) and writes the MP4 or MOV container itself. A render's
+worker owns the writer (`ui/src/movies.rs`) and adds each frame as it
+finishes, so the interface never waits for the encoder. `Renders` keeps a
+shared progress of every movie until it has ended. A stopped render, and
+quitting, therefore still leave a complete file, and a new render of the
+same file starts after the stopped one is complete.
+
+**Sound.** `grid4d_io::decode_sound` turns a file into 16-bit stereo with a
+pyramid of peaks, so the waveform never scans the whole sound. The editor
+decodes on a thread of its own (`ui/src/sound.rs`). Each frame `Player::follow`
+says which second of the sound belongs to the current frame. The `Voice`,
+called by the audio device, plays on from there and jumps only when it is off
+by more than 0.08 s: the timeline leads, never the sound. Another thread owns the
+device (`cpal`), so a slow or missing one never holds the interface up. Tests
+drive the `Voice` without a device. A movie's worker decodes the sound again
+and hands it to the `MovieWriter`, which writes a second track (FLAC in MP4,
+plain samples in MOV).
+
+**Starter scenes.** File ▸ New from Example builds a document in code
+(`ui/src/examples.rs`): one function per scene, no files. A new scene is a
+variant of `Example`; the tests in `ui/tests/examples.rs` then check that it is
+whole, saves, moves, loops where it should and renders a lit picture.
 
 **Failures are told, locally.** A panic writes a crash report into the data
 folder (`ui/src/crash.rs`; nothing is sent anywhere) and the next start
@@ -233,7 +257,9 @@ names (a field is `labelled_by` its label).
 **The interface is tested headless.** `crates/ui/tests/interface.rs` drives
 the whole `Shell` with `egui_kittest` (clicks, drags, keys, typing — through
 egui's input, as a user would); `crates/ui/tests/walkthrough.rs` (run by
-hand) renders it in both languages and themes for review. Shortcuts live in
+hand) renders it in both languages and themes for review. Each phase's
+acceptance runs through the editor's commands as one test
+(`crates/ui/tests/acceptance*.rs`, `crates/ui/src/acceptance_19.rs`). Shortcuts live in
 one table, `shortcuts::TABLE`: Help ▸ About shows it and a test keeps the
 manual's list equal to it.
 

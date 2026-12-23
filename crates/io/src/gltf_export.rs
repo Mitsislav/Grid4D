@@ -6,19 +6,23 @@
 //! turns primitives and generators into polygon objects); anything else without
 //! geometry is written as an empty node.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use glam::{Quat, Vec3};
 use grid4d_geom::{Smoothing, TriMesh, Triangulator};
 use grid4d_scene::{
-    Channel, LightType, Material, MeshHandle, MeshId, ObjectKind, PictureChannel, Tags, TextureId, TextureSlot,
-    TextureSource,
+    Channel, LightType, Material, MeshHandle, MeshId, ObjectKind, Param, PictureChannel, Tags, TextureId, TextureSlot,
+    TextureSource, Tracks,
 };
 use serde_json::{Map, Value, json};
 
 use crate::{
     IoError,
     import::{Look, Objects},
+    motion::{self, Mode, Property},
     write_atomic,
 };
 
@@ -111,6 +115,9 @@ pub fn gltf_document(objects: &Objects, buffer_uri: Option<&str>) -> Result<(Vec
     let mut cameras = Vec::new();
     let mut lights = Vec::new();
     let effective = objects.effective_materials();
+    let channels = motion::channels(objects);
+    let moving: HashSet<(usize, Property)> = channels.iter().map(|c| (c.node, c.property)).collect();
+    let sampled: HashSet<usize> = objects.samples.iter().map(|s| s.node).collect();
 
     for (index, entry) in objects.nodes.iter().enumerate() {
         match entry.parent.filter(|&p| p < index) {
@@ -120,7 +127,20 @@ pub fn gltf_document(objects: &Objects, buffer_uri: Option<&str>) -> Result<(Vec
         let data = &entry.data;
         let mut node = Map::new();
         node.insert("name".into(), json!(data.name));
-        let t = &data.transform;
+        let mut t = data.transform;
+        // A track that stands still says where the object is; it gets no channel.
+        if let Some(time) = objects.time.filter(|_| !sampled.contains(&index)) {
+            let first = f64::from(time.start);
+            for (property, params) in Property::ALL.into_iter().zip(Param::TRANSFORM.as_chunks::<3>().0) {
+                if !moving.contains(&(index, property)) {
+                    for &param in params {
+                        if let Some(value) = data.tracks.track(param).and_then(|t| t.curve.value_at(first)) {
+                            param.set(&mut t, value);
+                        }
+                    }
+                }
+            }
+        }
         let translation = t.position * TO_METRES;
         let rotation = t.rotation_quat();
         if !finite(&translation.to_array()) || !finite(&rotation.to_array()) || !finite(&t.scale.to_array()) {
@@ -272,6 +292,8 @@ pub fn gltf_document(objects: &Objects, buffer_uri: Option<&str>) -> Result<(Vec
         }
     }
 
+    let animation = writer.animation(&channels, objects.time.map_or(30, |t| t.fps))?;
+
     let mut root = Map::new();
     root.insert(
         "asset".into(),
@@ -294,6 +316,7 @@ pub fn gltf_document(objects: &Objects, buffer_uri: Option<&str>) -> Result<(Vec
     list("textures", writer.textures);
     list("images", writer.images);
     list("cameras", cameras);
+    list("animations", animation.into_iter().collect());
     list("accessors", writer.accessors);
     list("bufferViews", writer.views);
     if !writer.bin.is_empty() {
@@ -344,6 +367,74 @@ struct Writer {
 }
 
 impl Writer {
+    /// `channels` as one animation; `None` without any. glTF has no frame
+    /// rate: `fps` goes in the animation's extras, for [`crate::import`].
+    fn animation(&mut self, channels: &[motion::Channel], fps: u32) -> Result<Option<Value>, IoError> {
+        if channels.is_empty() {
+            return Ok(None);
+        }
+        let mut samplers = Vec::with_capacity(channels.len());
+        let mut targets = Vec::with_capacity(channels.len());
+        // Channels with the same times share them.
+        let mut inputs: HashMap<Vec<u32>, usize> = HashMap::new();
+        let mut bytes = Vec::new();
+        for channel in channels {
+            let keys = &channel.keys;
+            if !finite(&keys.times) || !keys.values.iter().all(|v| v.is_finite()) {
+                return Err(invalid("an animation has a non-finite key"));
+            }
+            let times: Vec<u32> = keys.times.iter().map(|t| t.to_bits()).collect();
+            let input = match inputs.get(&times) {
+                Some(&input) => input,
+                None => {
+                    bytes.clear();
+                    bytes.extend(keys.times.iter().flat_map(|t| t.to_le_bytes()));
+                    let view = self.view(&bytes, 0);
+                    let input = self.accessor(json!({
+                        "bufferView": view,
+                        "componentType": FLOAT,
+                        "count": keys.times.len(),
+                        "type": "SCALAR",
+                        "min": [keys.times.first()],
+                        "max": [keys.times.last()],
+                    }));
+                    inputs.insert(times, input);
+                    input
+                }
+            };
+            let (path, kind, width) = match channel.property {
+                Property::Translation => ("translation", "VEC3", 3),
+                Property::Rotation => ("rotation", "VEC4", 4),
+                Property::Scale => ("scale", "VEC3", 3),
+            };
+            bytes.clear();
+            for &value in &keys.values {
+                let value = motion::to_file(channel.property, value).to_array();
+                bytes.extend(value[..width].iter().flat_map(|v| v.to_le_bytes()));
+            }
+            let view = self.view(&bytes, 0);
+            let output = self.accessor(json!({
+                "bufferView": view,
+                "componentType": FLOAT,
+                "count": keys.values.len(),
+                "type": kind,
+            }));
+            let interpolation = match keys.mode {
+                Mode::Step => "STEP",
+                Mode::Linear => "LINEAR",
+                Mode::Cubic => "CUBICSPLINE",
+            };
+            targets.push(json!({ "sampler": samplers.len(), "target": { "node": channel.node, "path": path } }));
+            samplers.push(json!({ "input": input, "interpolation": interpolation, "output": output }));
+        }
+        Ok(Some(json!({
+            "name": "Animation",
+            "channels": targets,
+            "samplers": samplers,
+            "extras": { "fps": fps },
+        })))
+    }
+
     /// Appends `bytes` as a buffer view (4-byte aligned) and returns its index;
     /// `target` 0 writes none (pictures).
     fn view(&mut self, bytes: &[u8], target: u32) -> usize {
@@ -749,7 +840,7 @@ mod tests {
             .tags
             .push(Tag::Material(grid4d_scene::MaterialTag::new(Some(gold))));
         let bytes = glb_bytes(&objects).unwrap();
-        let back = import_gltf(&bytes, None).unwrap();
+        let back = import_gltf(&bytes, None, None).unwrap();
         let materials: Vec<&Material> = back.materials.iter().map(|(_, m)| m).collect();
         let found = materials
             .iter()
@@ -828,7 +919,7 @@ mod tests {
         ] {
             assert!(json.contains(extension), "{extension} written");
         }
-        let back = import_gltf(&bytes, None).unwrap();
+        let back = import_gltf(&bytes, None, None).unwrap();
         let (_, found) = back.materials.iter().find(|(_, m)| m.name == "All").unwrap();
         let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
         assert!(close(found.roughness, 0.8) && close(found.metallic, 0.5));
@@ -885,7 +976,7 @@ mod tests {
             .data
             .tags
             .push(Tag::Material(grid4d_scene::MaterialTag::new(Some(plain))));
-        let back = import_gltf(&glb_bytes(&objects).unwrap(), None).unwrap();
+        let back = import_gltf(&glb_bytes(&objects).unwrap(), None, None).unwrap();
         let (_, found) = back.materials.iter().find(|(_, m)| m.name == "Plain").unwrap();
         assert_eq!(found.maps().count(), 0);
         assert!(back.textures.is_empty());
@@ -951,7 +1042,7 @@ mod tests {
     #[test]
     fn export_then_import_gives_the_scene_back() {
         let original = scene();
-        let back = import_gltf(&glb_bytes(&original).unwrap(), None).unwrap();
+        let back = import_gltf(&glb_bytes(&original).unwrap(), None, None).unwrap();
         let shape = |o: &Objects| -> Vec<(String, Option<usize>)> {
             o.nodes.iter().map(|n| (n.data.name.clone(), n.parent)).collect()
         };
@@ -1056,7 +1147,7 @@ mod tests {
             ],
             ..Objects::default()
         };
-        let back = import_gltf(&glb_bytes(&objects).unwrap(), None).unwrap();
+        let back = import_gltf(&glb_bytes(&objects).unwrap(), None, None).unwrap();
         let kinds: Vec<(LightType, LightDetails)> = back
             .nodes
             .iter()
@@ -1122,7 +1213,7 @@ mod tests {
             assert!(empty.get(key).is_none(), "no empty \"{key}\" array (glTF forbids them)");
         }
         assert!(
-            import_gltf(&glb_bytes(&Objects::default()).unwrap(), None)
+            import_gltf(&glb_bytes(&Objects::default()).unwrap(), None, None)
                 .unwrap()
                 .nodes
                 .is_empty()
@@ -1161,8 +1252,8 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("my%20scene.bin"), "the URI is encoded");
 
-        let from_files = crate::import(&path).unwrap();
-        let from_glb = import_gltf(&glb_bytes(&objects).unwrap(), None).unwrap();
+        let from_files = crate::import(&path, None).unwrap();
+        let from_glb = import_gltf(&glb_bytes(&objects).unwrap(), None, None).unwrap();
         assert_eq!(from_files, from_glb, "the same model either way");
         let floor = mesh(&from_files, "Floor");
         let got = floor.mesh().uvs().unwrap();

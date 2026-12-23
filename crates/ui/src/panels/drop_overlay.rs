@@ -38,6 +38,7 @@ fn hover_label<'a>(paths: impl Iterator<Item = Option<&'a std::path::Path>>) -> 
     // pictures.
     let mut merge: Option<String> = None;
     let mut pictures = 0usize;
+    let mut sound: Option<String> = None;
     for path in paths {
         any = true;
         let Some(path) = path else { continue };
@@ -52,16 +53,22 @@ fn hover_label<'a>(paths: impl Iterator<Item = Option<&'a std::path::Path>>) -> 
         if file::is_picture(path) {
             pictures += 1;
         }
+        if sound.is_none() && file::is_sound(path) {
+            sound = Some(trf("Drop to use {0} as the sound", &[&name()]));
+        }
     }
     match (any, any_path, merge) {
         (false, _, _) => None,
         (true, true, Some(merge)) => Some(merge),
         (true, true, None) if pictures > 0 => Some(trf("Drop to add {0} as textures", &[&pictures])),
-        (true, true, None) => {
-            Some(tr("Only Grid4D documents (.g4d), models (.gltf, .glb, .obj) and pictures can be dropped").to_owned())
-        }
+        (true, true, None) => sound.or_else(|| {
+            Some(
+                tr("Only Grid4D documents (.g4d), models (.gltf, .glb, .obj), pictures and sounds can be dropped")
+                    .to_owned(),
+            )
+        }),
         (true, false, _) => {
-            Some(tr("Drop a .g4d document to open it, a model to merge it, or pictures to add them").to_owned())
+            Some(tr("Drop a .g4d document to open it, a model to merge it, or pictures or a sound to add").to_owned())
         }
     }
 }
@@ -81,11 +88,11 @@ mod tests {
         );
         assert_eq!(
             hover_label([Some(Path::new("notes.txt"))].into_iter()).as_deref(),
-            Some("Only Grid4D documents (.g4d), models (.gltf, .glb, .obj) and pictures can be dropped")
+            Some("Only Grid4D documents (.g4d), models (.gltf, .glb, .obj), pictures and sounds can be dropped")
         );
         assert_eq!(
             hover_label([None].into_iter()).as_deref(),
-            Some("Drop a .g4d document to open it, a model to merge it, or pictures to add them")
+            Some("Drop a .g4d document to open it, a model to merge it, or pictures or a sound to add")
         );
         assert_eq!(
             hover_label([Some(Path::new("duck.glb")), Some(Path::new("shot.g4d"))].into_iter()).as_deref(),
@@ -95,6 +102,10 @@ mod tests {
         assert_eq!(
             hover_label([Some(Path::new("notes.txt")), Some(Path::new("duck.GLB"))].into_iter()).as_deref(),
             Some("Drop to merge duck.GLB")
+        );
+        assert_eq!(
+            hover_label([Some(Path::new("notes.txt")), Some(Path::new("beat.MP3"))].into_iter()).as_deref(),
+            Some("Drop to use beat.MP3 as the sound")
         );
     }
 }

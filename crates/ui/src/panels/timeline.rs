@@ -8,18 +8,20 @@
 //! are commands (one undo step each), applied after layout.
 
 use egui::{
-    Align, Align2, Color32, ComboBox, CornerRadius, DragValue, FontId, Layout, Rect, Response, RichText, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, pos2, vec2,
+    Align, Color32, ComboBox, CornerRadius, DragValue, FontId, Layout, PointerButton, Rect, Response, RichText, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use grid4d_scene::{Document, NodeId, Playback, SceneEdit, TimeSettings, TimeState};
 
-use crate::i18n::{key, tr};
+use crate::i18n::{key, tr, trf};
 use crate::{
     EditorCommand, EditorState,
     icons::Icon,
     keys,
     live_edit::{LiveEdit, interaction_ongoing},
+    panels::sound_strip::{self, SoundStrip},
     theme::{metrics, palette as p},
+    time_view::FrameScale,
     widgets::{IconStyle, icon_button},
 };
 
@@ -34,44 +36,6 @@ const LEFT_GROUP_WIDTH: f32 = 135.0;
 const RIGHT_GROUP_WIDTH: f32 = 235.0;
 /// A key mark is hit within this many points of the pointer.
 const KEY_PICK: f32 = 5.0;
-
-/// Frames ↔ x positions of the ruler and the key strip.
-#[derive(Clone, Copy, Debug)]
-struct FrameScale {
-    left: f32,
-    start: i32,
-    end: i32,
-    px_per_frame: f32,
-}
-
-impl FrameScale {
-    fn new(rect: Rect, time: &TimeState) -> Self {
-        let track = rect.shrink2(vec2(SIDE_MARGIN, 0.0));
-        let (start, end) = (time.start(), time.end());
-        Self {
-            left: track.left(),
-            start,
-            end,
-            px_per_frame: track.width() / (end - start).max(1) as f32,
-        }
-    }
-
-    fn x(&self, frame: f64) -> f32 {
-        self.left + (frame - f64::from(self.start)) as f32 * self.px_per_frame
-    }
-
-    /// The whole frame nearest to `x`.
-    fn frame(&self, x: f32) -> i32 {
-        #[expect(clippy::cast_possible_truncation, reason = "pointer maps into the i32 frame range")]
-        let offset = ((x - self.left) / self.px_per_frame).round() as i32;
-        self.start.saturating_add(offset)
-    }
-
-    /// `frame` lies in the shown range.
-    fn shows(&self, frame: f64) -> bool {
-        frame >= f64::from(self.start) && frame <= f64::from(self.end)
-    }
-}
 
 /// A drag in the key strip.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +55,7 @@ pub struct TimelinePanel {
     /// The object selection the key selection belongs to.
     seen_selection: Vec<NodeId>,
     key_drag: Option<KeyDrag>,
+    sound: SoundStrip,
     /// Where the key strip was last frame (tests point at keys with it).
     #[cfg(test)]
     strip: Option<Rect>,
@@ -100,18 +65,31 @@ impl TimelinePanel {
     pub fn show(&mut self, ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
         self.settings_edit.begin((), &doc.time.settings());
         ui.spacing_mut().item_spacing.y = 0.0;
-        let (ruler, key_strip) = {
+        let (ruler, sound, key_strip) = {
+            // The sound, if there is one, takes what a low pane has left.
+            let others = RULER_HEIGHT + KEY_STRIP_HEIGHT + 4.0 + TRANSPORT_HEIGHT;
+            let room = (ui.available_height() - others).min(sound_strip::HEIGHT);
             let width = ui.available_width();
             let (ruler, _) = ui.allocate_exact_size(vec2(width, RULER_HEIGHT), Sense::hover());
+            let sound = (doc.sound.is_some() && room >= 8.0)
+                .then(|| ui.allocate_exact_size(vec2(width, room), Sense::hover()).0);
             let (strip, _) = ui.allocate_exact_size(vec2(width, KEY_STRIP_HEIGHT), Sense::hover());
-            (ruler, strip)
+            (ruler, sound, strip)
         };
-        let scale = FrameScale::new(ruler, &doc.time);
+        // The document's range, or what the wheel zoomed to (shared with the
+        // Dope Sheet).
+        let track = ruler.shrink2(vec2(SIDE_MARGIN, 0.0));
+        let scale = FrameScale::new(track.left(), track.right(), editor.time_view.range(&doc.time));
         #[cfg(test)]
         {
             self.strip = Some(key_strip);
         }
         self.ruler(ui, ruler, scale, &mut doc.time, editor);
+        if let Some(rect) = sound {
+            let line = playhead(scale, &doc.time, editor);
+            self.sound
+                .show(ui, rect, "grid4d.timeline.sound", (scale, line), doc, editor);
+        }
         self.key_strip(ui, key_strip, scale, doc, editor);
         ui.add_space(4.0);
         transport(ui, &mut doc.time, editor);
@@ -130,67 +108,36 @@ impl TimelinePanel {
         let response = ui.interact(rect, egui::Id::unique("grid4d.timeline.ruler"), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p().bg_well);
-        let (start, end, px_per_frame) = (scale.start, scale.end, scale.px_per_frame);
-
-        // Pick a label step that keeps labels ≥ 44 px apart, and a tick step under it.
-        let label_step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000]
-            .into_iter()
-            .find(|&s| s as f32 * px_per_frame >= 44.0)
-            .unwrap_or(10_000);
-        let tick_step = if px_per_frame >= 6.0 {
-            1
-        } else {
-            (label_step / 5).max(1)
-        };
-
-        let small = FontId::proportional(10.5);
-        let mut f = start + (tick_step - start.rem_euclid(tick_step)) % tick_step;
-        while f <= end {
-            let x = scale.x(f64::from(f));
-            let major = f % label_step == 0;
-            let tick_h = if major { 9.0 } else { 4.0 };
-            let color = if major { p().text_faint } else { p().separator };
-            painter.line_segment(
-                [pos2(x, rect.bottom() - tick_h), pos2(x, rect.bottom())],
-                Stroke::new(1.0, color),
-            );
-            if major {
-                painter.text(
-                    pos2(x + 3.0, rect.top() + 4.0),
-                    Align2::LEFT_TOP,
-                    f,
-                    small.clone(),
-                    p().text_dim,
-                );
-            }
-            f += tick_step;
-        }
+        scale.paint_ruler(&painter, rect);
 
         // The simulated (cached) frames.
         if let Some((first, last)) = editor.simulation.cached() {
-            let (from, to) = (first.max(start), last.min(end));
+            let (start, end) = editor.time_view.range(time);
+            let (from, to) = (f64::from(first).max(start), f64::from(last).min(end));
             if from <= to {
                 let bar = Rect::from_x_y_ranges(
-                    scale.x(f64::from(from))..=scale.x(f64::from(to)).max(scale.x(f64::from(from)) + 2.0),
+                    scale.x(from)..=scale.x(to).max(scale.x(from) + 2.0),
                     rect.bottom() - 3.0..=rect.bottom(),
                 );
                 painter.rect_filled(bar, CornerRadius::ZERO, p().sim_cache);
             }
         }
 
-        // Playhead.
-        let x = scale.x(time.frame_f64().clamp(f64::from(start), f64::from(end)));
-        painter.line_segment(
-            [pos2(x, rect.top()), pos2(x, rect.bottom())],
-            Stroke::new(1.5, p().accent),
-        );
-        let label = painter.layout_no_wrap(time.frame().to_string(), small, p().text_strong);
-        let tag = Rect::from_center_size(pos2(x, rect.bottom() - 8.0), label.size() + vec2(10.0, 3.0));
-        painter.rect_filled(tag, CornerRadius::same(2), p().accent);
-        painter.galley(tag.center() - label.size() * 0.5, label, p().text_strong);
+        // Playhead, unless zoomed past it.
+        if let Some(x) = playhead(scale, time, editor) {
+            painter.line_segment(
+                [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                Stroke::new(1.5, p().accent),
+            );
+            let label = painter.layout_no_wrap(time.frame().to_string(), FontId::proportional(10.5), p().text_strong);
+            let tag = Rect::from_center_size(pos2(x, rect.bottom() - 8.0), label.size() + vec2(10.0, 3.0));
+            painter.rect_filled(tag, CornerRadius::same(2), p().accent);
+            painter.galley(tag.center() - label.size() * 0.5, label, p().text_strong);
+        }
+        editor.time_view.navigate(ui, &response, scale, time, true);
 
         // Scrubbing.
-        if (response.clicked() || response.dragged())
+        if (response.clicked() || response.dragged_by(PointerButton::Primary))
             && let Some(pointer) = response.interact_pointer_pos()
         {
             if !self.scrubbing {
@@ -203,7 +150,9 @@ impl TimelinePanel {
             self.scrubbing = false;
         }
         if response.hovered() {
-            editor.status_hint = Some("Timeline: click or drag to scrub · F / G step frames · F8 play");
+            editor.status_hint = Some(
+                "Timeline: click or drag to scrub · F / G step frames · F8 play · wheel zooms · H shows the whole range",
+            );
         }
     }
 
@@ -232,9 +181,8 @@ impl TimelinePanel {
         }
 
         self.interact(ui, &response, scale, editor);
-        // The playhead runs on through the strip, under the keys.
-        let playhead = scale.x(doc.time.frame_f64().clamp(f64::from(scale.start), f64::from(scale.end)));
-        self.paint_keys(ui, rect, scale, playhead, editor);
+        self.paint_keys(ui, rect, scale, playhead(scale, &doc.time, editor), editor);
+        editor.time_view.navigate(ui, &response, scale, &doc.time, true);
 
         response.context_menu(|ui| {
             let any = !editor.keys.frames.is_empty();
@@ -253,6 +201,12 @@ impl TimelinePanel {
                 .clicked()
             {
                 editor.commands.push(EditorCommand::RecordKeys { at: doc.time.frame() });
+                ui.close();
+            }
+            ui.separator();
+            let whole = egui::Button::new(tr("Show Whole Range")).shortcut_text("H");
+            if ui.add_enabled(!editor.time_view.is_whole(), whole).clicked() {
+                editor.time_view.reset();
                 ui.close();
             }
         });
@@ -281,7 +235,7 @@ impl TimelinePanel {
 
     fn interact(&mut self, ui: &Ui, response: &Response, scale: FrameScale, editor: &mut EditorState) {
         let modifiers = ui.input(|i| i.modifiers);
-        if response.drag_started_by(egui::PointerButton::Primary)
+        if response.drag_started_by(PointerButton::Primary)
             && let Some(press) = ui.input(|i| i.pointer.press_origin())
         {
             self.key_drag = Some(match self.key_under(scale, press.x) {
@@ -356,13 +310,16 @@ impl TimelinePanel {
         }
     }
 
-    fn paint_keys(&self, ui: &Ui, rect: Rect, scale: FrameScale, playhead: f32, editor: &EditorState) {
+    fn paint_keys(&self, ui: &Ui, rect: Rect, scale: FrameScale, playhead: Option<f32>, editor: &EditorState) {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, p().bg_header);
-        painter.line_segment(
-            [pos2(playhead, rect.top()), pos2(playhead, rect.bottom())],
-            Stroke::new(1.5, p().accent),
-        );
+        // The playhead runs on through the strip, under the keys.
+        if let Some(x) = playhead {
+            painter.line_segment(
+                [pos2(x, rect.top()), pos2(x, rect.bottom())],
+                Stroke::new(1.5, p().accent),
+            );
+        }
         let moved = match self.key_drag {
             Some(KeyDrag::Move { by, .. }) => by,
             _ => 0,
@@ -409,6 +366,17 @@ impl TimelinePanel {
     }
 }
 
+/// Where the current frame is: at the nearest end while the whole range is
+/// shown (a frame outside it), nowhere when zoomed past it.
+fn playhead(scale: FrameScale, time: &TimeState, editor: &EditorState) -> Option<f32> {
+    let frame = time.frame_f64();
+    if editor.time_view.is_whole() {
+        let (start, end) = editor.time_view.range(time);
+        return Some(scale.x(frame.clamp(start, end)));
+    }
+    scale.shows(frame).then(|| scale.x(frame))
+}
+
 fn transport(ui: &mut Ui, time: &mut TimeState, editor: &mut EditorState) {
     // Fixed-width side groups; the transport buttons are centred in what remains,
     // so nothing overlaps down to the minimum window width.
@@ -449,7 +417,7 @@ fn transport(ui: &mut Ui, time: &mut TimeState, editor: &mut EditorState) {
     // Centre: transport buttons.
     ui.scope_builder(UiBuilder::new().max_rect(center).layout(row_layout), |ui| {
         ui.spacing_mut().item_spacing.x = 1.0;
-        const BUTTONS: usize = 9;
+        const BUTTONS: usize = 10;
         const GAP: f32 = 6.0;
         // Smaller buttons in a narrow window, so they never run into the range fields.
         let size = ((ui.available_width() - GAP - (BUTTONS - 1) as f32) / BUTTONS as f32).clamp(18.0, 25.0);
@@ -534,6 +502,23 @@ fn transport(ui: &mut Ui, time: &mut TimeState, editor: &mut EditorState) {
         };
         if icon_button(ui, Icon::Loop, loop_style, "Loop playback").clicked() {
             time.looping = !time.looping;
+        }
+        let on = editor.sound.on;
+        let icon = if on { Icon::Speaker } else { Icon::SpeakerOff };
+        let sound_style = IconStyle { selected: on, ..style };
+        let mut speaker = icon_button(
+            ui,
+            icon,
+            sound_style,
+            "Play Sound: the document's sound with the animation",
+        );
+        if speaker.hovered()
+            && let Some(why) = editor.sound.trouble()
+        {
+            speaker = speaker.on_hover_text(trf("Nothing can be heard: {0}", &[&why]));
+        }
+        if speaker.clicked() {
+            editor.sound.on = !on;
         }
     });
 
@@ -632,7 +617,8 @@ mod tests {
         /// The middle of the key strip at `frame`.
         fn at(&self, frame: f64) -> Pos2 {
             let strip = self.panel.strip.unwrap();
-            let scale = FrameScale::new(strip, &self.doc.time);
+            let range = self.editor.time_view.range(&self.doc.time);
+            let scale = FrameScale::new(strip.left() + SIDE_MARGIN, strip.right() - SIDE_MARGIN, range);
             pos2(scale.x(frame), strip.center().y)
         }
 
@@ -698,6 +684,52 @@ mod tests {
     fn a_click_on_the_ruler_sets_the_frame() {
         let mut h = Harness::new();
         let on_ruler = h.at(30.0) - vec2(0.0, KEY_STRIP_HEIGHT);
+        h.click(on_ruler, Modifiers::NONE);
+        assert_eq!(h.doc.time.frame(), 30);
+    }
+
+    #[test]
+    fn dragging_the_sound_moves_it_by_whole_frames_in_one_step() {
+        let mut h = Harness::new();
+        let sound = crate::sound::tests::embedded(1.0);
+        h.doc.sound = Some(sound.clone());
+        h.frame(vec![]);
+        // The strip lies between the ruler and the keys.
+        let on_strip = |h: &Harness, frame: f64| h.at(frame) - vec2(0.0, KEY_STRIP_HEIGHT);
+        h.drag(on_strip(&h, 10.0), on_strip(&h, 35.0));
+        assert_eq!(h.doc.sound.as_ref().unwrap().start, 25);
+        assert_eq!(h.doc.time.frame(), 0, "not scrubbed");
+        assert_eq!(
+            h.editor.commands.pending(),
+            [EditorCommand::CommitLive {
+                inverse: SceneEdit::SetSound(Some(sound.clone())),
+                label: "Move Sound",
+            }]
+        );
+
+        // Esc puts it back and records nothing.
+        let mut h = Harness::new();
+        h.doc.sound = Some(sound.clone());
+        h.frame(vec![]);
+        let (from, to) = (on_strip(&h, 10.0), on_strip(&h, 50.0));
+        h.frame(vec![Event::PointerMoved(from)]);
+        h.frame(vec![Harness::button(from, true, Modifiers::NONE)]);
+        h.frame(vec![Event::PointerMoved(to)]);
+        assert_eq!(h.doc.sound.as_ref().unwrap().start, 40);
+        h.frame(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        h.frame(vec![Event::PointerMoved(from + vec2(300.0, 0.0))]);
+        h.frame(vec![Harness::button(from, false, Modifiers::NONE)]);
+        assert_eq!(h.doc.sound, Some(sound));
+        assert!(h.editor.commands.is_empty());
+
+        // The ruler above it still scrubs.
+        let on_ruler = on_strip(&h, 30.0) - vec2(0.0, sound_strip::HEIGHT);
         h.click(on_ruler, Modifiers::NONE);
         assert_eq!(h.doc.time.frame(), 30);
     }

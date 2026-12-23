@@ -96,13 +96,18 @@ fn measure(name: &str) -> Option<(Duration, Duration)> {
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/stress"),
         PathBuf::from,
     );
-    let Ok(mut doc) = grid4d_io::load(&folder.join(name)) else {
+    let Ok(doc) = grid4d_io::load(&folder.join(name)) else {
         println!(
             "{name}: not found in {} (run the stress example first)",
             folder.display()
         );
         return None;
     };
+    Some(measure_document(name, doc))
+}
+
+/// [`measure`] for a document at hand.
+fn measure_document(name: &str, mut doc: Document) -> (Duration, Duration) {
     let rs = egui_kittest::wgpu::create_render_state(gpu(), egui_wgpu::RendererOptions::default());
     let info = rs.adapter.get_info();
     println!("{name}: on {} ({:?}, {:?})", info.name, info.backend, info.device_type);
@@ -136,7 +141,18 @@ fn measure(name: &str) -> Option<(Duration, Duration)> {
     }
     let mean = times.iter().sum::<Duration>() / u32::try_from(times.len()).unwrap();
     let worst = times.iter().copied().max().unwrap_or_default();
-    Some((mean, worst))
+    (mean, worst)
+}
+
+/// The starter scenes play smoothly (60 fps).
+#[test]
+#[ignore = "a measurement on the GPU; run by hand in release"]
+fn starter_scenes_against_the_budget() {
+    for example in grid4d_ui::examples::Example::ALL {
+        let (mean, worst) = measure_document(example.label(), example.open().doc);
+        println!("  mean {mean:.2?}, worst {worst:.2?}");
+        assert!(mean < Duration::from_micros(16_667), "{example:?}: {mean:.2?}");
+    }
 }
 
 #[test]

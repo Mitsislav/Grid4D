@@ -12,6 +12,8 @@ pub struct Document {
     pub render: RenderSettings,
     /// How its rigid bodies are simulated.
     pub simulation: crate::SimulationSettings,
+    /// The sound playing along its animation.
+    pub sound: Option<crate::Sound>,
     /// Its takes; the document holds the active one's values.
     pub takes: crate::Takes,
 }
@@ -32,6 +34,7 @@ impl Document {
             time: TimeState::default(),
             render: RenderSettings::default(),
             simulation: crate::SimulationSettings::default(),
+            sound: None,
             takes: crate::Takes::default(),
         }
     }

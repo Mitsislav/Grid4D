@@ -25,7 +25,7 @@ members = ["crates/geom", "crates/text", "crates/scene", "crates/plugin", "crate
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "1.5.1"
+version = "1.6.0"
 edition = "2024"
 rust-version = "1.95" # eframe 0.37 requires 1.95
 license = "MIT OR Apache-2.0"
@@ -79,6 +79,7 @@ gltf = { version = "1.4.1", default-features = false, features = [
     "utils",
     "names",
     "extensions",
+    "extras",
     "KHR_lights_punctual",
     "KHR_texture_transform",
     "KHR_materials_transmission",
@@ -111,6 +112,25 @@ png = "0.18"
 # Texture pictures (grid4d-io): only these decoders, all pure Rust with
 # permissive licences (D25). eframe already brings `image` with PNG and TIFF.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "tiff", "webp", "hdr", "exr"] }
+# Movies (grid4d-io): the AV1 encoder in pure Rust, without its assembly (which
+# would need an assembler to build) and command line (IMPLEMENTATION_PLAN.md, D60).
+rav1e = { version = "0.8.1", default-features = false, features = ["threading"] }
+# Sound files (grid4d-io): WAV, AIFF, MP3, FLAC and Ogg Vorbis, pure Rust
+# (IMPLEMENTATION_PLAN.md, D63).
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "wav",
+    "aiff",
+    "pcm",
+    "adpcm",
+    "mp3",
+    "flac",
+    "ogg",
+    "vorbis",
+    "id3v1",
+    "id3v2",
+] }
+# Sound output (grid4d-ui): WASAPI, Core Audio, ALSA.
+cpal = "0.18.2"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 half = "2.7"
 exr = "1.73"

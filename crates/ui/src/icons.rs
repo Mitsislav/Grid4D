@@ -50,6 +50,9 @@ pub enum Icon {
     /// Autokeying: a ring with an "A".
     Autokey,
     Loop,
+    /// Play Sound: a speaker, with waves or crossed out.
+    Speaker,
+    SpeakerOff,
     // Viewport navigation
     NavZoom,
     // Small glyphs
@@ -266,6 +269,18 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             c.arrow_head_at(top, 0.2);
             let bottom = c.arc_points((0.5, 0.5), 0.32, 0.35, PI - 0.35);
             c.arrow_head_at(bottom, 0.2);
+        }
+
+        Icon::Speaker | Icon::SpeakerOff => {
+            c.fill(&[(0.12, 0.38), (0.28, 0.38), (0.28, 0.62), (0.12, 0.62)]);
+            c.fill(&[(0.28, 0.38), (0.5, 0.18), (0.5, 0.82), (0.28, 0.62)]);
+            if icon == Icon::Speaker {
+                c.arc_points((0.5, 0.5), 0.17, -0.9, 0.9);
+                c.arc_points((0.5, 0.5), 0.34, -0.9, 0.9);
+            } else {
+                c.line((0.62, 0.38), (0.86, 0.62));
+                c.line((0.86, 0.38), (0.62, 0.62));
+            }
         }
 
         Icon::NavZoom => {
@@ -1401,6 +1416,19 @@ fn paint_tag(c: &Canvas<'_>, kind: TagKind, soft: Color32) {
             ] {
                 c.line(a, b);
             }
+        }
+        TagKind::AlongPath => {
+            // A winding path with the object on it, both ends marked.
+            let path: Vec<P> = (0..=20)
+                .map(|i| {
+                    let t = i as f32 / 20.0;
+                    (0.1 + 0.8 * t, 0.5 - 0.3 * (t * 2.0 * PI).sin())
+                })
+                .collect();
+            c.polyline_stroke(&path, false, Stroke::new(c.stroke.width * 1.3, c.color));
+            c.disc_with(path[0], 0.07, soft);
+            c.disc_with(path[20], 0.07, soft);
+            c.disc((0.5, 0.5), 0.16);
         }
         TagKind::Material => {
             c.disc((0.5, 0.5), 0.42);

@@ -3,7 +3,9 @@
 
 use glam::{Mat4, Quat, Vec3};
 use grid4d_eval::{EvaluatedInstance, EvaluatedScene, MeshKey, Overrides};
-use grid4d_scene::{Body, CachedBody, Document, Inherit, Motion, NodeId, ObjectKind, Scene, SimulationCache, Tag};
+use grid4d_scene::{
+    Body, CachedBody, Document, Inherit, Motion, NodeId, ObjectKind, Scene, SimulationCache, Tag, Tags,
+};
 
 use crate::{BodyId, World, shape};
 
@@ -176,6 +178,9 @@ pub struct Simulation {
     cache: SimCache,
     /// The scene's animation, for animated colliders.
     scene: Scene,
+    /// Where Along Path tags put animated colliders, evaluated at each
+    /// sub-step; `None` when none is on a path.
+    paths: Option<EvaluatedScene>,
 }
 
 impl Simulation {
@@ -197,7 +202,13 @@ impl Simulation {
         }
         // The start state is the first frame.
         record(&world, &bodies, &mut cache);
+        let on_path = |id| ancestry(&doc.scene, id).any(|n| path_of(n).is_some());
+        let paths = bodies
+            .iter()
+            .any(|body| body.follows.is_some_and(on_path))
+            .then(EvaluatedScene::new);
         Self {
+            paths,
             world,
             bodies,
             fps,
@@ -231,9 +242,18 @@ impl Simulation {
             // Animated colliders where their animation puts them at the
             // sub-step's end.
             let at = from + f64::from(step) / f64::from(steps);
+            if let Some(paths) = &mut self.paths {
+                paths.set_frame(at);
+                paths.update(&self.scene);
+            }
             for body in &self.bodies {
                 if let Some(node) = body.follows {
-                    let (_, rotation, position) = self.scene.world_matrix_at(node, at).to_scale_rotation_translation();
+                    let world = self
+                        .paths
+                        .as_ref()
+                        .and_then(|p| p.nodes().iter().find(|n| n.id == node))
+                        .map_or_else(|| self.scene.world_matrix_at(node, at), |n| n.world);
+                    let (_, rotation, position) = world.to_scale_rotation_translation();
                     self.world.move_kinematic(body.id, position, rotation);
                 }
             }
@@ -394,7 +414,8 @@ fn clone_bodies(
         let end = start + clones[start..].iter().take_while(|c| c.index == index).count();
         let parts = &clones[start..end];
         start = end;
-        let (scale, rotation, position) = first.world.to_scale_rotation_translation();
+        let (scale, rotation, position) = grid4d_geom::effector::placement_parts(first.world);
+        let rotation = rotation.unwrap_or_default();
         let to_body = Mat4::from_rotation_translation(rotation, position).inverse();
         let mut colliders = Vec::new();
         for part in parts {
@@ -433,6 +454,7 @@ fn dynamics(tags: &[Tag]) -> Option<Body> {
         Tag::Phong { .. }
         | Tag::Protection { .. }
         | Tag::Target { .. }
+        | Tag::AlongPath(_)
         | Tag::Material(_)
         | Tag::VertexColour(_)
         | Tag::VertexMap(_)
@@ -456,17 +478,20 @@ fn shown_mesh(
     }
 }
 
-/// Whether `id` or an object above it is animated.
+/// `id`'s node and those above it.
+fn ancestry(scene: &Scene, id: NodeId) -> impl Iterator<Item = &grid4d_scene::Node> {
+    std::iter::successors(scene.get(id), |node| scene.get(node.parent()?))
+}
+
+/// The spline an Along Path tag puts `node` on.
+fn path_of(node: &grid4d_scene::Node) -> Option<NodeId> {
+    node.data.tags.along_path()?.spline
+}
+
+/// Whether `id` or an object above it is animated, or on a path that is.
 fn animated(scene: &Scene, id: NodeId) -> bool {
-    let mut at = Some(id);
-    while let Some(current) = at {
-        let Some(node) = scene.get(current) else { break };
-        if !node.data.tracks.is_empty() {
-            return true;
-        }
-        at = node.parent();
-    }
-    false
+    let moves = |id| ancestry(scene, id).any(|n| !n.data.tracks.is_empty());
+    moves(id) || ancestry(scene, id).filter_map(path_of).any(moves)
 }
 
 #[cfg(test)]
@@ -609,6 +634,40 @@ mod tests {
         );
         let pushed = simulation.cache().world(30, 2).unwrap().w_axis.x;
         assert!(pushed > 200.0, "pushed along: {pushed}");
+    }
+
+    #[test]
+    fn a_collider_on_a_path_pushes_along_it() {
+        use grid4d_geom::spline::{Interpolation, Spline, SplineType};
+        let mut doc = Document::new("rails");
+        doc.scene.insert(floor());
+        let line = vec![Vec3::new(-300.0, 50.0, 0.0), Vec3::new(300.0, 50.0, 0.0)];
+        let path = doc.scene.insert(Node::new(
+            "Path",
+            ObjectKind::Spline {
+                spline: grid4d_scene::SplineHandle::new(Spline::new(SplineType::Linear, line, false)),
+                interpolation: Interpolation::None,
+                components: grid4d_scene::Components::default(),
+            },
+        ));
+        // Its own place is far from the path.
+        let mut paddle = tagged("Paddle", cube(100.0), Vec3::new(0.0, 900.0, 900.0), Body::collider());
+        paddle.data.tags.push(Tag::AlongPath(grid4d_scene::AlongPath {
+            spline: Some(path),
+            ..grid4d_scene::AlongPath::default()
+        }));
+        paddle.data.tracks.push(Track {
+            param: Param::PathPosition,
+            curve: Curve::from_keys([Key::new(0.0, 0.0), Key::new(30.0, 1.0)]),
+        });
+        doc.scene.insert(paddle);
+        doc.scene
+            .insert(tagged("Box", cube(50.0), Vec3::new(0.0, 25.0, 0.0), Body::rigid()));
+        let simulation = simulate(&doc, 30);
+        let at = |frame, body| simulation.cache().world(frame, body).unwrap().w_axis.truncate();
+        assert!(at(0, 1).abs_diff_eq(Vec3::new(-300.0, 50.0, 0.0), 0.5), "{}", at(0, 1));
+        assert!(at(30, 1).abs_diff_eq(Vec3::new(300.0, 50.0, 0.0), 1.0), "{}", at(30, 1));
+        assert!(at(30, 2).x > 200.0, "pushed along: {}", at(30, 2));
     }
 
     #[test]

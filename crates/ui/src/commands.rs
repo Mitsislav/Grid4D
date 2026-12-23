@@ -90,6 +90,9 @@ impl SplineOp {
 pub enum EditorCommand {
     /// Replaces the document with an empty one (asks to save unsaved changes first).
     NewDocument,
+    /// File ▸ New from Example: replaces the document with an untitled copy of a
+    /// starter scene (asks to save unsaved changes first).
+    NewFromExample(crate::examples::Example),
     /// Asks for a document to open (asks to save unsaved changes first).
     Open,
     /// Opens this document: File ▸ Open Recent, or a file dropped on the window
@@ -148,6 +151,8 @@ pub enum EditorCommand {
     StartRenderQueue,
     /// Stops the Render Queue (the job running keeps its saved frames).
     StopRenderQueue,
+    /// Render ▸ Render Preset: a size and a quality (one undo step).
+    ApplyRenderPreset(grid4d_scene::RenderPreset),
     /// Render ▸ Clear Render Region (one undo step).
     ClearRenderRegion,
     /// Asks where, then saves the picture the Picture Viewer shows as PNG.
@@ -433,6 +438,18 @@ pub enum EditorCommand {
     RelinkTextureFolder,
     /// Keeps the linked picture's bytes in the document. One undo step.
     EmbedTexture(grid4d_scene::TextureId),
+    /// Animate ▸ Sound ▸ Add Sound…: a file chosen in a dialog becomes the
+    /// document's sound (one it has keeps its Start and Volume).
+    AddSound,
+    /// The same with a known file (dropped on the window).
+    SetSoundFile(std::path::PathBuf),
+    /// Keeps a linked sound's file inside the document.
+    EmbedSound,
+    /// Writes an embedded sound to a file and links it.
+    UnembedSound,
+    RemoveSound,
+    /// Ends the document's range where the sound ends.
+    FitRangeToSound,
     /// Asks where, writes the embedded picture there and links it. One undo
     /// step.
     UnembedTexture(grid4d_scene::TextureId),
@@ -450,6 +467,11 @@ pub enum EditorCommand {
     /// Changes or deletes the keys selected in the F-Curve editor. One undo step.
     EditCurveKeys {
         op: crate::keys::CurveOp,
+    },
+    /// Changes, deletes, pastes or adds keys in the Dope Sheet. One undo step,
+    /// however many objects it changes.
+    EditDopeKeys {
+        op: crate::keys::DopeOp,
     },
     /// Like [`EditorCommand::CommitLive`] for a change of several objects (an
     /// F-Curve drag): one undo step restoring them all.
@@ -509,6 +531,8 @@ pub fn apply_pending(doc: &mut Document, editor: &mut EditorState, viewport: &mu
     // Texture pictures loading in the background.
     changed |= editor.textures.update(doc.scene.textures());
     editor.grey_pictures.update(&doc.scene, &editor.textures);
+    // The sound, loading in the background too.
+    changed |= editor.sound.update(doc.sound.as_ref());
     // Material previews rendered in the background.
     changed |= editor
         .previews
@@ -518,6 +542,9 @@ pub fn apply_pending(doc: &mut Document, editor: &mut EditorState, viewport: &mu
     changed |= rendered;
     for frame in &finished {
         file::save_rendered_frame(editor, frame);
+    }
+    for (path, why) in editor.renders.take_failed_movies() {
+        file::movie_failed(editor, &path, &why);
     }
     // The Render Queue moves on once its render's frames are saved.
     changed |= editor.render_queue.update(&mut editor.renders);
@@ -550,6 +577,9 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
     }
     match command {
         EditorCommand::NewDocument => file::request(FileAction::New, doc, editor, viewport),
+        EditorCommand::NewFromExample(example) => {
+            file::request(FileAction::NewFromExample(example), doc, editor, viewport);
+        }
         EditorCommand::Open => file::request(FileAction::Open, doc, editor, viewport),
         EditorCommand::OpenFile(path) => file::request(FileAction::OpenPath(path), doc, editor, viewport),
         EditorCommand::Merge => {
@@ -639,6 +669,18 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
         EditorCommand::DrawRenderRegion => editor.drawing_region = !editor.drawing_region,
         EditorCommand::ToggleInteractiveRenderView => {
             editor.interactive_render_view = !editor.interactive_render_view;
+        }
+        EditorCommand::ApplyRenderPreset(preset) => {
+            let settings = preset.applied(&doc.render);
+            if settings != doc.render {
+                commit(
+                    doc,
+                    editor,
+                    key("Render Preset"),
+                    vec![SceneEdit::SetRender(settings)],
+                    |_, _| {},
+                );
+            }
         }
         EditorCommand::ClearRenderRegion => {
             if doc.render.region.is_some() {
@@ -1668,6 +1710,12 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
         | EditorCommand::RevealTexture(_)
         | EditorCommand::RemoveUnusedTextures
         | EditorCommand::LoadChannelTexture { .. } => texture_command(command, doc, editor),
+        EditorCommand::AddSound
+        | EditorCommand::SetSoundFile(_)
+        | EditorCommand::EmbedSound
+        | EditorCommand::UnembedSound
+        | EditorCommand::RemoveSound
+        | EditorCommand::FitRangeToSound => sound_command(command, doc, editor),
         EditorCommand::AssignMaterial { material, nodes, layer } => {
             let edits: Vec<SceneEdit> = nodes
                 .iter()
@@ -1699,11 +1747,17 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
             }
         }
         EditorCommand::EditCurveKeys { op } => {
-            let edits = crate::keys::curve_edits(doc, &editor.curves.keys, op);
+            let keys = editor.curves.keys.iter().copied().collect();
+            let edits = crate::keys::curve_edits(doc, &keys, op);
             commit(doc, editor, op.label(), edits, |_, _| {});
             if op == crate::keys::CurveOp::Delete {
                 editor.curves.keys.clear();
             }
+        }
+        EditorCommand::EditDopeKeys { op } => {
+            let (edits, keys) = crate::keys::dope_edits(doc, &editor.selection, &editor.dope, &op);
+            commit(doc, editor, op.label(), edits, |_, _| {});
+            editor.dope.keys = keys;
         }
         EditorCommand::CommitLiveAll { inverses, label } => {
             let inverses: Vec<SceneEdit> = inverses
@@ -1761,6 +1815,112 @@ pub fn used_textures(doc: &Document) -> std::collections::HashSet<grid4d_scene::
         .iter()
         .flat_map(|(_, material)| material.maps().map(|(_, slot)| slot.texture))
         .collect()
+}
+
+/// The commands of the document's sound (see
+/// `docs/reference/animation-sound.md`).
+fn sound_command(command: EditorCommand, doc: &mut Document, editor: &mut EditorState) {
+    use grid4d_scene::{Sound, TextureSource};
+
+    let folder = document_folder(editor);
+    let with = |sound: &Option<Sound>, source: TextureSource| match sound {
+        Some(sound) => Sound {
+            source,
+            ..sound.clone()
+        },
+        None => Sound::new(source),
+    };
+    let (label, edit) = match command {
+        EditorCommand::AddSound | EditorCommand::SetSoundFile(_) => {
+            // Where the present sound lies, else the document's folder.
+            let start = doc
+                .sound
+                .as_ref()
+                .and_then(crate::sound::Player::file)
+                .and_then(|path| path.parent())
+                .filter(|dir| dir.is_dir())
+                .map(std::path::Path::to_path_buf)
+                .or(folder);
+            let path = match command {
+                EditorCommand::SetSoundFile(path) => Some(path),
+                _ => editor.file.dialogs.pick_sound(start.as_deref()),
+            };
+            let Some(path) = path.filter(|path| file::is_sound(path)) else {
+                return;
+            };
+            let label = if doc.sound.is_some() {
+                key("Replace Sound")
+            } else {
+                key("Add Sound")
+            };
+            (
+                label,
+                SceneEdit::SetSound(Some(with(&doc.sound, TextureSource::Linked(path)))),
+            )
+        }
+        EditorCommand::EmbedSound => {
+            let Some(path) = doc.sound.as_ref().and_then(crate::sound::Player::file) else {
+                return;
+            };
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            match grid4d_io::read_file(path) {
+                Ok(bytes) => {
+                    let bytes = bytes.into();
+                    let source = TextureSource::Embedded { file_name, bytes };
+                    (key("Embed Sound"), SceneEdit::SetSound(Some(with(&doc.sound, source))))
+                }
+                Err(err) => {
+                    editor.file.alert = Some(file::Alert {
+                        title: key("Cannot Embed Sound"),
+                        message: format!("{}\n\n{err}", path.display()),
+                    });
+                    return;
+                }
+            }
+        }
+        EditorCommand::UnembedSound => {
+            let Some(TextureSource::Embedded { file_name, bytes }) = doc.sound.as_ref().map(|s| &s.source) else {
+                return;
+            };
+            let Some(path) = editor.file.dialogs.pick_sound_save(folder.as_deref(), file_name) else {
+                return;
+            };
+            if let Err(err) = std::fs::write(&path, bytes) {
+                editor.file.alert = Some(file::Alert {
+                    title: key("Cannot Unembed Sound"),
+                    message: format!("{}\n\n{err}", path.display()),
+                });
+                return;
+            }
+            let source = TextureSource::Linked(path);
+            (
+                key("Unembed Sound"),
+                SceneEdit::SetSound(Some(with(&doc.sound, source))),
+            )
+        }
+        EditorCommand::RemoveSound if doc.sound.is_some() => (key("Remove Sound"), SceneEdit::SetSound(None)),
+        EditorCommand::FitRangeToSound => {
+            let (Some(sound), crate::sound::Status::Ready(data)) = (&doc.sound, editor.sound.status()) else {
+                return;
+            };
+            // The last frame during which it is heard.
+            let end = sound.frame_at(data.seconds(), doc.time.fps());
+            let settings = doc.time.settings();
+            let Some(end) = crate::keys::whole_frame((end - 1e-6).floor()).filter(|&end| end > settings.start) else {
+                return;
+            };
+            if end == settings.end {
+                return;
+            }
+            let settings = grid4d_scene::TimeSettings { end, ..settings };
+            (key("Fit Range to Sound"), SceneEdit::SetTime(settings))
+        }
+        _ => return,
+    };
+    commit(doc, editor, label, vec![edit], |_, _| {});
 }
 
 /// The Texture Manager's commands (see `docs/reference/material-textures.md`).
@@ -2125,7 +2285,12 @@ fn delete_tag(doc: &mut Document, editor: &mut EditorState, tag: crate::TagRef) 
     let edit = doc.scene.get(tag.node).and_then(|n| {
         let mut data = n.data.clone();
         let index = tag.index_in(&data.tags)?;
-        data.tags.remove(index);
+        let removed = data.tags.remove(index);
+        // The path's keys go with it; tracks are every take's, so a take
+        // without the tag keeps them for the others.
+        if matches!(removed, grid4d_scene::Tag::AlongPath(_)) && doc.takes.active().is_none() {
+            data.delete_track(Param::PathPosition, f64::from(doc.time.frame()));
+        }
         Some(SceneEdit::SetData { id: tag.node, data })
     });
     commit(doc, editor, "Delete Tag", edit.into_iter().collect(), |_, _| {});
@@ -2337,9 +2502,12 @@ pub(crate) fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base
             Tag::VertexMap(map) => map.name == name,
             Tag::VertexColour(c) => c.name == name,
             Tag::CloneSelection(selection) => selection.name == name,
-            Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) => {
-                false
-            }
+            Tag::Phong { .. }
+            | Tag::Protection { .. }
+            | Tag::Target { .. }
+            | Tag::Material(_)
+            | Tag::AlongPath(_)
+            | Tag::Dynamics(_) => false,
         })
     };
     let mut name = base.to_owned();
@@ -2357,6 +2525,11 @@ pub(crate) fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base
 fn new_tag(tag: grid4d_scene::Tag, data: &NodeData) -> grid4d_scene::Tag {
     use grid4d_scene::{CloneSelection, MapSource, Tag, TagKind, VertexMap};
     let mut map = match tag {
+        // A camera or a light goes on with what it looks along.
+        Tag::AlongPath(path) => {
+            let axis = grid4d_scene::AlongPath::for_kind(&data.kind).axis;
+            return Tag::AlongPath(grid4d_scene::AlongPath { axis, ..path });
+        }
         Tag::Sculpt(_) => {
             if let ObjectKind::Polygon { mesh, .. } = &data.kind {
                 return Tag::Sculpt(grid4d_scene::Sculpt::zero(mesh.mesh().point_count()).into());
@@ -3244,7 +3417,7 @@ fn without_lost_tracks(mut data: NodeData) -> NodeData {
     let kept = data.kind.params();
     data.tracks.retain(|t| match t.param {
         Param::Object(p) => kept.contains(&p),
-        Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => true,
+        Param::Position(_) | Param::Rotation(_) | Param::Scale(_) | Param::PathPosition => true,
     });
     data
 }
@@ -3373,6 +3546,7 @@ fn is_current_state(doc: &Document, edit: &SceneEdit) -> bool {
         SceneEdit::SwitchTake(take) => doc.takes.active() == *take,
         SceneEdit::SetRender(settings) => doc.render == *settings,
         SceneEdit::SetSimulation(settings) => doc.simulation == *settings,
+        SceneEdit::SetSound(sound) => doc.sound == *sound,
         // Structural changes are never made live; record them as given.
         SceneEdit::Insert { .. } | SceneEdit::Detach { .. } | SceneEdit::Attach { .. } | SceneEdit::Move { .. } => {
             false
@@ -7091,11 +7265,19 @@ mod tests {
         assert!(y < 500.0, "where it has fallen to at frame 20: {y}");
         assert_eq!(doc.scene.get(cube).unwrap().data.transform.position.y, 600.0);
 
-        let mut simulated = grid4d_eval::Overrides::default();
-        editor.simulation.overrides(20, &mut simulated);
-        let objects = file::exportable_at(&doc, &simulated);
-        let exported = objects.nodes.iter().find(|e| e.data.name == "Cube").unwrap();
-        assert!((exported.data.transform.position.y - y).abs() < 1e-3);
+        let simulation = editor.simulation.replay(&doc);
+        let objects = file::exportable_with(&doc, simulation, &grid4d_eval::Pictures::default(), true);
+        let index = objects.nodes.iter().position(|e| e.data.name == "Cube").unwrap();
+        assert!((objects.nodes[index].data.transform.position.y - y).abs() < 1e-3);
+        // And how it falls, over the whole range.
+        let fall = objects.samples.iter().find(|s| s.node == index).unwrap();
+        assert_eq!(fall.translations.len(), 91);
+        assert!((fall.translations[0].y - 600.0).abs() < 1e-3);
+        assert!((fall.translations[20].y - y).abs() < 1e-3);
+        assert!(
+            fall.translations[90].y < y - 50.0,
+            "it lands on the copy, which falls too"
+        );
     }
 
     #[test]
@@ -7272,5 +7454,84 @@ mod tests {
         assert_eq!((layer.values.len(), layer.at(0)), (after, [0.25, 0.5, 0.75, 1.0]));
         run(&mut doc, &mut editor, &mut vp, &[EditorCommand::SwitchTake(Some(take))]);
         grid4d_io::to_bytes(&doc).expect("saves from the take");
+    }
+
+    /// The demo scene with its camera on a circle, `Position` keyed.
+    fn on_rails() -> (Document, EditorState, ViewportPanel, NodeId) {
+        use grid4d_scene::TagKind;
+        let (mut doc, mut editor, mut vp) = demo();
+        let camera = id_of(&doc, "Camera");
+        let path = doc
+            .scene
+            .insert(Node::new("Path", ObjectKindTag::Circle.default_kind()));
+        editor.selection.set_single(camera);
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[EditorCommand::AddTag(TagKind::AlongPath.default_tag())],
+        );
+        let data = &mut doc.scene.get_mut(camera).unwrap().data;
+        let mut edited = data.along_path_at(0.0).expect("the tag");
+        assert_eq!(
+            edited.axis,
+            grid4d_geom::deformers::AxisDirection::MinusZ,
+            "a camera looks along the path"
+        );
+        edited.spline = Some(path);
+        data.set_along_path_at(edited, 0.0, false);
+        data.insert_key(Param::PathPosition, grid4d_scene::Key::new(0.0, 0.0));
+        data.insert_key(Param::PathPosition, grid4d_scene::Key::new(40.0, 1.0));
+        (doc, editor, vp, camera)
+    }
+
+    #[test]
+    fn deleting_an_along_path_tag_takes_its_keys_along() {
+        let (mut doc, mut editor, mut vp, camera) = on_rails();
+        let before = doc.scene.get(camera).unwrap().data.clone();
+        let index = before
+            .tags
+            .iter()
+            .position(|t| matches!(t, grid4d_scene::Tag::AlongPath(_)))
+            .unwrap();
+        let tag = crate::TagRef::at(camera, &before.tags, index).unwrap();
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::DeleteTag(tag)]);
+        let data = &doc.scene.get(camera).unwrap().data;
+        assert!(data.along_path_at(0.0).is_none() && data.tracks.is_empty());
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert_eq!(doc.scene.get(camera).unwrap().data, before);
+
+        // Tracks are every take's: a take without the tag keeps them.
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::NewTake]);
+        assert!(doc.takes.active().is_some());
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::DeleteTag(tag)]);
+        let data = &doc.scene.get(camera).unwrap().data;
+        assert!(data.along_path_at(0.0).is_none() && data.tracks.len() == 1);
+    }
+
+    #[test]
+    fn copies_and_exports_of_an_object_on_a_path_are_where_it_shows() {
+        let (mut doc, mut editor, mut vp, camera) = on_rails();
+        doc.time.set_frame(13);
+        let mut eval = grid4d_eval::EvaluatedScene::new();
+        eval.set_frame(13.0);
+        eval.update(&doc.scene);
+        let shown = eval.nodes().iter().find(|n| n.id == camera).unwrap().world;
+        assert!(!shown.abs_diff_eq(doc.scene.world_matrix_at(camera, 13.0), 1.0));
+
+        let exported = file::exportable(&doc);
+        let named = exported.nodes.iter().find(|n| n.data.name == "Camera").unwrap();
+        assert!(named.data.transform.matrix().abs_diff_eq(shown, 1e-2));
+
+        editor.selection.set_single(camera);
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::CurrentStateToObject]);
+        let copy = editor.selection.active().unwrap();
+        assert_ne!(copy, camera);
+        let data = &doc.scene.get(copy).unwrap().data;
+        assert!(doc.scene.world_matrix(copy).abs_diff_eq(shown, 1e-2));
+        assert!(
+            data.along_path_at(0.0).is_none() && data.tracks.is_empty(),
+            "it stays put"
+        );
     }
 }

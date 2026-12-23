@@ -619,7 +619,7 @@ impl AnimationSettings {
             grid4d_scene::Param::Scale(_) => self.scale,
             grid4d_scene::Param::Rotation(_) => self.rotation,
             // Parameters are keyed with their buttons or Autokeying.
-            grid4d_scene::Param::Object(_) => false,
+            grid4d_scene::Param::Object(_) | grid4d_scene::Param::PathPosition => false,
         }
     }
 }
@@ -989,10 +989,17 @@ pub struct EditorState {
     pub keys: KeySelection,
     /// The F-Curve editor's selection and requests.
     pub curves: CurveSelection,
+    /// The Dope Sheet's selection, copied keys and requests.
+    pub dope: crate::keys::DopeSheet,
+    /// The frames the Timeline and the Dope Sheet show.
+    pub time_view: crate::time_view::TimeView,
     /// The Material Manager's selection, focus and drag.
     pub materials: MaterialSelection,
     /// The document's texture pictures, loaded in the background.
     pub textures: crate::textures::TextureCache,
+    /// The document's sound: decoded in the background, played with the
+    /// animation.
+    pub sound: crate::sound::Player,
     /// The grey pictures Displace deformers read, made from `textures`.
     pub grey_pictures: crate::textures::GreyPictures,
     /// The materials' preview pictures, rendered in the background.
@@ -1121,8 +1128,11 @@ impl Default for EditorState {
             animation: AnimationSettings::default(),
             keys: KeySelection::default(),
             curves: CurveSelection::default(),
+            dope: crate::keys::DopeSheet::default(),
+            time_view: crate::time_view::TimeView::default(),
             materials: MaterialSelection::default(),
             textures: crate::textures::TextureCache::default(),
+            sound: crate::sound::Player::default(),
             grey_pictures: crate::textures::GreyPictures::default(),
             previews: crate::previews::MaterialPreviews::default(),
             texture_selection: None,

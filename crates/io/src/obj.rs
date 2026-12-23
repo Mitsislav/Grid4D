@@ -115,8 +115,7 @@ pub fn import_obj(bytes: &[u8], base: Option<&Path>, fallback: &str) -> Result<O
         nodes,
         materials,
         textures,
-        layers: grid4d_scene::Layers::default(),
-        sources: Vec::new(),
+        ..Objects::default()
     })
 }
 
@@ -1008,7 +1007,7 @@ l 5 6
         let path = dir.join("my scene.obj");
         export_obj(&original, &path).unwrap();
         assert!(dir.join("my scene.mtl").is_file());
-        let back = crate::import(&path).unwrap();
+        let back = crate::import(&path, None).unwrap();
         let names: Vec<&str> = back.nodes.iter().map(|n| n.data.name.as_str()).collect();
         assert_eq!(names, ["Box", "Pentagon"], "cameras, lights and Nulls are not written");
 

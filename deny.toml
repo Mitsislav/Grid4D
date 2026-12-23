@@ -32,7 +32,25 @@ allow = [
 confidence-threshold = 0.9
 # MPL-2.0 is a file-level copyleft: fine for a crate used unmodified (its
 # source stays on crates.io and its notice is in THIRD_PARTY_LICENSES.txt).
-exceptions = [{ crate = "smartstring", allow = ["MPL-2.0"] }]
+# libfuzzer-sys (NCSA: permissive, like MIT) is rav1e's dependency for its own
+# fuzzing only (`cfg(fuzzing)`): never in the program.
+exceptions = [
+    { crate = "smartstring", allow = ["MPL-2.0"] },
+    # Reads sound files.
+    { crate = "symphonia", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-flac", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-mp3", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-adpcm", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-pcm", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-vorbis", allow = ["MPL-2.0"] },
+    { crate = "symphonia-common", allow = ["MPL-2.0"] },
+    { crate = "symphonia-core", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-isomp4", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-ogg", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-riff", allow = ["MPL-2.0"] },
+    { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
 
 [licenses.private]
 # The workspace's own crates are not published.

@@ -41,6 +41,7 @@ pub mod multires;
 pub mod noise;
 mod normals;
 pub mod ops;
+pub mod path;
 pub mod primitives;
 pub mod reduce;
 pub mod sculpt;

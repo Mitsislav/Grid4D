@@ -29,7 +29,7 @@ between them with tangent handles, and change how segments interpolate.
 ## Layout
 
 - A tab **F-Curve** beside **Timeline** at the bottom of the window (**Tab** over
-  the panel switches between them). The F-Curve tab is taller and can be resized.
+  the panel switches between them; since 20.3 the Dope Sheet comes between). The F-Curve tab is taller and can be resized.
 - **Track list** (left): the selected objects and their animated values (Position
   X/Y/Z, Rotation H/P/B, Scale X/Y/Z), each with its colour (X red, Y green, Z
   blue). Click a track to show only that curve; Shift+click adds or removes tracks;
@@ -77,9 +77,10 @@ between them with tangent handles, and change how segments interpolate.
 | Drags | written live, then `EditorCommand::CommitLiveAll { inverses, label }` |
 | Panel | `ui/src/panels/fcurve.rs`; tab switching in `EditorState::bottom` |
 
-Deliberate differences: no Dope Sheet (the Timeline's key strip plays that role);
+Deliberate differences: the Dope Sheet is a pane of its own since 20.3
+([`animation-dope-sheet.md`](animation-dope-sheet.md)), which also copies keys;
 Ctrl / Alt while dragging a handle (keep angle / length), Ease presets, Mirror,
-Quantize, copying keys and relative (normalised) curves are later.
+Quantize and relative (normalised) curves are later.
 
 ## Acceptance criteria
 

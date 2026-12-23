@@ -2,9 +2,12 @@
 
 use egui::{Color32, CornerRadius, FontId, Rect, Response, Sense, Stroke, StrokeKind, TextStyle, Ui, Vec2, pos2, vec2};
 
+use grid4d_scene::{Interpolation, Param, TangentPreset};
+
 use crate::i18n::tr;
 use crate::{
     icons::{self, Icon},
+    keys::CurveOp,
     theme::{metrics, palette as p},
 };
 
@@ -121,6 +124,49 @@ pub(crate) fn header_row(ui: &mut Ui) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), metrics::HEADER_HEIGHT), Sense::hover());
     ui.painter_at(rect).rect_filled(rect, CornerRadius::ZERO, p().bg_header);
     rect
+}
+
+/// The colour of `param`'s curve and track: its axis's, lighter for rotations and
+/// darker for scales; an object's own numbers have a few of their own.
+pub(crate) fn param_color(param: Param) -> Color32 {
+    let axis = match param {
+        Param::Position(a) | Param::Rotation(a) | Param::Scale(a) => a,
+        Param::Object(param) => return p().param_curves[param.index() % p().param_curves.len()],
+        Param::PathPosition => return p().param_curves[param.index() % p().param_curves.len()],
+    };
+    let base = p().axis[axis.index()];
+    match param {
+        Param::Rotation(_) => base.lerp_to_gamma(Color32::WHITE, 0.35),
+        Param::Scale(_) => base.lerp_to_gamma(Color32::BLACK, 0.3),
+        Param::Position(_) | Param::Object(_) | Param::PathPosition => base,
+    }
+}
+
+/// The menu entries for selected keys (the F-Curve editor, the Dope Sheet):
+/// Interpolation, Tangents, Delete Keys. Returns what was picked.
+pub(crate) fn key_menus(ui: &mut Ui) -> Option<CurveOp> {
+    let mut picked = None;
+    ui.menu_button(tr("Interpolation"), |ui| {
+        for interpolation in Interpolation::ALL {
+            if ui.button(tr(interpolation.label())).clicked() {
+                picked = Some(CurveOp::Interpolation(interpolation));
+                ui.close();
+            }
+        }
+    });
+    ui.menu_button(tr("Tangents"), |ui| {
+        for preset in TangentPreset::ALL {
+            if ui.button(tr(preset.label())).clicked() {
+                picked = Some(CurveOp::Tangents(preset));
+                ui.close();
+            }
+        }
+    });
+    let delete = egui::Button::new(tr("Delete Keys")).shortcut_text("Delete");
+    if ui.add(delete).clicked() {
+        picked = Some(CurveOp::Delete);
+    }
+    picked
 }
 
 /// Attribute label with Cinema 4D's dotted leader: `Name . . . . . .`

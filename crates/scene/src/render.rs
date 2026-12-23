@@ -32,7 +32,7 @@ impl FrameRange {
     }
 }
 
-/// The file format of saved pictures.
+/// The file format of saved pictures and movies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ImageFormat {
     /// sRGB, 8 bits per channel.
@@ -40,17 +40,29 @@ pub enum ImageFormat {
     Png,
     /// OpenEXR: linear light in 16-bit floats (values above 1 kept).
     Exr,
+    /// One movie file: AV1 video in an MP4 (small, for watching).
+    Mp4,
+    /// One movie file: Motion JPEG video in a MOV (large, for editing).
+    Mov,
 }
 
 impl ImageFormat {
-    pub const ALL: [Self; 2] = [Self::Png, Self::Exr];
+    pub const ALL: [Self; 4] = [Self::Png, Self::Exr, Self::Mp4, Self::Mov];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Png => "PNG (8 bit)",
             Self::Exr => "OpenEXR (16-bit float)",
+            Self::Mp4 => "MP4 Movie (AV1)",
+            Self::Mov => "MOV Movie (Motion JPEG)",
         }
+    }
+
+    /// Whether every frame goes into one file.
+    #[must_use]
+    pub const fn is_movie(self) -> bool {
+        matches!(self, Self::Mp4 | Self::Mov)
     }
 
     /// The file extension, without the dot.
@@ -59,6 +71,8 @@ impl ImageFormat {
         match self {
             Self::Png => "png",
             Self::Exr => "exr",
+            Self::Mp4 => "mp4",
+            Self::Mov => "mov",
         }
     }
 }
@@ -174,6 +188,78 @@ pub struct RenderSettings {
     /// The most triangles displacement may make in a render, in millions
     /// (1 … [`Self::MAX_DISPLACEMENT_BUDGET`]): objects are split less beyond.
     pub displacement_budget: u32,
+    /// How close a movie stays to the pictures, in percent (1…100): more is
+    /// a larger file (see `docs/reference/render-movie.md`).
+    pub movie_quality: u32,
+}
+
+/// Render ▸ Render Preset: a size and a quality in one step
+/// (`docs/reference/app-starter-scenes.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RenderPreset {
+    /// Small and rough, in the picture's own proportions.
+    QuickTest,
+    Hd,
+    Vertical,
+    Square,
+}
+
+impl RenderPreset {
+    pub const ALL: [Self; 4] = [Self::QuickTest, Self::Hd, Self::Vertical, Self::Square];
+
+    /// Quick Test's longer side (pixels).
+    pub const TEST_SIDE: u32 = 640;
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::QuickTest => "Quick Test",
+            Self::Hd => "HD (1920 × 1080)",
+            Self::Vertical => "Vertical (1080 × 1920)",
+            Self::Square => "Square (1080 × 1080)",
+        }
+    }
+
+    /// `settings` with the preset's size and sampling; everything else stays.
+    #[must_use]
+    pub fn applied(self, settings: &RenderSettings) -> RenderSettings {
+        let full = RenderSettings::for_new_documents();
+        let (width, height) = match self {
+            Self::QuickTest => test_size(settings.width, settings.height),
+            Self::Hd => (1920, 1080),
+            Self::Vertical => (1080, 1920),
+            Self::Square => (1080, 1080),
+        };
+        let (min_samples, samples, noise_threshold) = match self {
+            Self::QuickTest => (8, 16, NoiseThreshold::from_thousandths(50)),
+            Self::Hd | Self::Vertical | Self::Square => (full.min_samples, full.samples, full.noise_threshold),
+        };
+        RenderSettings {
+            width,
+            height,
+            samples,
+            min_samples,
+            noise_threshold,
+            adaptive: full.adaptive,
+            denoise: full.denoise,
+            ..settings.clone()
+        }
+    }
+}
+
+/// `width` × `height` made [`RenderPreset::TEST_SIDE`] long on its longer side,
+/// in even numbers; a picture that small already keeps its size.
+fn test_size(width: u32, height: u32) -> (u32, u32) {
+    let (side, longer) = (u64::from(RenderPreset::TEST_SIDE), u64::from(width.max(height).max(1)));
+    if longer <= side {
+        return (width, height);
+    }
+    let scaled = |v: u32| {
+        // Rounded to the nearest even number.
+        let half = (u64::from(v) * side + longer) / (2 * longer);
+        u32::try_from(half.max(1) * 2).unwrap_or(RenderPreset::TEST_SIDE)
+    };
+    (scaled(width), scaled(height))
 }
 
 /// A rectangle of the picture, in ten-thousandths of its width and height
@@ -542,6 +628,7 @@ impl Default for RenderSettings {
             region: None,
             region_final: false,
             displacement_budget: 20,
+            movie_quality: 75,
         }
     }
 }
@@ -581,6 +668,7 @@ impl RenderSettings {
         self.noise_threshold = NoiseThreshold::from_thousandths(self.noise_threshold.thousandths());
         self.denoise_strength = self.denoise_strength.min(100);
         self.displacement_budget = self.displacement_budget.clamp(1, Self::MAX_DISPLACEMENT_BUDGET);
+        self.movie_quality = self.movie_quality.clamp(1, 100);
         if let FrameRange::Manual { from, to } = &mut self.frames {
             *to = (*to).max(*from);
         }
@@ -626,8 +714,9 @@ impl RenderSettings {
 
     /// The file a finished picture is saved to, for a document saved at
     /// `document` (`None`: not saved yet): File, with `frame`'s number by
-    /// [`Self::naming`] for an animation, and the [`Self::format`]'s extension
-    /// (a typed `.png` or `.exr` is replaced). `None` when Save is off, File is
+    /// [`Self::naming`] for an animation's pictures (a movie is one file,
+    /// without a number), and the [`Self::format`]'s extension (a typed one
+    /// of any format, like `.png`, is replaced). `None` when Save is off, File is
     /// empty, or File is relative and the document has no folder yet.
     #[must_use]
     pub fn output_file(&self, document: Option<&Path>, frame: Option<i32>) -> Option<PathBuf> {
@@ -651,7 +740,7 @@ impl RenderSettings {
             path.set_extension("");
         }
         let mut name = path.into_os_string();
-        if let Some(frame) = frame {
+        if let Some(frame) = frame.filter(|_| !self.format.is_movie()) {
             name.push(self.naming.number(frame));
         }
         name.push(".");
@@ -663,6 +752,37 @@ impl RenderSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_movie_is_one_file_without_a_frame_number() {
+        let mut settings = RenderSettings {
+            output: "out/shot.png".into(),
+            format: ImageFormat::Mp4,
+            ..RenderSettings::default()
+        };
+        let document = Path::new("folder/scene.g4d");
+        let file = settings.output_file(Some(document), Some(7)).unwrap();
+        assert!(file.ends_with("out/shot.mp4"), "{}", file.display());
+        settings.output = "out/shot.MOV".into();
+        assert!(
+            settings
+                .output_file(Some(document), Some(7))
+                .unwrap()
+                .ends_with("shot.mp4")
+        );
+        settings.format = ImageFormat::Mov;
+        assert!(
+            settings
+                .output_file(Some(document), None)
+                .unwrap()
+                .ends_with("shot.mov")
+        );
+        assert_eq!(ImageFormat::ALL.map(ImageFormat::is_movie), [false, false, true, true]);
+        settings.movie_quality = 0;
+        assert_eq!(settings.clone().validated().movie_quality, 1);
+        settings.movie_quality = 900;
+        assert_eq!(settings.validated().movie_quality, 100);
+    }
 
     #[test]
     fn a_region_is_kept_inside_the_picture_and_covers_its_pixels() {
@@ -724,6 +844,51 @@ mod tests {
         settings.frame_step = 4;
         assert_eq!(settings.frames(&time).collect::<Vec<_>>(), [-5, -1, 3, 7]);
         assert_eq!(settings.frame_count(&time), 4);
+    }
+
+    #[test]
+    fn presets_change_the_size_and_the_sampling_only() {
+        let settings = RenderSettings {
+            width: 1080,
+            height: 1920,
+            frames: FrameRange::All,
+            bounces: 7,
+            format: ImageFormat::Mp4,
+            output: "film".to_owned(),
+            motion_blur: true,
+            denoise: Denoise::Off,
+            ..RenderSettings::default()
+        };
+        for preset in RenderPreset::ALL {
+            let applied = preset.applied(&settings);
+            assert_eq!(applied, applied.clone().validated(), "{preset:?}");
+            let back = RenderSettings {
+                width: settings.width,
+                height: settings.height,
+                samples: settings.samples,
+                min_samples: settings.min_samples,
+                noise_threshold: settings.noise_threshold,
+                adaptive: settings.adaptive,
+                denoise: settings.denoise,
+                ..applied
+            };
+            assert_eq!(back, settings, "{preset:?}");
+        }
+        let test = |width, height| {
+            let settings = RenderSettings {
+                width,
+                height,
+                ..RenderSettings::default()
+            };
+            let applied = RenderPreset::QuickTest.applied(&settings);
+            (applied.width, applied.height)
+        };
+        assert_eq!(test(1080, 1920), (360, 640));
+        assert_eq!(test(1920, 1080), (640, 360));
+        assert_eq!(test(1000, 1000), (640, 640));
+        assert_eq!(test(2048, 858), (640, 268));
+        assert_eq!(test(16_384, 1), (640, 2));
+        assert_eq!(test(320, 181), (320, 181), "small already");
     }
 
     #[test]

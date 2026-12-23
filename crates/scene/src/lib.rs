@@ -39,6 +39,7 @@ mod render;
 mod scene;
 mod sculpt;
 mod sky;
+mod sound;
 mod spline;
 mod tag;
 mod take;
@@ -51,6 +52,7 @@ mod test_util;
 
 pub use anim::{
     Axis, Curve, Interpolation, Key, KeyState, Param, ParamSet, TangentPreset, Tangents, Track, Tracks, Unkeyed,
+    scaled_frame,
 };
 pub use boolean::{Boolean, BooleanMode};
 pub use bounds::Aabb;
@@ -74,16 +76,17 @@ pub use param::{ObjectParam, ParamUnit};
 pub use plugin::{PluginObject, PluginValue};
 pub use reduce::Reduce;
 pub use render::{
-    Denoise, FrameNaming, FrameRange, ImageFormat, NoiseThreshold, Pass, Passes, PngPasses, RenderRegion,
+    Denoise, FrameNaming, FrameRange, ImageFormat, NoiseThreshold, Pass, Passes, PngPasses, RenderPreset, RenderRegion,
     RenderSettings,
 };
 pub use scene::{Detached, Scene, SceneError, WalkItem};
 pub use sculpt::{BASE_LAYER, MAX_SCULPT_LAYERS, Sculpt, SculptLayer, SculptLevel};
 pub use sky::{Environment, Sky, SunPlacement};
+pub use sound::Sound;
 pub use spline::{SplineHandle, SplineId};
 pub use tag::{
-    Aim, CloneSelection, DEFAULT_PHONG_ANGLE, MapSource, MaterialTag, Placement, Projection, Protection, Tag, TagKind,
-    Tags, VertexColour, VertexMap,
+    Aim, AlongPath, CloneSelection, DEFAULT_PHONG_ANGLE, MapSource, MaterialTag, Placement, Projection, Protection,
+    Tag, TagKind, Tags, VertexColour, VertexMap,
 };
 pub use take::{ObjectOverrides, Override, OverrideGroup, Take, TakeId, Takes, overridable};
 pub use texture::{ColorSpace, Texture, TextureId, TextureSource, Textures};

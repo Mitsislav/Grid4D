@@ -35,8 +35,9 @@ large for memory — Grid4D says so in words and loses no work it could keep.
   14.6), 1.0.0 for the first stable release, 1.1.0 for Phase 15 (materials,
   UVs and textures; `.g4d` version 4), 1.2.0 for Phase 16 (render quality;
   `.g4d` version 5), 1.3.0 for Phase 17 (modelling; `.g4d` version 6), 1.4.0 for Phase 18
-  (fields and motion graphics, `.g4d` version 7) and 1.5.0 for Phase 19
-  (sculpting and painting, `.g4d` version 8).
+  (fields and motion graphics, `.g4d` version 7), 1.5.0 for Phase 19
+  (sculpting and painting, `.g4d` version 8) and 1.6.0 for Phase 20 (animation
+  and movies, `.g4d` version 9).
 
 ## Behaviour (14.3)
 

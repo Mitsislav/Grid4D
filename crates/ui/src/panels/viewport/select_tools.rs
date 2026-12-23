@@ -319,7 +319,9 @@ impl ViewportPanel {
                 ComponentHit::Point(i) | ComponentHit::Polygon(i) => [idx(i)].into_iter().collect(),
             };
             let points = selection::points_of(mesh.mesh(), &one, component);
-            let world = doc.scene.world_matrix(node);
+            let world = self
+                .placed(doc, editor)
+                .map_or_else(|| doc.scene.world_matrix(node), |p| p.world);
             let Some(centre) = centre_of(mesh, &points) else {
                 return false;
             };

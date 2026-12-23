@@ -77,6 +77,9 @@ impl Grid4DApp {
             editor.file.alert = Some(alert);
         }
 
+        // The document's sound is heard on the system's device.
+        editor.sound.use_speakers();
+
         let mut doc = Document::with_demo_scene();
         doc.render = grid4d_scene::RenderSettings::for_new_documents();
         // Start with the first object active so the gizmo and Attribute Manager have content.
@@ -116,8 +119,10 @@ impl eframe::App for Grid4DApp {
         );
     }
 
-    /// A normal exit: the recovery copy is no longer needed.
+    /// A normal exit: a movie being written becomes a complete file of the
+    /// frames it has, and the recovery copy is no longer needed.
     fn on_exit(&mut self) {
+        self.shell.editor.renders.finish_movies();
         self.shell.editor.autosave.finish();
     }
 

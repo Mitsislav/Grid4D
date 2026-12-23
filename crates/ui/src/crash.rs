@@ -76,6 +76,10 @@ pub fn set_adapter(adapter: &str) {
 /// Writes the report of the panic `info`. Never panics itself and never
 /// waits for a lock (the panicking thread may hold one).
 fn on_panic(info: &PanicHookInfo<'_>) {
+    // A sound file the decoder cannot stand is an error message, not a crash.
+    if std::thread::current().name() == Some(crate::sound::READER) {
+        return;
+    }
     let Ok(context) = CONTEXT.try_lock() else { return };
     let Some(dir) = context.dir.clone() else { return };
     let thread = std::thread::current();

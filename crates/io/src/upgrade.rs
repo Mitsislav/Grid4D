@@ -1,6 +1,6 @@
 //! The upgrade of a frozen format version to the next one, when the next one
 //! only adds: a change of the parsed `document.json` before the newer
-//! version's types read it. Versions 4 through 7 each hold
+//! version's types read it. Versions 4 through 8 each hold
 //! the lists of what the version after them adds; this module applies
 //! them:
 //!

@@ -1,6 +1,8 @@
 //! Current State to Object: copies of objects as the viewport shows them at
 //! the current frame — deformed, generated, animated — as plain objects.
 
+use std::collections::HashMap;
+
 use glam::Mat4;
 use grid4d_eval::{EvaluatedNode, EvaluatedScene, MeshKey, Overrides, PickShape};
 use grid4d_scene::{
@@ -113,6 +115,54 @@ pub(crate) fn bake(
 /// shown placements as Nulls (`Matrix.0`, …). Nothing for a hidden or
 /// disabled Cloner.
 pub(crate) fn clone_objects(eval: &EvaluatedScene, scene: &Scene, cloner: NodeId, frame: f64) -> Vec<NodeData> {
+    clone_parts(eval, scene, cloner, frame)
+        .into_iter()
+        .map(|(_, data)| data)
+        .collect()
+}
+
+/// Which of a Cloner's shapes: the object shown, the clone's number and, when
+/// it shows that object more than once (Cloners inside Cloners), which time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ClonePlace {
+    source: NodeId,
+    index: u32,
+    nth: u32,
+}
+
+/// Numbers the shapes of the clones in `eval`'s order.
+#[derive(Default)]
+struct Places(HashMap<(NodeId, NodeId, u32), u32>);
+
+impl Places {
+    fn next(&mut self, clone: &grid4d_eval::EvaluatedInstance) -> ClonePlace {
+        let seen = self.0.entry((clone.owner, clone.source, clone.index)).or_default();
+        let nth = *seen;
+        *seen += 1;
+        ClonePlace {
+            source: clone.source,
+            index: clone.index,
+            nth,
+        }
+    }
+}
+
+/// Where every clone `eval` shows is, by its Cloner and [`ClonePlace`].
+pub(crate) fn clone_worlds(eval: &EvaluatedScene) -> HashMap<(NodeId, ClonePlace), Mat4> {
+    let mut places = Places::default();
+    eval.instances()
+        .iter()
+        .map(|clone| ((clone.owner, places.next(clone)), clone.world))
+        .collect()
+}
+
+/// [`clone_objects`] with which clone each is.
+pub(crate) fn clone_parts(
+    eval: &EvaluatedScene,
+    scene: &Scene,
+    cloner: NodeId,
+    frame: f64,
+) -> Vec<(ClonePlace, NodeData)> {
     let Some(world) = eval.nodes().iter().find(|n| n.id == cloner).map(|n| n.world) else {
         return Vec::new();
     };
@@ -126,7 +176,12 @@ pub(crate) fn clone_objects(eval: &EvaluatedScene, scene: &Scene, cloner: NodeId
             .map(|(index, placed)| {
                 let mut data = NodeData::new(format!("{}.{index}", node.data.name), ObjectKind::Null);
                 data.transform = Transform::from_matrix(&(inverse * placed));
-                data
+                let place = ClonePlace {
+                    source: cloner,
+                    index: u32::try_from(index).unwrap_or(u32::MAX),
+                    nth: 0,
+                };
+                (place, data)
             })
             .collect();
     }
@@ -167,14 +222,16 @@ pub(crate) fn clone_objects(eval: &EvaluatedScene, scene: &Scene, cloner: NodeId
                 mesh: MeshHandle::new(piece),
                 components,
             };
-            out.push(data);
+            out.push((Places::default().next(first), data));
         }
         return out;
     }
+    let mut places = Places::default();
     eval.instances()
         .iter()
         .filter(|clone| clone.owner == cloner)
         .filter_map(|clone| {
+            let place = places.next(clone);
             let source = scene.get(clone.source)?;
             let mut data = source.data.clone();
             data.name = format!("{}.{}", source.data.name, clone.index);
@@ -189,7 +246,7 @@ pub(crate) fn clone_objects(eval: &EvaluatedScene, scene: &Scene, cloner: NodeId
                 None => ObjectKind::Null,
             };
             crate::painting::snapshot(&mut data, eval, clone.source);
-            Some(data)
+            Some((place, data))
         })
         .collect()
 }
@@ -260,7 +317,12 @@ fn copy(
     let mut data = original.data.clone();
     data.transform = original.data.transform_at(frame);
     // A simulated object where the simulation put it, under the same parent.
-    if let Some(world) = simulated.get(node.id) {
+    // So is one on a path, whose copy needs no path any more.
+    let on_path = eval.on_path(node.id).then_some(node.world);
+    if on_path.is_some() {
+        data.tags.retain(|t| !matches!(t, Tag::AlongPath(_)));
+    }
+    if let Some(world) = simulated.get(node.id).or(on_path) {
         let parent = original
             .parent()
             .and_then(|p| eval.nodes().iter().find(|n| n.id == p))

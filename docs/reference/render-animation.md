@@ -59,7 +59,9 @@ Frame Range, From, To and Frame Step (Output page, 8.2) say which frames.
 | Frames in order in one worker; each finished frame sent for saving | `grid4d-ui` (`rendering.rs`, `file.rs`) |
 | Format and Name on the Save page; Frames note on the Output page | `grid4d-ui` (`panels/render_settings.rs`) |
 
-Deliberate differences: no movie formats, no multi-pass or layered files, no
+Movie formats came with step 20.2: [`render-movie.md`](render-movie.md).
+
+Deliberate differences: no multi-pass or layered files, no
 16/32-bit choice for EXR (half floats only), no RAM player.
 
 ## Acceptance criteria

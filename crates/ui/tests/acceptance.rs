@@ -292,7 +292,7 @@ fn phase_15_from_a_textured_model_to_a_render_and_back() {
     // 7. Exported to glTF and read back with its materials and pictures.
     let exported = dir.join("scene.glb");
     grid4d_io::export(&grid4d_ui::file::exportable(&e.doc), &exported).unwrap();
-    let back = grid4d_io::import(&exported).unwrap();
+    let back = grid4d_io::import(&exported, None).unwrap();
     for name in ["Planks", "Photo", "Glass", "Brushed Metal"] {
         assert!(back.materials.iter().any(|(_, m)| m.name == name), "{name} comes back");
     }

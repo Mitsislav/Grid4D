@@ -8,12 +8,13 @@ use std::f32::consts::{PI, TAU};
 
 use egui::{Color32, CornerRadius, PointerButton, Pos2, Rect, Response, Shape, Stroke, Ui, Vec2};
 use glam::{Mat3, Mat4, Quat, Vec3};
+use grid4d_eval::EvaluatedScene;
 use grid4d_geom::{
     BitSet, Component, Topology, selection,
     soft::{SoftScratch, SoftSelection, soft_weights},
 };
 use grid4d_render::OrbitCamera;
-use grid4d_scene::{MeshHandle, NodeData, NodeId, ObjectKind, Scene, SceneEdit, SplineHandle};
+use grid4d_scene::{MeshHandle, NodeData, NodeId, ObjectKind, Scene, SceneEdit, SplineHandle, Tags};
 
 use super::{
     project,
@@ -59,6 +60,40 @@ pub(super) struct GizmoGeometry {
     shown: Option<MeshHandle>,
 }
 
+/// Where an object is shown when it or an object above it rides a path (its
+/// own transform does not say): see [`Placed::of`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Placed {
+    pub(super) world: Mat4,
+    pub(super) parent_world: Mat4,
+    /// The object's own Along Path tag places it, and turns it along the path.
+    pub(super) on_path: bool,
+    pub(super) turned: bool,
+}
+
+impl Placed {
+    /// `None` when no path moves `id`.
+    pub(super) fn of(evaluated: &EvaluatedScene, scene: &Scene, id: NodeId, frame: f64) -> Option<Self> {
+        let mut chain = std::iter::successors(Some(id), |&at| scene.get(at)?.parent());
+        if !chain.any(|at| evaluated.on_path(at)) {
+            return None;
+        }
+        let world_of = |id| evaluated.nodes().iter().find(|n| n.id == id).map(|n| n.world);
+        let node = scene.get(id)?;
+        let on_path = evaluated.on_path(id);
+        let parent_world = node.parent().and_then(world_of).unwrap_or(Mat4::IDENTITY);
+        // Its own transform as the document has it now (a drag may just have
+        // changed it), under the parent where the path put that.
+        let own = scene.parent_world_matrix_at(id, frame).inverse() * scene.world_matrix_at(id, frame);
+        Some(Self {
+            world: world_of(id).filter(|_| on_path).unwrap_or(parent_world * own),
+            parent_world,
+            on_path,
+            turned: on_path && node.data.tags.along_path().is_some_and(|path| path.tangential),
+        })
+    }
+}
+
 impl GizmoGeometry {
     /// Builds the gizmo for the active object, if the active tool has one, where
     /// it is shown at `frame` (animation). In a component mode it works on the
@@ -66,9 +101,11 @@ impl GizmoGeometry {
     /// selected.
     /// `shown`: the active object's deformed mesh when a Point Offsets
     /// deformer edits it (its points are where the gizmo works).
+    /// `placed`: where a path puts it, if one does.
     pub(super) fn new(
         scene: &Scene,
         shown: Option<&MeshHandle>,
+        placed: Option<Placed>,
         editor: &EditorState,
         camera: &OrbitCamera,
         rect: Rect,
@@ -79,14 +116,15 @@ impl GizmoGeometry {
         }
         let id = editor.selection.active()?;
         let node = scene.get(id)?;
-        // A Protection tag keeps the tool's channel of the object as it is.
+        // A Protection tag keeps the tool's channel of the object as it is; an
+        // Along Path tag decides its place (and its turn).
         if editor.mode.component().is_none() {
             // A locked layer protects every channel.
             let protection = scene.protection(id);
             let locked = match editor.tool {
-                Tool::Move => protection.position,
+                Tool::Move => protection.position || placed.is_some_and(|p| p.on_path),
                 Tool::Scale => protection.scale,
-                Tool::Rotate => protection.rotation,
+                Tool::Rotate => protection.rotation || placed.is_some_and(|p| p.turned),
                 Tool::LiveSelection
                 | Tool::RectangleSelection
                 | Tool::LoopSelection
@@ -114,7 +152,7 @@ impl GizmoGeometry {
             }
         }
 
-        let world = scene.world_matrix_at(id, frame);
+        let world = placed.map_or_else(|| scene.world_matrix_at(id, frame), |p| p.world);
         let (_, rotation, translation) = world.to_scale_rotation_translation();
         let (origin, target) = match editor.mode.component() {
             None => (translation, Target::Object),
@@ -176,7 +214,7 @@ impl GizmoGeometry {
             rings,
             toward_camera: axes.map(|a| a.dot(to_eye) > 0.0),
             enabled: editor.axes,
-            parent_world: scene.parent_world_matrix_at(id, frame),
+            parent_world: placed.map_or_else(|| scene.parent_world_matrix_at(id, frame), |p| p.parent_world),
             shown: shown.cloned(),
         })
     }

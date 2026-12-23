@@ -2,7 +2,7 @@
 //! the same — saved again, they give the same bytes. Every kind of object with
 //! random parameters, a random hierarchy, transforms, switches, tags,
 //! animation, materials, layers and plugin values (see `docs/FILE_FORMAT.md`);
-//! the same documents labelled version 7 (Grid4D 1.4),
+//! the same documents labelled version 8 (Grid4D 1.5), version 7 (Grid4D 1.4),
 //! version 6 (Grid4D 1.3), version 5 (Grid4D
 //! 1.2), version 4 (Grid4D 1.1) and, without what version 4 added, version 3
 //! (Grid4D 1.0) read the same.
@@ -372,7 +372,95 @@ proptest! {
         let bytes=grid4d_io::to_bytes(&doc).unwrap();
         let loaded=grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap()==bytes);
+        let as_v8 = grid4d_io::from_bytes(&labelled(&bytes, 8)).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&as_v8).unwrap() == bytes, "version 8 read differently");
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes,7)).is_err());
+    }
+
+    /// The movie formats round-trip with their quality; a version 8 file
+    /// refuses them, and drops a quality it happens to carry.
+    #[test]
+    fn movies_round_trip_and_a_version_8_file_refuses_them(
+        format in prop::sample::select(grid4d_scene::ImageFormat::ALL.to_vec()),
+        quality in 1u32..=100,
+    ) {
+        let mut doc = Document::new("Movie");
+        doc.render.format = format;
+        doc.render.movie_quality = quality;
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        prop_assert_eq!(&grid4d_io::from_bytes(&bytes).unwrap().render, &doc.render);
+        match grid4d_io::from_bytes(&labelled(&bytes, 8)) {
+            Ok(older) => {
+                prop_assert!(!format.is_movie());
+                doc.render.movie_quality = 75;
+                prop_assert_eq!(&older.render, &doc.render);
+            }
+            Err(_) => prop_assert!(format.is_movie()),
+        }
+    }
+
+    /// The sound round-trips, linked or embedded; a version 8 file drops it.
+    #[test]
+    fn the_sound_round_trips_and_a_version_8_file_drops_it(
+        embedded in prop::option::of(prop::collection::vec(any::<u8>(), 0..200)),
+        name in "[A-Za-z][A-Za-z0-9 ]{0,10}[.](wav|MP3|flac|ogg|aiff)",
+        start in -1_000_000i32..=1_000_000,
+        volume in 0u32..=200,
+    ) {
+        use grid4d_scene::{Sound, TextureSource};
+        let mut doc = Document::new("Sound");
+        let source = match embedded {
+            Some(bytes) => TextureSource::Embedded { file_name: name, bytes: bytes.into() },
+            None => TextureSource::Linked(name.into()),
+        };
+        doc.sound = Some(Sound { source, start, volume });
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        prop_assert_eq!(&grid4d_io::from_bytes(&bytes).unwrap().sound, &doc.sound);
+        prop_assert_eq!(&grid4d_io::from_bytes(&labelled(&bytes, 8)).unwrap().sound, &None);
+        doc.sound = None;
+        let silent = grid4d_io::to_bytes(&doc).unwrap();
+        prop_assert!(grid4d_io::from_bytes(&silent).unwrap().sound.is_none());
+    }
+
+    /// Along Path tags round-trip with their links and keys; a version 8
+    /// file refuses them.
+    #[test]
+    fn along_path_tags_round_trip_and_a_version_8_file_refuses_them(
+        linked in any::<bool>(),
+        shares in (-10.0f32..10.0, -1.0f32..1.0),
+        tangential in any::<bool>(),
+        axes in (0usize..6, 0usize..6),
+        keys in prop::collection::vec((0.0f64..200.0, -5.0f32..5.0), 0..4),
+    ) {
+        use grid4d_geom::deformers::AxisDirection;
+        let mut doc = Document::new("Path");
+        // The rider before its path: the link is resolved after both exist.
+        let rider = doc.scene.insert(Node::new("Rider", ObjectKind::Null));
+        let path = doc.scene.insert(Node::new("Path", ObjectKindTag::Helix.default_kind()));
+        let tag = grid4d_scene::AlongPath {
+            spline: linked.then_some(path),
+            position: shares.0,
+            offset: shares.1,
+            tangential,
+            axis: AxisDirection::ALL[axes.0],
+            up: AxisDirection::ALL[axes.1],
+        };
+        let data = &mut doc.scene.get_mut(rider).unwrap().data;
+        data.tags.push(Tag::AlongPath(tag));
+        if !keys.is_empty() {
+            let keys = keys.iter().map(|&(frame, value)| Key::new(frame.round(), value));
+            data.tracks.push(Track { param: Param::PathPosition, curve: Curve::from_keys(keys) });
+        }
+        let tracks = data.tracks.clone();
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes);
+        let find = |name: &str| loaded.scene.iter().find(|(_, n)| n.data.name == name).unwrap();
+        let data = &find("Rider").1.data;
+        prop_assert_eq!(&data.tracks, &tracks);
+        let spline = linked.then_some(find("Path").0);
+        prop_assert_eq!(&data.tags, &vec![Tag::AlongPath(grid4d_scene::AlongPath { spline, ..tag })]);
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 8)).is_err());
     }
 
     #[test]

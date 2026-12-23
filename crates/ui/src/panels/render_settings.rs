@@ -7,7 +7,7 @@
 
 use egui::{Button, ComboBox, DragValue, Frame, Grid, Id, RichText, TextEdit, Ui, Window};
 use grid4d_scene::{
-    Document, FrameNaming, FrameRange, ImageFormat, Pass, PngPasses, RenderSettings, SceneEdit, TimeState,
+    Document, FrameNaming, FrameRange, ImageFormat, Pass, PngPasses, RenderPreset, RenderSettings, SceneEdit, TimeState,
 };
 
 use crate::i18n::{key, tr, trf};
@@ -114,7 +114,7 @@ impl RenderSettingsPanel {
                     self.ratio = (doc.render.width, doc.render.height);
                 }
                 ui.horizontal_top(|ui| {
-                    self.page_list(ui);
+                    self.page_list(ui, editor);
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         // Every page as tall as the tallest: the window keeps its size.
@@ -149,7 +149,7 @@ impl RenderSettingsPanel {
         }
     }
 
-    fn page_list(&mut self, ui: &mut Ui) {
+    fn page_list(&mut self, ui: &mut Ui, editor: &mut EditorState) {
         // A well of its own height (a separator would stretch the window).
         Frame::new()
             .fill(p().bg_well)
@@ -167,8 +167,28 @@ impl RenderSettingsPanel {
                             self.page = page;
                         }
                     }
+                    ui.add_space(8.0);
+                    ui.menu_button(tr("Presets"), |ui| preset_menu(ui, editor))
+                        .response
+                        .on_hover_text(tr("Sets the picture's size and quality; everything else stays"));
                 });
             });
+    }
+}
+
+/// The render presets: Render ▸ Render Preset, and Presets in the window.
+pub(super) fn preset_menu(ui: &mut Ui, editor: &mut EditorState) {
+    for preset in RenderPreset::ALL {
+        let hint = match preset {
+            RenderPreset::QuickTest => key("The picture's proportions, small and rough: to check movement and light"),
+            RenderPreset::Hd => key("For screens and video sites, clean"),
+            RenderPreset::Vertical => key("For phones and stories, clean"),
+            RenderPreset::Square => key("For posts and loops, clean"),
+        };
+        if ui.button(tr(preset.label())).on_hover_text(tr(hint)).clicked() {
+            editor.commands.push(EditorCommand::ApplyRenderPreset(preset));
+            ui.close();
+        }
     }
 }
 
@@ -350,6 +370,12 @@ fn output_page(ui: &mut Ui, s: &mut RenderSettings, time: &TimeState, ratio: (u3
     );
 }
 
+/// `frames` at `fps`, in seconds to a tenth.
+fn seconds(frames: u64, fps: u32) -> String {
+    let tenths = (frames.saturating_mul(10) + u64::from(fps / 2)) / u64::from(fps.max(1));
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
 fn save_page(ui: &mut Ui, s: &mut RenderSettings, time: &TimeState, editor: &mut EditorState) {
     section_heading(ui, "Save");
     Grid::new("grid4d.render.save")
@@ -382,9 +408,23 @@ fn save_page(ui: &mut Ui, s: &mut RenderSettings, time: &TimeState, editor: &mut
                 })
                 .response
                 .on_hover_text(tr(
-                    "OpenEXR keeps the light's full range, in linear colour, for compositing",
+                    "OpenEXR keeps the light's full range, in linear colour, for compositing; a movie is one file for the whole animation",
                 ));
             ui.end_row();
+            // A movie is one file, without transparency.
+            if s.format.is_movie() {
+                attr_label(ui, "Movie Quality", LABEL_WIDTH);
+                let field = ui
+                    .add_sized(
+                        [FIELD_WIDTH, 19.0],
+                        DragValue::new(&mut s.movie_quality).range(1..=100).suffix(" %"),
+                    )
+                    .on_hover_text(tr("Higher is closer to the rendered pictures, and a larger file"));
+                ui.ctx()
+                    .accesskit_node_builder(field.id, |node| node.set_label(tr("Movie Quality")));
+                ui.end_row();
+                return;
+            }
             attr_label(ui, "Name", LABEL_WIDTH);
             ComboBox::from_id_salt("grid4d.render.naming")
                 .selected_text(tr(s.naming.label()))
@@ -406,6 +446,19 @@ fn save_page(ui: &mut Ui, s: &mut RenderSettings, time: &TimeState, editor: &mut
         (false, _) => tr("Renders are not saved.").to_owned(),
         (true, true) => tr("No file: renders are not saved.").to_owned(),
         (true, false) => match s.output_path(editor.file.path()) {
+            Some(_) if s.format.is_movie() => {
+                let file = s.output_file(editor.file.path(), None).unwrap_or_default();
+                if s.is_animation(time) {
+                    let count = s.frame_count(time);
+                    let seconds = seconds(count.saturating_mul(u64::from(s.frame_step)), time.fps());
+                    trf(
+                        "Saves a movie of {0} frames ({1} s) to {2}",
+                        &[&count, &seconds, &file.display()],
+                    )
+                } else {
+                    tr("A movie of one frame: set Frame Range (Output) to All Frames.").to_owned()
+                }
+            }
             Some(_) if s.is_animation(time) => {
                 let first = s.frames(time).next().unwrap_or(0);
                 let file = s.output_file(editor.file.path(), Some(first)).unwrap_or_default();
@@ -570,9 +623,11 @@ fn check(ui: &mut Ui, label: &str, value: &mut bool, hint: &str) {
 fn passes_page(ui: &mut Ui, s: &mut RenderSettings) {
     section_heading(ui, "Passes");
     ui.label(
-        RichText::new(tr(
-            "Pieces of the picture for compositing: with OpenEXR all in one file, with PNG one file each.",
-        ))
+        RichText::new(if s.format.is_movie() {
+            tr("A movie holds the picture alone: save as OpenEXR or PNG to keep the passes.")
+        } else {
+            tr("Pieces of the picture for compositing: with OpenEXR all in one file, with PNG one file each.")
+        })
         .size(11.0)
         .color(p().text_dim),
     );
@@ -695,6 +750,13 @@ mod tests {
     }
 
     #[test]
+    fn a_movies_length_is_told_in_seconds() {
+        assert_eq!(seconds(91, 30), "3.0");
+        assert_eq!(seconds(45, 30), "1.5");
+        assert_eq!(seconds(0, 30), "0.0");
+    }
+
+    #[test]
     fn showing_every_page_changes_nothing() {
         let ctx = egui::Context::default();
         let (mut doc, mut editor) = (Document::with_demo_scene(), EditorState::default());
@@ -731,9 +793,9 @@ mod tests {
         };
         frame(&ctx, &mut panel, &mut doc, &mut editor, Vec::new());
 
-        // Tab past the close button, the title bar and the five page buttons to
-        // the Samples field, type 64, Enter.
-        for _ in 0..8 {
+        // Tab past the close button, the title bar, the five page buttons and
+        // Presets to the Samples field, type 64, Enter.
+        for _ in 0..9 {
             frame(
                 &ctx,
                 &mut panel,
@@ -794,13 +856,13 @@ mod tests {
         editor.show_render_settings = true;
         let mut panel = RenderSettingsPanel::default();
 
-        // Close, title, five pages, Preset, then Width.
-        type_into(&ctx, &mut panel, &mut doc, &mut editor, 9, "1920");
+        // Close, title, five pages, Presets, Preset, then Width.
+        type_into(&ctx, &mut panel, &mut doc, &mut editor, 10, "1920");
         assert_eq!((doc.render.width, doc.render.height), (1920, 1080), "16:9 kept");
         assert_eq!(editor.history.undo_len(), 1, "one step for both sides");
 
         // … Height, Lock Ratio, Frame Range, then From: the range becomes Manual.
-        type_into(&ctx, &mut panel, &mut doc, &mut editor, 13, "5");
+        type_into(&ctx, &mut panel, &mut doc, &mut editor, 14, "5");
         assert_eq!(doc.render.frames, FrameRange::Manual { from: 5, to: 5 });
         assert_eq!(editor.history.undo_len(), 2);
     }

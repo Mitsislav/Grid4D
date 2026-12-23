@@ -1,9 +1,9 @@
 # The `.g4d` file format
 
 The specification of Grid4D's document files, so that other programs can read
-and write them. Grid4D 1.5 writes **format version 8** (frozen).
-Version 7 was frozen with Grid4D 1.4 on 2026-12-01. Versions 3 through 8
-share the same container. For the differences see
+and write them. Grid4D 1.6 writes **format version 9** (frozen). Versions 3
+through 9 share the same container. For the differences see
+[Version 9 and version 8](#version-9-and-version-8),
 [Version 8 and version 7](#version-8-and-version-7),
 [Version 7 and version 6](#version-7-and-version-6),
 [Version 6 and version 5](#version-6-and-version-5),
@@ -11,8 +11,8 @@ share the same container. For the differences see
 [Version 4 and version 3](#version-4-and-version-3) and
 [Versions](#versions).
 
-> Version 8 was frozen with Grid4D 1.5 on 2026-12-16. Further format
-> changes require a new version, migration and fixtures.
+> Version 9 was frozen with Grid4D 1.6 on 2026-12-23. Further format changes
+> require a new version, migration and fixtures.
 
 ## The container
 
@@ -25,6 +25,7 @@ these entries:
 | `meshes/<n>.bin` | The mesh with index *n* (0, 1, 2, …) of `meshes`, little-endian binary, described below. One per mesh; meshes shared by several objects are stored once |
 | `simulation.bin` | The saved simulation frames, when `document.simulation_cache` is present |
 | `textures/<n>.<ext>` | The picture of texture *n* of `document.textures`, when it is embedded: the original file's bytes, unchanged; `<ext>` is the extension of its `embedded` name, lower case (`bin` when it has none or an unusual one) |
+| `sound/0.<ext>` | The document's sound, when it is embedded (version 9): the original file's bytes, unchanged; `<ext>` as for a texture |
 
 Grid4D writes every entry with the zip format's earliest timestamp, so saving
 the same document twice gives identical bytes; readers must not rely on
@@ -37,7 +38,7 @@ The top level:
 ```json
 {
   "format": "grid4d",
-  "version": 8,
+  "version": 9,
   "document": { … },
   "meshes": [ { "points": 8, "faces": 6, "corners": 24, "uvs": false } ]
 }
@@ -46,7 +47,7 @@ The top level:
 | Field | Type | Meaning |
 |-------|------|---------|
 | `format` | string | Always `"grid4d"` |
-| `version` | integer | `8` (older archives use `3` through `7`) |
+| `version` | integer | `9` (older archives use `3` through `8`) |
 | `document` | object | The document (below) |
 | `meshes` | array | One entry per `meshes/<n>.bin`, in order: its numbers of `points`, `faces`, `corners` and whether it has `uvs` |
 
@@ -82,6 +83,7 @@ The top level:
 | `simulation` | object | the defaults | `enabled`, `gravity` (cm/s²), `steps_per_frame`, `solver_iterations`, `time_scale`, `memory_limit_mb` |
 | `simulation_cache` | object | none | Saved simulation frames: `start` (frame), `frames` (count), `bodies` — each `object` (index), `clone` (a clone's number, for a Cloner's clones; optional) and `scale` |
 | `textures` | array | `[]` | The document's textures (below) |
+| `sound` | object | none | Version 9: `file` or `embedded`, as a texture's (an embedded one is the entry `sound/0.<extension>`); `start` (frame, 0 when absent), `volume` (percent, 0 – 200; 100 when absent) |
 
 ### Objects
 
@@ -202,6 +204,7 @@ Each tag has a `type`:
 | `phong` | `angle_limit` (bool), `angle` |
 | `protection` | `position`, `scale`, `rotation` (bools) |
 | `target` | `target`, `up` (object indices; none), `pitch` (bool) |
+| `along_path` | Version 9: `spline` (object index; none), `position`, `offset` (shares of the path's length, 1 = 100 %; 0), `tangential` (true), `axis` (`plus_x`, `minus_x`, `plus_y`, `minus_y`, `plus_z`, `minus_z`), `up` (the same; `plus_y`) |
 | `material` | `material` (index into `materials`; none); version 4 adds, each left out at its default: `projection` (`uv` (default), `box`, `spherical`, `cylindrical`, `flat`, `camera`), `offset` ([u, v]; [0, 0]), `tiling` ([u, v]; [1, 1], a 0 reads as 1), `rotation` (radians; 0), `placement` (`position`, `rotation` (heading, pitch, bank in radians), `size` (full size, cm); none: fitted to the object's bounding box), `camera` (object index; none: the view's camera). An object may carry several Material tags, in order (each over the ones before) |
 | `vertex_map` | Version 7: `name`; `weights` (one per point, 0 – 1; absent: none yet, every weight 0) or, made by fields, `fields` (a field list). An object may carry several |
 | `clone_selection` | Version 7: `name`; `clones` (clone numbers as inclusive ranges `[first, last]`, ascending; absent: none; numbers from 10 000 on are dropped). An object may carry several; an effector's field layer `map` names one of its Cloner's |
@@ -276,7 +279,8 @@ Each track of `tracks`:
   `end_rotation`, `start_growth`, `end_growth`, `strength`, `amount`,
   `curvature`; version 5: `elevation`, `azimuth`, `turbidity`,
   `picture_rotation`, `focus_distance`, `f_stop`, `blade_rotation`; version 6:
-  `keep`); or a plugin value by name, `{"plugin": "Phase"}`.
+  `keep`, `path_offset`; version 9: `path_position`, on the Along Path tag); or
+  a plugin value by name, `{"plugin": "Phase"}`.
 - `keys`, ascending by frame: `frame` (may be fractional), `value` (in the
   parameter's stored unit), `interpolation`: `spline` (default), `linear`,
   `step`; `tangents` (default: automatic): `left` and `right`, each
@@ -349,6 +353,21 @@ give, `simulation.bin` is read up to 2 GiB, an embedded texture up to 1 GiB
 memory). Indices out of range, a parent index not smaller than the object's
 own, mesh faces pointing past their points, and numbers that are not finite
 make the file invalid.
+
+## Version 9 and version 8
+
+A version 8 file is read as a version 9 file with the number changed, minus
+the fields this table lists. Values marked *new* make a version 8 file
+invalid.
+
+| Where | Addition | Since |
+|-------|----------|-------|
+| `render`, also a take's | `format`: *new* values `mp4` (AV1 video in an MP4) and `mov` (Motion JPEG in a MOV) | step 20.2 |
+| `render`, also a take's | `movie_quality`: percent, 1 – 100, 75 when absent | step 20.2 |
+| tags, tracks | the tag `along_path`; the track parameter `path_position` (both *new*) | step 20.4 |
+| `document` | `sound`, and the entry `sound/0.<extension>` with an embedded one | step 20.5 |
+
+See the [version 9 specification](reference/app-format-v9.md).
 
 ## Version 8 and version 7
 
@@ -544,7 +563,8 @@ its `version` says `3`.
 | 5 | the same archive with version 5's additions; Grid4D 1.2 (frozen) | yes, converted when opened |
 | 6 | the same archive with version 6's additions; Grid4D 1.3 (frozen) | yes, converted when opened |
 | 7 | the same archive with version 7's additions; Grid4D 1.4 (frozen) | yes, converted when opened |
-| 8 | the same archive, Grid4D 1.5 (frozen) | read and written |
+| 8 | the same archive with version 8's additions; Grid4D 1.5 (frozen) | yes, converted when opened |
+| 9 | the same archive with version 9's additions; Grid4D 1.6 (frozen) | read and written |
 
 A version grows during development only by optional fields and new types.
 **From Grid4D 1.0 a released version never changes:** new data means a new
@@ -552,4 +572,5 @@ version number, written by newer Grid4Ds and converted from every older
 version when opened. A Grid4D refuses files with a version newer than it
 knows, with a message naming both versions (Grid4D 1.0 refuses version 4
 files this way, Grid4D 1.1 version 5 files, Grid4D 1.2 version 6 files,
-Grid4D 1.3 version 7 files and Grid4D 1.4 version 8 files).
+Grid4D 1.3 version 7 files, Grid4D 1.4 version 8 files and Grid4D 1.5
+version 9 files).

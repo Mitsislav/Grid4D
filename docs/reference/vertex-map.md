@@ -8,7 +8,7 @@
 > the page does not describe are ours and marked.
 >
 > Covers implementation-plan step **18.3**; decision D50. Painting comes
-> with Phase 19, skin weights with Phase 20.
+> with Phase 19, skin weights with Phase 22.
 
 ## Purpose
 

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use glam::Mat4;
 use grid4d_eval::Overrides;
-use grid4d_scene::{Document, NodeData, NodeId, Scene, SimulationCache, SimulationSettings, Tag, Track};
+use grid4d_scene::{Document, NodeData, NodeId, Scene, SimulationCache, SimulationSettings, Tag, Tags, Track};
 use grid4d_sim::{Replay, SimCache, Simulation};
 
 /// Time spent simulating per refresh.
@@ -50,6 +50,17 @@ struct BodyInputs {
     subtree: Vec<NodeData>,
     above: Vec<(Vec<Track>, bool, bool)>,
     links: Vec<(Mat4, NodeData)>,
+    paths: Vec<PathInputs>,
+}
+
+/// What a path puts a body where it is: the tag, the spline's place at the
+/// start, its data (with what is below it) and what moves it.
+#[derive(Clone, Debug, PartialEq)]
+struct PathInputs {
+    tag: grid4d_scene::AlongPath,
+    start: Mat4,
+    spline: Vec<NodeData>,
+    above: Vec<(Vec<Track>, bool, bool)>,
 }
 
 impl Sim {
@@ -209,6 +220,7 @@ impl Key {
                     subtree: subtree(scene, id),
                     above: above(scene, id),
                     links: links(scene, &node.data, start),
+                    paths: paths(scene, id, start),
                 });
             }
             true
@@ -277,6 +289,22 @@ fn links(scene: &Scene, data: &NodeData, start: i32) -> Vec<(Mat4, NodeData)> {
         .filter_map(|id| {
             let node = scene.get(id)?;
             Some((scene.world_matrix_at(id, f64::from(start)), node.data.clone()))
+        })
+        .collect()
+}
+
+/// The paths `id` and the objects above it ride.
+fn paths(scene: &Scene, id: NodeId, start: i32) -> Vec<PathInputs> {
+    std::iter::successors(scene.get(id), |node| scene.get(node.parent()?))
+        .filter_map(|node| {
+            let tag = *node.data.tags.along_path()?;
+            let spline = tag.spline?;
+            Some(PathInputs {
+                tag,
+                start: scene.world_matrix_at(spline, f64::from(start)),
+                spline: subtree(scene, spline),
+                above: above(scene, spline),
+            })
         })
         .collect()
 }
@@ -372,6 +400,33 @@ mod tests {
         doc.simulation.gravity.y = -100.0;
         sim.sync(&doc);
         assert_eq!(sim.cached(), None);
+    }
+
+    #[test]
+    fn a_bodys_path_is_part_of_the_inputs() {
+        let (mut doc, cube, other) = falling_cube();
+        let path = doc
+            .scene
+            .insert(Node::new("Path", ObjectKindTag::Circle.default_kind()));
+        let tag = grid4d_scene::AlongPath {
+            spline: Some(path),
+            ..grid4d_scene::AlongPath::default()
+        };
+        let mut sim = Sim::default();
+        fill(&mut sim, &doc, 5);
+        let mut check = |doc: &Document, kept: bool, what: &str| {
+            sim.sync(doc);
+            assert_eq!(sim.cached().is_some(), kept, "{what}");
+            fill(&mut sim, doc, 5);
+        };
+        doc.scene.get_mut(cube).unwrap().data.tags.push(Tag::AlongPath(tag));
+        check(&doc, false, "a path");
+        doc.scene.get_mut(path).unwrap().data.transform.position.x = 50.0;
+        check(&doc, false, "the path moved");
+        doc.scene.get_mut(path).unwrap().data.kind = ObjectKindTag::Star.default_kind();
+        check(&doc, false, "another shape");
+        doc.scene.get_mut(other).unwrap().data.tags.push(Tag::AlongPath(tag));
+        check(&doc, true, "not a body's");
     }
 
     #[test]

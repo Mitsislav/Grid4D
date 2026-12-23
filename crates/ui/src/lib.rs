@@ -24,6 +24,7 @@ pub mod commands;
 pub mod crash;
 mod current_state;
 pub mod editor;
+pub mod examples;
 pub mod file;
 pub mod history;
 pub mod history_cache;
@@ -32,6 +33,7 @@ pub mod icons;
 pub mod keys;
 mod live_edit;
 mod modeling;
+mod movies;
 mod painting;
 pub mod panels;
 pub mod preferences;
@@ -46,9 +48,11 @@ pub mod sculpting;
 pub mod shell;
 pub mod shortcuts;
 pub mod simulation;
+pub mod sound;
 pub mod startup;
 pub mod textures;
 pub mod theme;
+pub mod time_view;
 pub mod uv_tools;
 mod widgets;
 pub mod window;
@@ -63,7 +67,7 @@ pub use editor::{
 pub use file::{DocumentFile, FileAction, FileDialogs, NativeDialogs, UnsavedChoice};
 pub use history::{History, UndoGroup};
 pub use panels::{
-    AttributesPanel, CoordinatesPanel, FCurvePanel, MaterialsPanel, OutlinerPanel, PictureViewerPanel,
+    AttributesPanel, CoordinatesPanel, DopeSheetPanel, FCurvePanel, MaterialsPanel, OutlinerPanel, PictureViewerPanel,
     RenderSettingsPanel, TimelinePanel, ViewportPanel,
 };
 pub use recent::RecentFiles;

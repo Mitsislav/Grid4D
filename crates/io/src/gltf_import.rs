@@ -2,19 +2,29 @@
 //! `docs/reference/interchange-gltf.md`. Lengths are metres in glTF and
 //! centimetres here (× 100); both are right-handed and Y-up.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
-use glam::{Quat, Vec2, Vec3};
-use gltf::{buffer::Source, camera::Projection, mesh::Mode};
+use glam::{Quat, Vec2, Vec3, Vec4};
+use gltf::{
+    accessor::{DataType, Dimensions},
+    animation::util::ReadOutputs,
+    buffer::Source,
+    camera::Projection,
+    mesh::Mode as PrimitiveMode,
+};
 use grid4d_geom::PolyMesh;
 use grid4d_scene::{
     Channel, ColorSpace, LightDetails, LightType, Material, MaterialId, Materials, MeshHandle, NodeData, ObjectKind,
-    PictureChannel, Tag, Texture, TextureId, TextureSlot, TextureSource, Textures, Transform,
+    PictureChannel, Tag, Texture, TextureId, TextureSlot, TextureSource, Textures, TimeSettings, TimeState, Transform,
 };
 
 use crate::{
     IoError,
     import::{ObjectEntry, Objects},
+    motion::{self, Keys, Mode, Property},
 };
 
 /// glTF metres → Grid4D centimetres.
@@ -34,13 +44,14 @@ fn invalid(message: impl Into<String>) -> IoError {
 }
 
 /// The objects of a glTF file (`bytes`: a `.gltf` JSON or a `.glb` container).
-/// External buffers are read relative to `base`, the file's directory.
+/// External buffers are read relative to `base`, the file's directory; `into`
+/// is the time of the document the animation goes in (see [`crate::import`]).
 ///
 /// # Errors
 ///
 /// [`IoError::Invalid`] for broken or unsupported content, [`IoError::Io`] if an
 /// external buffer cannot be read.
-pub fn import_gltf(bytes: &[u8], base: Option<&Path>) -> Result<Objects, IoError> {
+pub fn import_gltf(bytes: &[u8], base: Option<&Path>, into: Option<TimeSettings>) -> Result<Objects, IoError> {
     let gltf = gltf::Gltf::from_slice(bytes).map_err(|err| invalid(format!("not a valid glTF file: {err}")))?;
     let buffers = load_buffers(&gltf, base)?;
     // Every material of the file, in its order; meshes refer to them by index.
@@ -62,6 +73,8 @@ pub fn import_gltf(bytes: &[u8], base: Option<&Path>) -> Result<Objects, IoError
     let textures = pictures.textures;
     let mut meshes: Vec<Option<ReadMesh>> = vec![None; gltf.meshes().count()];
     let mut visited = vec![false; gltf.nodes().count()];
+    // Each node's place in the list below.
+    let mut placed: Vec<Option<usize>> = vec![None; visited.len()];
     let mut nodes = Vec::new();
 
     let roots: Vec<gltf::Node<'_>> = match gltf.default_scene().or_else(|| gltf.scenes().next()) {
@@ -89,6 +102,7 @@ pub fn import_gltf(bytes: &[u8], base: Option<&Path>) -> Result<Objects, IoError
             _ => continue,
         }
         let index = nodes.len();
+        placed[node.index()] = Some(index);
         let mut data = node_data(&node, &buffers, &mut meshes, &material_ids)?;
         crate::import::link_colours(&mut data, &mut materials);
         data.transform = transform(&node)?;
@@ -112,12 +126,136 @@ pub fn import_gltf(bytes: &[u8], base: Option<&Path>) -> Result<Objects, IoError
         stack.extend(node.children().map(|child| (child, Some(index))));
         stack[first..].reverse();
     }
+    let time = read_animations(&gltf, &buffers, &placed, &mut nodes, into)?;
     Ok(Objects {
         nodes,
         materials,
         textures,
         layers: grid4d_scene::Layers::default(),
         sources: Vec::new(),
+        time,
+        samples: Vec::new(),
+    })
+}
+
+/// The file's animations as tracks of `nodes` (`placed`: where each glTF node
+/// went): the first, then every other that moves none of the same nodes.
+/// Returns the time they are on; `None` without any.
+fn read_animations(
+    gltf: &gltf::Gltf,
+    buffers: &[Vec<u8>],
+    placed: &[Option<usize>],
+    nodes: &mut [ObjectEntry],
+    into: Option<TimeSettings>,
+) -> Result<Option<TimeSettings>, IoError> {
+    let mut channels: Vec<motion::Channel> = Vec::new();
+    let mut taken: HashSet<usize> = HashSet::new();
+    let mut said = None;
+    for animation in gltf.animations() {
+        let mut own = Vec::new();
+        for channel in animation.channels() {
+            let target = channel.target();
+            let property = match target.property() {
+                gltf::animation::Property::Translation => Property::Translation,
+                gltf::animation::Property::Rotation => Property::Rotation,
+                gltf::animation::Property::Scale => Property::Scale,
+                gltf::animation::Property::MorphTargetWeights => continue,
+            };
+            // (A node outside the scene was not read.)
+            let Some(node) = placed.get(target.node().index()).copied().flatten() else {
+                continue;
+            };
+            let keys = read_keys(&channel, property, buffers)
+                .ok_or_else(|| invalid(format!("animation {} has broken keys", animation.index())))?;
+            own.push(motion::Channel { node, property, keys });
+        }
+        if own.iter().any(|c| taken.contains(&c.node)) {
+            continue; // another clip for the same objects
+        }
+        taken.extend(own.iter().map(|c| c.node));
+        said = said.or_else(|| said_rate(&animation));
+        channels.extend(own);
+    }
+    let last = channels
+        .iter()
+        .filter_map(|c| c.keys.times.last().copied())
+        .reduce(f32::max);
+    let Some(last) = last else { return Ok(None) };
+    let time = into.unwrap_or_else(|| {
+        let fps = said.unwrap_or_else(|| motion::rate_of(channels.iter().flat_map(|c| &c.keys.times)));
+        TimeSettings {
+            fps,
+            start: 0,
+            end: motion::last_frame(last, fps),
+            looping: true,
+        }
+    });
+    for channel in &channels {
+        if let Some(entry) = nodes.get_mut(channel.node) {
+            motion::set_tracks(&mut entry.data, channel.property, &channel.keys, time);
+        }
+    }
+    Ok(Some(time))
+}
+
+/// The frame rate a Grid4D export notes in the animation's extras.
+fn said_rate(animation: &gltf::Animation<'_>) -> Option<u32> {
+    let extras: serde_json::Value = serde_json::from_str(animation.extras().as_ref()?.get()).ok()?;
+    let fps = u32::try_from(extras.get("fps")?.as_u64()?).ok()?;
+    (1..=TimeState::MAX_FPS).contains(&fps).then_some(fps)
+}
+
+/// A channel's keys; `None` if its data is missing, of the wrong type or not
+/// finite, or its counts do not match.
+fn read_keys(channel: &gltf::animation::Channel<'_>, property: Property, buffers: &[Vec<u8>]) -> Option<Keys> {
+    let sampler = channel.sampler();
+    // Checked here: the reader takes the types for granted.
+    let (input, output) = (sampler.input(), sampler.output());
+    let float = |a: &gltf::Accessor<'_>, shape| a.data_type() == DataType::F32 && a.dimensions() == shape;
+    let fits = match property {
+        Property::Translation | Property::Scale => float(&output, Dimensions::Vec3),
+        Property::Rotation => output.dimensions() == Dimensions::Vec4 && output.data_type() != DataType::U32,
+    };
+    if !float(&input, Dimensions::Scalar) || !fits {
+        return None;
+    }
+    let reader = channel.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
+    let times: Vec<f32> = reader.read_inputs()?.collect();
+    let values: Vec<Vec4> = match reader.read_outputs()? {
+        ReadOutputs::Translations(values) | ReadOutputs::Scales(values) => {
+            values.map(|v| Vec3::from(v).extend(0.0)).collect()
+        }
+        ReadOutputs::Rotations(values) => values.into_f32().map(Vec4::from).collect(),
+        ReadOutputs::MorphTargetWeights(_) => return None,
+    };
+    let (mode, per_key) = match sampler.interpolation() {
+        gltf::animation::Interpolation::Step => (Mode::Step, 1),
+        gltf::animation::Interpolation::Linear => (Mode::Linear, 1),
+        gltf::animation::Interpolation::CubicSpline => (Mode::Cubic, 3),
+    };
+    let finite = times.iter().all(|t| t.abs() <= motion::MAX_SECONDS) && values.iter().all(|v| v.is_finite());
+    if times.is_empty() || !finite || values.len() != times.len() * per_key {
+        return None;
+    }
+    let values: Vec<Vec4> = values.into_iter().map(|v| motion::from_file(property, v)).collect();
+    // Times must go up; files where some repeat or go back exist: in order, the
+    // later key of two at one time.
+    let mut order: Vec<usize> = (0..times.len()).collect();
+    order.sort_by(|&a, &b| times[a].total_cmp(&times[b]));
+    let mut kept: Vec<usize> = Vec::with_capacity(order.len());
+    for i in order {
+        if kept.last().is_some_and(|&last| times[last] == times[i]) {
+            kept.pop();
+        }
+        kept.push(i);
+    }
+    Some(Keys {
+        mode,
+        times: kept.iter().map(|&i| times[i]).collect(),
+        values: kept
+            .iter()
+            .flat_map(|&i| values[i * per_key..(i + 1) * per_key].iter().copied())
+            .collect(),
     })
 }
 
@@ -576,7 +714,10 @@ fn read_mesh(mesh: &gltf::Mesh<'_>, buffers: &[Vec<u8>]) -> Result<ReadMesh, IoE
 
     for primitive in mesh.primitives() {
         let mode = primitive.mode();
-        if !matches!(mode, Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan) {
+        if !matches!(
+            mode,
+            PrimitiveMode::Triangles | PrimitiveMode::TriangleStrip | PrimitiveMode::TriangleFan
+        ) {
             continue; // points and lines
         }
         let reader = primitive.reader(|buffer| buffers.get(buffer.index()).map(Vec::as_slice));
@@ -671,11 +812,11 @@ fn read_mesh(mesh: &gltf::Mesh<'_>, buffers: &[Vec<u8>]) -> Result<ReadMesh, IoE
 }
 
 /// The triangles of a primitive (corner indices into its vertices).
-fn triangles(mode: Mode, indices: &[u32]) -> Vec<[u32; 3]> {
+fn triangles(mode: PrimitiveMode, indices: &[u32]) -> Vec<[u32; 3]> {
     match mode {
-        Mode::Triangles => indices.as_chunks::<3>().0.to_vec(),
+        PrimitiveMode::Triangles => indices.as_chunks::<3>().0.to_vec(),
         // Every other triangle is flipped, so all keep the same winding.
-        Mode::TriangleStrip => indices
+        PrimitiveMode::TriangleStrip => indices
             .windows(3)
             .enumerate()
             .map(|(i, w)| {
@@ -686,11 +827,11 @@ fn triangles(mode: Mode, indices: &[u32]) -> Vec<[u32; 3]> {
                 }
             })
             .collect(),
-        Mode::TriangleFan => match indices.split_first() {
+        PrimitiveMode::TriangleFan => match indices.split_first() {
             Some((&first, rest)) => rest.windows(2).map(|w| [w[0], w[1], first]).collect(),
             None => Vec::new(),
         },
-        Mode::Points | Mode::Lines | Mode::LineLoop | Mode::LineStrip => Vec::new(),
+        PrimitiveMode::Points | PrimitiveMode::Lines | PrimitiveMode::LineLoop | PrimitiveMode::LineStrip => Vec::new(),
     }
 }
 
@@ -851,7 +992,7 @@ mod tests {
 
     #[test]
     fn a_scene_with_hierarchy_mesh_camera_and_light_imports() {
-        let imported = import_gltf(&embedded(), None).unwrap();
+        let imported = import_gltf(&embedded(), None, None).unwrap();
         assert_eq!(
             names(&imported),
             [
@@ -894,7 +1035,7 @@ mod tests {
 
     #[test]
     fn split_vertices_are_welded_into_a_closed_mesh_in_centimetres() {
-        let imported = import_gltf(&embedded(), None).unwrap();
+        let imported = import_gltf(&embedded(), None, None).unwrap();
         let handle = mesh_of(&imported, "Box");
         let mesh = handle.mesh();
         assert_eq!(
@@ -920,8 +1061,8 @@ mod tests {
 
     #[test]
     fn glb_and_external_buffers_give_the_same_model() {
-        let embedded = import_gltf(&embedded(), None).unwrap();
-        let from_glb = import_gltf(&glb(), None).unwrap();
+        let embedded = import_gltf(&embedded(), None, None).unwrap();
+        let from_glb = import_gltf(&glb(), None, None).unwrap();
         assert_eq!(names(&from_glb), names(&embedded));
         assert_eq!(mesh_of(&from_glb, "Box").mesh(), mesh_of(&embedded, "Box").mesh());
 
@@ -933,36 +1074,39 @@ mod tests {
             serde_json::to_vec(&document(json!({ "byteLength": data.len(), "uri": "cube%20data.bin" }))).unwrap();
         let path = dir.join("model.gltf");
         fs::write(&path, json).unwrap();
-        let from_file = crate::import(&path).unwrap();
+        let from_file = crate::import(&path, None).unwrap();
         assert_eq!(mesh_of(&from_file, "Box").mesh(), mesh_of(&embedded, "Box").mesh());
 
         // A missing external buffer is an I/O error.
         fs::remove_file(dir.join("cube data.bin")).unwrap();
-        assert!(matches!(crate::import(&path), Err(IoError::Io(_))));
+        assert!(matches!(crate::import(&path, None), Err(IoError::Io(_))));
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn broken_files_are_errors_not_panics() {
-        assert!(import_gltf(b"{ not json", None).is_err());
-        assert!(import_gltf(b"glTF\x02\x00\x00\x00", None).is_err(), "truncated .glb");
+        assert!(import_gltf(b"{ not json", None, None).is_err());
+        assert!(
+            import_gltf(b"glTF\x02\x00\x00\x00", None, None).is_err(),
+            "truncated .glb"
+        );
 
         let data = cube_buffer();
         let short = format!("data:application/octet-stream;base64,{}", b64(&data[..400]));
         let json = serde_json::to_vec(&document(json!({ "byteLength": data.len(), "uri": short }))).unwrap();
-        let err = import_gltf(&json, None).unwrap_err();
+        let err = import_gltf(&json, None, None).unwrap_err();
         assert!(err.to_string().contains("declares"), "{err}");
 
         for uri in ["C:/models/cube.bin", "/etc/cube.bin", "https://example.com/cube.bin"] {
             let json = serde_json::to_vec(&document(json!({ "byteLength": data.len(), "uri": uri }))).unwrap();
-            assert!(import_gltf(&json, Some(Path::new("."))).is_err(), "{uri}");
+            assert!(import_gltf(&json, Some(Path::new(".")), None).is_err(), "{uri}");
         }
 
         let mut nan = cube_buffer();
         nan[..4].copy_from_slice(&f32::NAN.to_le_bytes());
         let uri = format!("data:application/octet-stream;base64,{}", b64(&nan));
         let json = serde_json::to_vec(&document(json!({ "byteLength": nan.len(), "uri": uri }))).unwrap();
-        let err = import_gltf(&json, None).unwrap_err();
+        let err = import_gltf(&json, None, None).unwrap_err();
         assert!(err.to_string().contains("non-finite"), "{err}");
     }
 
@@ -973,7 +1117,7 @@ mod tests {
             "nodes": [ { "name": "A", "children": [1] }, { "name": "B" }, { "name": "C" } ]
         }))
         .unwrap();
-        let imported = import_gltf(&json, None).unwrap();
+        let imported = import_gltf(&json, None, None).unwrap();
         assert_eq!(
             names(&imported),
             [
@@ -992,7 +1136,7 @@ mod tests {
             "nodes": [ { "name": "A", "children": [1] }, { "name": "B", "children": [0] } ]
         }))
         .unwrap();
-        match import_gltf(&json, None) {
+        match import_gltf(&json, None, None) {
             Ok(imported) => assert_eq!(imported.nodes.len(), 2),
             Err(err) => assert!(!err.to_string().is_empty()),
         }
@@ -1027,7 +1171,7 @@ mod tests {
                              "min": [-1.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0] } ]
         }))
         .unwrap();
-        let imported = import_gltf(&json, None).unwrap();
+        let imported = import_gltf(&json, None, None).unwrap();
         let mesh = mesh_of(&imported, "Fan");
         assert_eq!(mesh.mesh().point_count(), 4, "the apex once");
         assert!(
@@ -1038,10 +1182,16 @@ mod tests {
 
     #[test]
     fn strips_and_fans_become_triangles_with_one_winding() {
-        assert_eq!(triangles(Mode::TriangleStrip, &[0, 1, 2, 3]), [[0, 1, 2], [1, 3, 2]]);
-        assert_eq!(triangles(Mode::TriangleFan, &[0, 1, 2, 3]), [[1, 2, 0], [2, 3, 0]]);
-        assert_eq!(triangles(Mode::Triangles, &[0, 1, 2, 3]), [[0, 1, 2]]);
-        assert!(triangles(Mode::Lines, &[0, 1]).is_empty());
+        assert_eq!(
+            triangles(PrimitiveMode::TriangleStrip, &[0, 1, 2, 3]),
+            [[0, 1, 2], [1, 3, 2]]
+        );
+        assert_eq!(
+            triangles(PrimitiveMode::TriangleFan, &[0, 1, 2, 3]),
+            [[1, 2, 0], [2, 3, 0]]
+        );
+        assert_eq!(triangles(PrimitiveMode::Triangles, &[0, 1, 2, 3]), [[0, 1, 2]]);
+        assert!(triangles(PrimitiveMode::Lines, &[0, 1]).is_empty());
     }
 
     #[test]
@@ -1091,7 +1241,7 @@ mod tests {
             "normalTexture": { "index": 2 },
             "extensions": { "KHR_materials_clearcoat": { "clearcoatFactor": 0.7 } }
         }]);
-        let imported = import_gltf(&serde_json::to_vec(&sample).unwrap(), Some(&dir)).unwrap();
+        let imported = import_gltf(&serde_json::to_vec(&sample).unwrap(), Some(&dir), None).unwrap();
         let (_, painted) = imported.materials.iter().find(|(_, m)| m.name == "Painted").unwrap();
         let base = *painted.map(Channel::BaseColor).unwrap();
         assert_eq!((base.tiling, base.offset), ([4.0, 4.0], [0.5, 0.0]));

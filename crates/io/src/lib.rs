@@ -10,7 +10,7 @@
 //! format version has its own module; older versions are migrated on load.
 //! This crate never depends on `wgpu`, `egui` or `grid4d-ui`.
 //!
-//! ## Format, version 8 (current, frozen with Grid4D 1.5)
+//! ## Format, version 9 (current, frozen with Grid4D 1.6)
 //!
 //! A zip archive (deflate) with fixed timestamps, so the same document always
 //! gives the same bytes:
@@ -18,7 +18,7 @@
 //! * `document.json` — UTF-8 JSON:
 //!
 //!   ```text
-//!   { "format": "grid4d", "version": 8,
+//!   { "format": "grid4d", "version": 9,
 //!     "document": { "name": …, "time": { "fps", "start", "end", "looping" },
 //!                   "objects": [ { "name", "parent"?, "kind": { "type": "cube", … },
 //!                                  "position", "rotation_hpb", "scale", "display_color",
@@ -26,7 +26,7 @@
 //!     "meshes": [ { "points", "faces", "corners", "uvs" } ] }
 //!   ```
 //!
-//! * `meshes/<index>.bin` — each polygon mesh's arrays, little-endian (see `v8.rs`);
+//! * `meshes/<index>.bin` — each polygon mesh's arrays, little-endian (see `v9.rs`);
 //!   a polygon object's kind is `{ "type": "polygon", "mesh": <index> }`, and objects
 //!   sharing a mesh share the file.
 //!
@@ -38,19 +38,23 @@
 //! * Primitive kinds carry their segment counts (`"segments"`, `"rotation_segments"`, …).
 //! * Detached (deleted but undoable) nodes and editor state are never saved.
 //!
-//! Versions 3 through 7 (Grid4D 1.0 through 1.4) are frozen archives.
-//! Each module from `v3.rs` to `v7.rs` upgrades the JSON by one version
-//! before `v8.rs` reads it. Versions 1 and 2 were plain JSON (tag `"oc4d"`,
+//! Versions 3 through 8 (Grid4D 1.0 through 1.5) are frozen archives.
+//! Each module from `v3.rs` to `v8.rs` upgrades the JSON by one version
+//! before `v9.rs` reads it. Versions 1 and 2 were plain JSON (tag `"oc4d"`,
 //! no polygon objects); they are still read and migrated on load. Files are
 //! always written in the current version. The format is specified in
 //! `docs/FILE_FORMAT.md`.
 
 mod common;
+mod flac;
 mod gltf_export;
 mod gltf_import;
 mod import;
+mod motion;
+mod movie;
 mod obj;
 mod picture;
+mod sound;
 mod texture;
 mod upgrade;
 mod v1;
@@ -61,6 +65,7 @@ mod v5;
 mod v6;
 mod v7;
 mod v8;
+mod v9;
 
 use std::{
     fmt, fs,
@@ -76,13 +81,17 @@ pub use crate::{
     gltf_export::{export_gltf, glb_bytes, gltf_document},
     gltf_import::import_gltf,
     import::{
-        EXPORT_EXTENSIONS, IMPORT_EXTENSIONS, ObjectEntry, Objects, export, import, is_importable, refers_to_objects,
-        remap_materials, remap_object_textures, remap_objects, remap_textures,
+        EXPORT_EXTENSIONS, IMPORT_EXTENSIONS, ObjectEntry, Objects, Samples, export, import, is_importable,
+        refers_to_objects, remap_materials, remap_object_textures, remap_objects, remap_textures,
     },
+    movie::{MovieFormat, MovieSettings, MovieSound, MovieWriter},
     obj::{export_obj, import_obj, obj_text},
     picture::{
         Channels, ExrChannel, displacement_exr, displacement_png, exr_beauty, exr_bytes, exr_layers_bytes, normal_png,
         png_bytes, save_exr, save_exr_layers, save_png,
+    },
+    sound::{
+        MAX_SOUND_BYTES, MAX_SOUND_FRAMES, Resampler, SOUND_EXTENSIONS, SoundData, decode_sound, is_sound_extension,
     },
     texture::{
         Level, MAX_TEXTURE_SIDE, Pixels, TEXTURE_EXTENSIONS, TextureImage, decode_texture, is_texture_extension,
@@ -95,7 +104,7 @@ pub const EXTENSION: &str = "g4d";
 /// the project was renamed from OpenC4D (same format). Files are saved as `EXTENSION`.
 pub const OPEN_EXTENSIONS: [&str; 2] = [EXTENSION, "oc4d"];
 /// The format version this build writes (and the newest it reads).
-pub const FORMAT_VERSION: u32 = v8::VERSION;
+pub const FORMAT_VERSION: u32 = v9::VERSION;
 /// The `"format"` tag of archives (version 3 and later).
 const FORMAT_TAG: &str = "grid4d";
 /// The tag of the JSON files of versions 1 and 2, from the project's former name.
@@ -181,18 +190,18 @@ impl From<serde_json::Error> for IoError {
 /// Serialises `doc` in the current format (linked textures' paths as they
 /// are; see [`to_bytes_at`]).
 pub fn to_bytes(doc: &Document) -> Result<Vec<u8>, IoError> {
-    v8::write(doc, None, None)
+    v9::write(doc, None, None)
 }
 
 /// [`to_bytes`], with a simulation's frames saved beside the document.
 pub fn to_bytes_with_cache(doc: &Document, cache: Option<&SimulationCache>) -> Result<Vec<u8>, IoError> {
-    v8::write(doc, cache, None)
+    v9::write(doc, cache, None)
 }
 
 /// [`to_bytes_with_cache`] for a file in `folder`: linked textures inside it
 /// are stored relative to it, so the folder can move with its pictures.
 pub fn to_bytes_at(doc: &Document, cache: Option<&SimulationCache>, folder: &Path) -> Result<Vec<u8>, IoError> {
-    v8::write(doc, cache, Some(folder))
+    v9::write(doc, cache, Some(folder))
 }
 
 /// Reads a document written by this or an older format version: an archive
@@ -216,12 +225,12 @@ pub fn from_bytes_at(bytes: &[u8], folder: &Path) -> Result<(Document, Option<Si
 fn read_bytes(bytes: &[u8], folder: Option<&Path>) -> Result<(Document, Option<SimulationCache>), IoError> {
     if bytes.starts_with(ZIP_MAGIC) {
         let mut archive = Archive::new(bytes)?;
-        let json = archive.read(v8::DOCUMENT_ENTRY, MAX_DOCUMENT_BYTES)?;
+        let json = archive.read(v9::DOCUMENT_ENTRY, MAX_DOCUMENT_BYTES)?;
         let text = std::str::from_utf8(&json).map_err(|_| IoError::NotADocument)?;
         return match Header::parse(text)? {
-            (FORMAT_TAG, v8::VERSION) => v8::File::parse(text)?.into_document(&mut archive, folder),
-            (FORMAT_TAG, version @ v3::VERSION..=v7::VERSION) => {
-                v8::File::from_value(upgraded(text, version)?)?.into_document(&mut archive, folder)
+            (FORMAT_TAG, v9::VERSION) => v9::File::parse(text)?.into_document(&mut archive, folder),
+            (FORMAT_TAG, version @ v3::VERSION..=v8::VERSION) => {
+                v9::File::from_value(upgraded(text, version)?)?.into_document(&mut archive, folder)
             }
             (FORMAT_TAG, found) if found > FORMAT_VERSION => Err(IoError::UnsupportedVersion {
                 found,
@@ -234,7 +243,7 @@ fn read_bytes(bytes: &[u8], folder: Option<&Path>) -> Result<(Document, Option<S
     from_json(text).map(|doc| (doc, None))
 }
 
-/// The `document.json` of an archive of an older version (3 to 7), upgraded
+/// The `document.json` of an archive of an older version (3 to 8), upgraded
 /// version by version to the current one.
 fn upgraded(text: &str, version: u32) -> Result<serde_json::Value, IoError> {
     let mut json = serde_json::from_str(text)?;
@@ -250,7 +259,10 @@ fn upgraded(text: &str, version: u32) -> Result<serde_json::Value, IoError> {
     if version <= v6::VERSION {
         json = v6::upgrade(json)?;
     }
-    v7::upgrade(json)
+    if version <= v7::VERSION {
+        json = v7::upgrade(json)?;
+    }
+    v8::upgrade(json)
 }
 
 /// Reads a JSON document of format version 1 or 2.
@@ -300,7 +312,7 @@ pub fn save(doc: &Document, path: &Path) -> Result<(), IoError> {
 /// [`save`], with a simulation's frames saved beside the document. Linked
 /// textures inside the file's folder are stored relative to it.
 pub fn save_with_cache(doc: &Document, cache: Option<&SimulationCache>, path: &Path) -> Result<(), IoError> {
-    write_atomic(path, &v8::write(doc, cache, Some(folder_of(path)))?)
+    write_atomic(path, &v9::write(doc, cache, Some(folder_of(path)))?)
 }
 
 /// The folder a file lies in (the current one for a bare name).

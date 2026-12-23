@@ -15,6 +15,18 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button(tr("File"), |ui| {
             command(ui, editor, "New", "Ctrl+N", EditorCommand::NewDocument);
+            ui.menu_button(tr("New from Example"), |ui| {
+                for example in crate::examples::Example::ALL {
+                    if ui
+                        .button(tr(example.label()))
+                        .on_hover_text(tr(example.hint()))
+                        .clicked()
+                    {
+                        editor.commands.push(EditorCommand::NewFromExample(example));
+                        ui.close();
+                    }
+                }
+            });
             command(ui, editor, "Open…", "Ctrl+O", EditorCommand::Open);
             ui.menu_button(tr("Open Recent"), |ui| recent_menu(ui, editor));
             command(ui, editor, "Merge…", "Ctrl+Shift+O", EditorCommand::Merge);
@@ -469,6 +481,22 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
                     label: "Loop Playback",
                 });
             }
+            let has_sound = doc.sound.is_some();
+            ui.menu_button(tr("Sound"), |ui| {
+                command(ui, editor, "Add Sound…", "", EditorCommand::AddSound);
+                ui.add_enabled_ui(has_sound, |ui| {
+                    if ui.button(tr("Sound Settings…")).clicked() {
+                        crate::panels::sound_strip::show_settings(editor);
+                        ui.close();
+                    }
+                    command(ui, editor, "Fit Range to Sound", "", EditorCommand::FitRangeToSound);
+                    command(ui, editor, "Remove Sound", "", EditorCommand::RemoveSound);
+                });
+                ui.separator();
+                if ui.checkbox(&mut editor.sound.on, tr("Play Sound")).changed() {
+                    ui.close();
+                }
+            });
             ui.separator();
             let frame = time.frame();
             if ui
@@ -588,6 +616,9 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
                 ui.close();
             }
             ui.separator();
+            ui.menu_button(tr("Render Preset"), |ui| {
+                super::render_settings::preset_menu(ui, editor)
+            });
             let settings = Button::new(tr("Edit Render Settings…"))
                 .shortcut_text("Ctrl+B")
                 .selected(editor.show_render_settings);

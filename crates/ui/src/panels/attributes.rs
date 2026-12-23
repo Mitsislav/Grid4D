@@ -33,8 +33,8 @@ use grid4d_scene::{
     AreaShape, Axis, Body, Boolean, BooleanMode, Channel, CollisionShape, Document, EffectorType, Environment, Falloff,
     Inherit, Join, KeyState, Lens, LightDetails, LightShadow, LightType, LinkMode, Linking, MassMode, Material,
     MaterialId, MaterialTag, Motion, NodeData, NodeId, ObjectKind, ObjectParam, Param, Placement, Projection, Reduce,
-    Scene, SceneEdit, ShutterPosition, SimulationSettings, Sky, SplineHandle, SunPlacement, Tag, TagKind, TextureSlot,
-    TimeSettings,
+    Scene, SceneEdit, ShutterPosition, SimulationSettings, Sky, Sound, SplineHandle, SunPlacement, Tag, TagKind,
+    TextureSlot, TimeSettings,
 };
 
 use crate::i18n::{key, tr, trf};
@@ -44,6 +44,7 @@ use crate::{
     icons::{self, Icon},
     keys::Keying,
     live_edit::{LiveEdit, interaction_ongoing},
+    sound::{Player, Status},
     theme::palette as p,
     widgets::{self, attr_label, section_heading},
 };
@@ -94,6 +95,7 @@ pub struct AttributesPanel {
     name_edit: LiveEdit<(), String>,
     time_edit: LiveEdit<(), TimeSettings>,
     simulation_edit: LiveEdit<(), SimulationSettings>,
+    sound_edit: LiveEdit<(), Option<Sound>>,
 }
 
 impl AttributesPanel {
@@ -174,7 +176,7 @@ impl AttributesPanel {
                             };
                             self.node_ui(ui, doc, id, shown, &mut editor.commands);
                         }
-                        (View::Objects, None) => self.project_ui(ui, doc, &mut editor.commands),
+                        (View::Objects, None) => self.project_ui(ui, doc, &editor.sound, &mut editor.commands),
                     }
                 });
             });
@@ -414,7 +416,10 @@ impl AttributesPanel {
                 );
             });
             ui.add_space(4.0);
-            if let Some(tag) = data.tags.get_mut(index) {
+            let mut label = key("Edit Tag");
+            if kind == TagKind::AlongPath {
+                label = along_path_page(ui, &mut data, &doc.scene, id, keying).unwrap_or(label);
+            } else if let Some(tag) = data.tags.get_mut(index) {
                 tag_ui(ui, tag, &doc.scene, id);
             }
             // A Material tag's projection, written into a polygon object's UVs.
@@ -445,7 +450,7 @@ impl AttributesPanel {
                 }
                 sculpt_buttons(ui, id, sculpt, &data.tags, commands);
             }
-            self.finish_node_edit(ui, doc, id, &data, key("Edit Tag"), commands);
+            self.finish_node_edit(ui, doc, id, &data, label, commands);
             return;
         }
 
@@ -530,11 +535,12 @@ impl AttributesPanel {
         }
     }
 
-    fn project_ui(&mut self, ui: &mut Ui, doc: &mut Document, commands: &mut CommandQueue) {
+    fn project_ui(&mut self, ui: &mut Ui, doc: &mut Document, player: &Player, commands: &mut CommandQueue) {
         self.name_edit.begin((), &doc.name);
         self.time_edit.begin((), &doc.time.settings());
         self.simulation_edit.begin((), &doc.simulation);
-        project_settings(ui, doc);
+        self.sound_edit.begin((), &doc.sound);
+        project_settings(ui, doc, player, commands);
 
         let ongoing = interaction_ongoing(ui);
         if let Some(((), before)) = self.name_edit.end((), &doc.name, ongoing) {
@@ -553,6 +559,12 @@ impl AttributesPanel {
             commands.push(EditorCommand::CommitLive {
                 inverse: SceneEdit::SetSimulation(before),
                 label: "Simulation Settings",
+            });
+        }
+        if let Some(((), before)) = self.sound_edit.end((), &doc.sound, ongoing) {
+            commands.push(EditorCommand::CommitLive {
+                inverse: SceneEdit::SetSound(before),
+                label: "Sound Settings",
             });
         }
     }
@@ -1955,6 +1967,8 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
                 object_row(ui, "Up Vector", up, scene, owner);
                 check_row(ui, "Pitch", pitch);
             }
+            // A page of its own ([`along_path_page`]).
+            Tag::AlongPath(_) => {}
             Tag::Material(tag) => material_tag_rows(ui, k, tag, scene, owner),
             Tag::Dynamics(body) => body_rows(ui, body),
             Tag::VertexColour(layer) => {
@@ -1984,6 +1998,7 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
         Tag::Target { .. } => {
             key("The object turns its forward axis (−Z) towards the target; Pitch off keeps it level")
         }
+        Tag::AlongPath(_) => return,
         Tag::VertexColour(_) => {
             key("Use Paint to edit the point colours. Enter this name in the material's Vertex Colour field.")
         }
@@ -2006,6 +2021,103 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
     };
     ui.add_space(4.0);
     ui.label(RichText::new(tr(hint)).color(p().text_dim));
+}
+
+/// An Along Path tag's settings at the current frame: Position is animatable,
+/// written back as a key, a temporary value or for all frames like any other
+/// parameter. Returns an undo label when its key button was used.
+fn along_path_page(
+    ui: &mut Ui,
+    data: &mut NodeData,
+    scene: &Scene,
+    owner: NodeId,
+    keying: Keying,
+) -> Option<&'static str> {
+    let frame = keying.frame;
+    let shown = data.along_path_at(frame)?;
+    let mut path = shown;
+    let mut clicked = None;
+    section_heading(ui, "Tag Properties");
+    Grid::new("grid4d.attr.along_path")
+        .num_columns(3)
+        .spacing([6.0, 4.0])
+        .show(ui, |ui| {
+            object_row(ui, "Spline", &mut path.spline, scene, owner);
+            path_percent(ui, "Position", &mut path.position);
+            clicked = key_button(ui, data.key_state(Param::PathPosition, frame));
+            ui.end_row();
+            path_percent(ui, "Offset", &mut path.offset);
+            ui.end_row();
+            check_row(ui, "Tangential", &mut path.tangential);
+            ui.add_enabled_ui(path.tangential, |ui| attr_label(ui, "Axis", LABEL_WIDTH));
+            axis_field(ui, "Axis", path.tangential, &mut path.axis);
+            ui.end_row();
+            ui.add_enabled_ui(path.tangential, |ui| attr_label(ui, "Up", LABEL_WIDTH));
+            axis_field(ui, "Up", path.tangential, &mut path.up);
+            ui.end_row();
+        });
+    let has_curve = path.spline.and_then(|id| scene.get(id)).is_none_or(|n| {
+        n.data.kind.is_spline() || matches!(n.data.kind, ObjectKind::SplineBoolean(_) | ObjectKind::Trails(_))
+    });
+    ui.add_space(4.0);
+    let hint = if has_curve {
+        key(
+            "The object rides the spline: 0 % is its start, 100 % its end; a closed one goes round. Offset keeps objects with the same Position keys apart. A Target tag still turns it",
+        )
+    } else {
+        key("The linked object has no curve: link a spline")
+    };
+    let color = if has_curve { p().text_dim } else { p().warning };
+    ui.label(RichText::new(tr(hint)).color(color));
+    if path != shown {
+        data.set_along_path_at(path, frame, keying.autokey);
+    }
+    clicked.map(|click| match click {
+        KeyClick::Toggle => {
+            data.toggle_key(Param::PathPosition, frame);
+            key("Set Key")
+        }
+        KeyClick::DeleteTrack => {
+            data.delete_track(Param::PathPosition, frame);
+            key("Delete Track")
+        }
+    })
+}
+
+/// A share of a path in percent, beyond 0 – 100 % too (the row's label and
+/// field).
+fn path_percent(ui: &mut Ui, label: &str, value: &mut f32) {
+    attr_label(ui, label, LABEL_WIDTH);
+    let mut percent = *value * 100.0;
+    let field = ui.add_sized(
+        [FIELD_WIDTH, 19.0],
+        DragValue::new(&mut percent)
+            .speed(0.25)
+            .range(-100_000.0..=100_000.0)
+            .max_decimals(2)
+            .suffix(" %"),
+    );
+    if field.changed() {
+        *value = percent / 100.0;
+    }
+    name_field(ui, &field, label);
+}
+
+/// A choice of the six axis directions, named `label`.
+fn axis_field(ui: &mut Ui, label: &str, enabled: bool, value: &mut AxisDirection) {
+    let combo = ui
+        .add_enabled_ui(enabled, |ui| {
+            egui::ComboBox::from_id_salt(("grid4d.attr.axis", label))
+                .selected_text(value.label())
+                .show_ui(ui, |ui| {
+                    for axis in AxisDirection::ALL {
+                        ui.selectable_value(value, axis, axis.label());
+                    }
+                })
+                .response
+        })
+        .inner;
+    name_field(ui, &combo, label);
 }
 
 /// A Dynamics tag: how the body moves, its shape, its surface and mass, its
@@ -4899,7 +5011,110 @@ fn walk_rows(ui: &mut Ui, options: &mut WalkOptions) {
     check_row(ui, "Stop at Poles", &mut options.stop_at_poles);
 }
 
-fn project_settings(ui: &mut Ui, doc: &mut Document) {
+/// The document's sound on the project page (see
+/// `docs/reference/animation-sound.md`).
+fn sound_settings(ui: &mut Ui, doc: &mut Document, player: &Player, commands: &mut CommandQueue) {
+    section_heading(ui, "Sound");
+    let Some(sound) = &mut doc.sound else {
+        if ui
+            .button(tr("Add Sound…"))
+            .on_hover_text(tr("Time the animation to a sound: WAV, AIFF, MP3, FLAC or Ogg Vorbis"))
+            .clicked()
+        {
+            commands.push(EditorCommand::AddSound);
+        }
+        return;
+    };
+    let status = player.status();
+    Grid::new("grid4d.attr.sound")
+        .num_columns(2)
+        .spacing([6.0, 4.0])
+        .show(ui, |ui| {
+            attr_label(ui, "File", LABEL_WIDTH);
+            let name = ui.add(egui::Label::new(sound.source.file_name()).truncate());
+            match Player::file(sound) {
+                Some(path) => name.on_hover_text(path.display().to_string()),
+                None => name.on_hover_text(tr("Kept inside the document")),
+            };
+            ui.end_row();
+
+            attr_label(ui, "Start", LABEL_WIDTH);
+            let field = ui.add_sized(
+                [FIELD_WIDTH, 19.0],
+                DragValue::new(&mut sound.start)
+                    .speed(0.25)
+                    .range(-Sound::MAX_START..=Sound::MAX_START)
+                    .suffix(" F"),
+            );
+            name_field(ui, &field, "Start");
+            ui.end_row();
+            attr_label(ui, "Sound Volume", LABEL_WIDTH);
+            let field = ui.add_sized(
+                [FIELD_WIDTH, 19.0],
+                DragValue::new(&mut sound.volume)
+                    .speed(0.5)
+                    .range(0..=Sound::MAX_VOLUME)
+                    .suffix(" %"),
+            );
+            name_field(ui, &field, "Sound Volume");
+            ui.end_row();
+
+            attr_label(ui, "Length", LABEL_WIDTH);
+            match status {
+                Status::Ready(data) => {
+                    let seconds = data.seconds();
+                    let frames = (seconds * f64::from(doc.time.fps())).ceil();
+                    ui.label(trf("{0} s · {1} frames", &[&format!("{seconds:.2}"), &frames]));
+                }
+                Status::None | Status::Loading => {
+                    ui.label(RichText::new(tr("Loading the sound…")).color(p().text_dim));
+                }
+                Status::Missing => {
+                    ui.label(RichText::new(tr("The file is missing")).color(p().record));
+                }
+                Status::Failed(why) => {
+                    ui.label(RichText::new(why).color(p().record));
+                }
+            }
+            ui.end_row();
+        });
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tr("Replace…")).clicked() {
+            commands.push(EditorCommand::AddSound);
+        }
+        if Player::file(sound).is_some() {
+            if ui
+                .button(tr("Embed"))
+                .on_hover_text(tr("Keep the sound inside the document"))
+                .clicked()
+            {
+                commands.push(EditorCommand::EmbedSound);
+            }
+        } else if ui
+            .button(tr("Unembed…"))
+            .on_hover_text(tr("Write the sound to a file and link it"))
+            .clicked()
+        {
+            commands.push(EditorCommand::UnembedSound);
+        }
+        if ui.button(tr("Remove")).clicked() {
+            commands.push(EditorCommand::RemoveSound);
+        }
+        if ui
+            .add_enabled(
+                matches!(status, Status::Ready(_)),
+                Button::new(tr("Fit Range to Sound")),
+            )
+            .on_hover_text(tr("End the document's range where the sound ends"))
+            .clicked()
+        {
+            commands.push(EditorCommand::FitRangeToSound);
+        }
+    });
+}
+
+fn project_settings(ui: &mut Ui, doc: &mut Document, player: &Player, commands: &mut CommandQueue) {
     ui.label(
         RichText::new(trf("Project [{0}]", &[&doc.name]))
             .strong()
@@ -4946,6 +5161,7 @@ fn project_settings(ui: &mut Ui, doc: &mut Document) {
             ui.label(doc.scene.len().to_string());
             ui.end_row();
         });
+    sound_settings(ui, doc, player, commands);
     section_heading(ui, "Simulation");
     let simulation = &mut doc.simulation;
     Grid::new("grid4d.attr.simulation")

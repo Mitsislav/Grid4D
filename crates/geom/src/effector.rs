@@ -641,15 +641,34 @@ impl CopyFrom {
     }
 }
 
+/// A placement's scale, turn and position. A clone shrunk to nothing has no
+/// turn of its own (`None`): what it was turned by cannot be told any more.
+#[must_use]
+pub fn placement_parts(placement: Mat4) -> (Vec3, Option<Quat>, Vec3) {
+    let (scale, turn, position) = placement.to_scale_rotation_translation();
+    if scale.is_finite() && scale.abs().min_element() > 1e-12 && turn.is_finite() {
+        return (scale, Some(turn), position);
+    }
+    let length = |axis: glam::Vec4| axis.truncate().length();
+    let scale = Vec3::new(
+        length(placement.x_axis),
+        length(placement.y_axis),
+        length(placement.z_axis),
+    );
+    (scale, None, placement.w_axis.truncate())
+}
+
 /// `from` moved towards `to` by `amount` (0: `from`, 1: `to`): position and
-/// scale in a straight line, the turn along the shortest arc.
+/// scale in a straight line, the turn along the shortest arc (one of no size
+/// takes the other's turn).
 #[must_use]
 pub fn blend_placement(from: Mat4, to: Mat4, amount: f32) -> Mat4 {
     if amount == 0.0 {
         return from;
     }
-    let (s0, r0, t0) = from.to_scale_rotation_translation();
-    let (s1, r1, t1) = to.to_scale_rotation_translation();
+    let (s0, r0, t0) = placement_parts(from);
+    let (s1, r1, t1) = placement_parts(to);
+    let (r0, r1) = (r0.or(r1).unwrap_or_default(), r1.or(r0).unwrap_or_default());
     let r1 = if r0.dot(r1) < 0.0 { -r1 } else { r1 };
     Mat4::from_scale_rotation_translation(
         s0.lerp(s1, amount),
@@ -661,6 +680,20 @@ pub fn blend_placement(from: Mat4, to: Mat4, amount: f32) -> Mat4 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_placement_of_no_size_takes_the_others_turn() {
+        let turn = Quat::from_rotation_y(1.0);
+        let shown = Mat4::from_scale_rotation_translation(Vec3::splat(2.0), turn, Vec3::X * 10.0);
+        let nothing = Mat4::from_scale_rotation_translation(Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO);
+        assert_eq!(placement_parts(nothing), (Vec3::ZERO, None, Vec3::ZERO));
+        let flat = Mat4::from_scale(Vec3::new(3.0, 0.0, 1.0));
+        assert_eq!(placement_parts(flat), (Vec3::new(3.0, 0.0, 1.0), None, Vec3::ZERO));
+        let half = Mat4::from_scale_rotation_translation(Vec3::ONE, turn, Vec3::X * 5.0);
+        assert!(blend_placement(nothing, shown, 0.5).abs_diff_eq(half, 1e-5));
+        assert!(blend_placement(shown, nothing, 0.5).abs_diff_eq(half, 1e-5));
+        assert!(blend_placement(nothing, nothing, 0.5).is_finite());
+    }
 
     #[test]
     fn falloffs_are_full_inside_empty_outside_and_soft_between() {

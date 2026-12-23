@@ -1,7 +1,7 @@
 //! Any bytes given to the `.g4d` loader: it must return a document or an
 //! error — never panic, hang or allocate what a file merely claims. The seed
 //! corpus (the test fixtures) holds every format version, so the current
-//! version 8 reader and the upgrades of versions 3 through 7 to it are
+//! version 9 reader and the upgrades of versions 3 through 8 to it are
 //! exercised.
 //!
 //! cargo +nightly fuzz run load fuzz/corpus/load crates/io/tests/fixtures

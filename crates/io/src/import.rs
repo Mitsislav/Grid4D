@@ -5,12 +5,13 @@
 
 use std::{collections::HashMap, path::Path};
 
+use glam::{Quat, Vec3, Vec4};
 use grid4d_scene::{
     Channel, Document, Layers, MaterialId, MaterialTag, Materials, Node, NodeData, NodeId, ObjectKind, Tag, TextureId,
-    Textures,
+    Textures, TimeSettings,
 };
 
-use crate::{IoError, OPEN_EXTENSIONS, gltf_export, gltf_import, load, obj};
+use crate::{IoError, OPEN_EXTENSIONS, gltf_export, gltf_import, load, motion::Property, obj};
 
 /// Exchange formats carry one layer. Prefer the one the material uses.
 pub(crate) fn exchange_colours<'a>(
@@ -67,6 +68,35 @@ pub struct Objects {
     /// `nodes`), so object references in tags can be carried over. Empty
     /// otherwise.
     pub sources: Vec<NodeId>,
+    /// The frame rate and range the nodes' tracks (and `samples`) are on;
+    /// `None` when nothing is animated.
+    pub time: Option<TimeSettings>,
+    /// To write: the movement of nodes that something else than their own
+    /// tracks places (a tag, a simulation, a Cloner).
+    pub samples: Vec<Samples>,
+}
+
+/// Where a node is at every frame of [`Objects::time`]'s range, in its parent's
+/// space, instead of where its own tracks put it. An empty list leaves that
+/// property to the tracks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Samples {
+    /// Index in [`Objects::nodes`].
+    pub node: usize,
+    /// Centimetres.
+    pub translations: Vec<Vec3>,
+    pub rotations: Vec<Quat>,
+    pub scales: Vec<Vec3>,
+}
+
+impl Samples {
+    pub(crate) fn values(&self, property: Property) -> Vec<Vec4> {
+        match property {
+            Property::Translation => self.translations.iter().map(|v| v.extend(0.0)).collect(),
+            Property::Rotation => self.rotations.iter().map(|&q| Vec4::from(q)).collect(),
+            Property::Scale => self.scales.iter().map(|v| v.extend(0.0)).collect(),
+        }
+    }
 }
 
 /// One object of an [`Objects`] list.
@@ -103,6 +133,8 @@ impl Objects {
             textures: doc.scene.textures().clone(),
             layers: doc.scene.layers().clone(),
             sources,
+            time: Some(doc.time.settings()),
+            samples: Vec::new(),
         }
     }
 
@@ -115,6 +147,9 @@ impl Objects {
         *doc.scene.materials_mut() = self.materials;
         *doc.scene.textures_mut() = self.textures;
         *doc.scene.layers_mut() = self.layers;
+        if let Some(time) = self.time {
+            doc.time.set_settings(time);
+        }
         let mut ids: Vec<NodeId> = Vec::with_capacity(self.nodes.len());
         for node in self.nodes {
             let parent = node.parent.and_then(|p| ids.get(p).copied());
@@ -170,6 +205,7 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
                 *up = up.and_then(&map);
             }
             Tag::Material(tag) => tag.camera = tag.camera.and_then(&map),
+            Tag::AlongPath(path) => path.spline = path.spline.and_then(&map),
             Tag::VertexMap(grid4d_scene::VertexMap {
                 source: grid4d_scene::MapSource::Fields(list),
                 ..
@@ -236,6 +272,7 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
             t,
             Tag::Target { target: Some(_), .. }
                 | Tag::Target { up: Some(_), .. }
+                | Tag::AlongPath(grid4d_scene::AlongPath { spline: Some(_), .. })
                 | Tag::Material(MaterialTag { camera: Some(_), .. })
         ) || matches!(t, Tag::VertexMap(grid4d_scene::VertexMap {
             source: grid4d_scene::MapSource::Fields(list),
@@ -319,13 +356,15 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 }
 
 /// The objects of a glTF (`.gltf`, `.glb`) or Wavefront OBJ file, or of a Grid4D
-/// document.
+/// document. `into` is the time of the document they go in: a glTF file's
+/// animation (in seconds) becomes keys at its rate, from its first frame. With
+/// `None` the file's own rate is found and [`Objects::time`] says it.
 ///
 /// # Errors
 ///
 /// [`IoError`] if the file cannot be read, is not in a supported format or is
 /// broken (see `docs/reference/interchange-gltf.md`).
-pub fn import(path: &Path) -> Result<Objects, IoError> {
+pub fn import(path: &Path, into: Option<TimeSettings>) -> Result<Objects, IoError> {
     if has_extension(path, &OPEN_EXTENSIONS) {
         return load(path).map(|doc| Objects::from_document(&doc));
     }
@@ -342,7 +381,7 @@ pub fn import(path: &Path) -> Result<Objects, IoError> {
             .map_or_else(|| "Object".into(), |s| s.to_string_lossy());
         return obj::import_obj(&bytes, path.parent(), &name);
     }
-    gltf_import::import_gltf(&bytes, path.parent())
+    gltf_import::import_gltf(&bytes, path.parent(), into)
 }
 
 /// Writes `objects` to `path` in the format its extension names: `.glb`, `.gltf`
@@ -370,7 +409,7 @@ mod tests {
     fn vertex_colour_exchange_preserves_glb_alpha_and_obj_rgb_across_uv_seams() {
         use grid4d_scene::{MeshHandle, Tags, VertexColour};
         let mut doc = Document::new("Colours");
-        let mesh = grid4d_geom::primitives::cube(glam::Vec3::splat(2.), [1, 1, 1]);
+        let mesh = grid4d_geom::primitives::cube(Vec3::splat(2.), [1, 1, 1]);
         let mut layer = VertexColour::white(mesh.point_count());
         for (i, p) in mesh.points().iter().enumerate() {
             *layer.values.get_mut(i).unwrap() = [p.x, p.y, p.z, 0.5].map(|v| v * 0.5 + 0.5);
@@ -382,7 +421,7 @@ mod tests {
         let glb = gltf_export::glb_bytes(&objects).unwrap();
         let (obj, _) = obj::obj_text(&objects, None).unwrap();
         for (back, alpha) in [
-            (gltf_import::import_gltf(&glb, None).unwrap(), 0.75),
+            (gltf_import::import_gltf(&glb, None, None).unwrap(), 0.75),
             (obj::import_obj(obj.as_bytes(), None, "Cube").unwrap(), 1.),
         ] {
             let data = &back.nodes[0].data;
@@ -465,7 +504,7 @@ mod tests {
         assert!(is_importable(Path::new("dir/model.gltf")));
         assert!(is_importable(Path::new("model.OBJ")));
         assert!(!is_importable(Path::new("model.fbx")));
-        let err = import(Path::new("model.fbx")).unwrap_err();
+        let err = import(Path::new("model.fbx"), None).unwrap_err();
         assert!(err.to_string().contains("unsupported"), "{err}");
     }
 }

@@ -25,6 +25,7 @@ glam.workspace = true
 log.workspace = true
 slotmap.workspace = true
 rfd.workspace = true
+cpal.workspace = true
 # The workspace's arrangement only (saved by the binary in eframe storage).
 serde.workspace = true
 

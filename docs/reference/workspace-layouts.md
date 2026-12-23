@@ -17,7 +17,7 @@ arrangement back with one click.
 ## Behaviour
 
 - **Panes.** The viewport and the managers are panes: Viewport, Objects,
-  Takes, Attributes, Coordinates, Layers, Timeline, F-Curve, Materials. Every
+  Takes, Attributes, Coordinates, Layers, Timeline, Dope Sheet, F-Curve, Materials. Every
   pane except the Viewport sits in a group of tabs; its tab shows its name.
   The menu bar, the command palette, the mode palette and the status bar stay
   where they are.
@@ -36,8 +36,8 @@ arrangement back with one click.
   - **Modeling** — a wider viewport, the Attribute and Coordinate Managers
     side by side under the Object Manager, the Material Manager as a tab of the
     Object Manager, a short timeline;
-  - **Animate** — the F-Curve editor tall under the viewport, with the timeline
-    and Material Manager as its tabs.
+  - **Animate** — the F-Curve editor tall under the viewport, with the Dope Sheet,
+    the timeline and Material Manager as its tabs.
   - **Sculpt** opens Brushes on the left and the Object and Attribute
     Managers on the right. Choosing this layout activates Sculpt.
   **Window ▸ Reset Layout** puts the current layout back as it was before any
@@ -48,8 +48,8 @@ arrangement back with one click.
   version) gives the layout's preset back; one without the Viewport gets it
   back.
 - **Shortcuts that show a manager** — Shift+F2 (Material Manager), Shift+F5
-  (Attribute Manager), Shift+F7 (Coordinate Manager), Tab over the timeline or
-  the F-Curve editor (the other one) — bring its tab to the front, opening it
+  (Attribute Manager), Shift+F7 (Coordinate Manager), Tab over the timeline, the
+  Dope Sheet or the F-Curve editor (the next one) — bring its tab to the front, opening it
   if it was closed. Keys meant for a manager (Delete in the F-Curve editor, the
   timeline's keys, the Material Manager; Ctrl+N there; H / S over the curves)
   act on the pane under the pointer or the one last clicked, if it is showing.

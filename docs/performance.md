@@ -609,6 +609,35 @@ This includes the editor, baking and CPU rendering. These tests used
 the local test profile with optimisation level 1 for geometry and 0
 elsewhere. The memory figures exclude GPU memory.
 
+## Animation and movies (Grid4D 1.6, step 20.8)
+
+Measured on 2026-12-23 on the reference laptop, plugged in, with Rust 1.100.0
+and NVIDIA driver 610.91 (Vulkan). `crates/ui/tests/budget.rs` as in
+[step 15.9](#textured-scenes-grid4d-11-step-159). Grid4D 1.5.1 and 1.6 took turns
+on the same files, written by 1.5.1; the numbers are each version's two runs.
+
+| Scene | 1.5.1 | 1.6 | Budget |
+|-------|-------|-----|--------|
+| 10 000 primitives, playing | 13.4 / 13.6 ms | 13.6 / 13.6 ms (74 fps), worst 14.4 ms | ≥ 60 fps: met |
+| … textured | 15.7 / 15.9 ms | 15.5 / 15.7 ms (64 fps), worst 16.8 ms | ≥ 60 fps: met on average, some frames just over 16.7 ms |
+| One mesh of 1 000 000 triangles | 2.8 / 2.8 ms | 2.8 / 2.8 ms (358 fps) | ≥ 60 fps: met |
+| … textured | 3.0 / 3.0 ms | 3.0 / 3.0 ms (330 fps) | ≥ 60 fps: met |
+
+Along Path, sound and the rest of Phase 20 cost scenes without them nothing.
+Both versions are about 2 ms slower on the 10 000 objects than the numbers
+recorded for 1.1: the textured scene has little room left.
+
+The starter scenes, playing: Animated Title 0.8 ms, Camera on Rails 1.5 ms,
+Wall of Blocks 0.8 ms (one frame of 70 ms in one of two runs), Product Turntable
+3.4 ms, Looping Grid 4.5 ms.
+
+`motion_budget` (medians, a frame): 10 000 clones under no / one / two / three
+effectors 0.87 / 0.95 / 1.05 / 1.16 ms, with four-layer field lists 4.77 ms, a
+Bend on 99 906 points 3.74 ms, weighted 6.76 ms. As in 18.9 or faster.
+
+**On battery** the same laptop holds the graphics card to about 20 W, and the
+10 000 objects take 22 – 27 ms. Measure plugged in.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

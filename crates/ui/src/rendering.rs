@@ -4,6 +4,7 @@
 //! pass, so the Picture Viewer shows it sharpening while the editor stays
 //! usable; each finished frame is handed back to be saved. [`Renders`] (editor state) keeps the running job and the
 //! session's pictures; [`Renders::poll`] takes the worker's news once a frame.
+//! A movie's frames are written by the worker itself (`movies.rs`).
 //! Renders show the document's materials with the texture pictures decoded
 //! when they start (`TextureCache::pictures`; one still loading shows its
 //! channel's value).
@@ -18,7 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::i18n::{key, trf};
+use crate::{
+    i18n::{key, tr, trf},
+    movies::{LIMIT, Movie, MovieOrder, Outcome, Recording},
+};
 use grid4d_eval::EvaluatedScene;
 use grid4d_raytrace::{
     CameraProjection, Image, Pictures, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene, Texturing,
@@ -70,6 +74,25 @@ impl Output {
     #[must_use]
     pub fn alpha(&self) -> bool {
         self.settings.alpha
+    }
+
+    /// The movie to write, at `fps` frames of the document a second; `None`
+    /// for pictures.
+    fn movie(&self, fps: u32) -> Option<(PathBuf, grid4d_io::MovieSettings)> {
+        let format = match self.format() {
+            ImageFormat::Png | ImageFormat::Exr => return None,
+            ImageFormat::Mp4 => grid4d_io::MovieFormat::Mp4,
+            ImageFormat::Mov => grid4d_io::MovieFormat::Mov,
+        };
+        let settings = grid4d_io::MovieSettings {
+            format,
+            width: self.settings.width,
+            height: self.settings.height,
+            fps,
+            step: self.settings.frame_step,
+            quality: self.settings.movie_quality,
+        };
+        Some((self.file(0)?, settings))
     }
 
     /// How passes are saved with PNG.
@@ -127,6 +150,8 @@ pub struct Picture {
     pub target: SaveTarget,
     /// What happened to the file: where it was saved, or why not. Empty while rendering.
     pub note: String,
+    /// Its movie could not be written (`note` says why).
+    pub failed: bool,
     /// Changes with every new pass (the viewer re-uploads its texture).
     pub version: u64,
     /// The render passes of the last finished frame.
@@ -169,6 +194,11 @@ impl Picture {
     #[must_use]
     pub fn has_pixels(&self) -> bool {
         !self.rgba.is_empty()
+    }
+
+    /// Whether it is written as a movie.
+    fn is_movie(&self) -> bool {
+        matches!(&self.target, SaveTarget::File(output) if output.format().is_movie())
     }
 
     fn bytes(&self) -> usize {
@@ -313,8 +343,16 @@ impl Drop for Job {
 
 impl Job {
     /// Starts a worker rendering `scene` at each of `frames`; `None` if no
-    /// thread could start.
-    fn spawn(number: u32, scene: Scene, pictures: Pictures, frames: Vec<i32>, eye: Eye, look: Look) -> Option<Self> {
+    /// thread could start. `movie`: written frame by frame, if asked for.
+    fn spawn(
+        number: u32,
+        scene: Scene,
+        pictures: Pictures,
+        frames: Vec<i32>,
+        eye: Eye,
+        look: Look,
+        movie: Option<MovieOrder>,
+    ) -> Option<Self> {
         let Look {
             options,
             replay,
@@ -331,6 +369,15 @@ impl Job {
         let spawned = thread::Builder::new()
             .name(format!("grid4d render {number}"))
             .spawn(move || {
+                let recording = match movie.map(MovieOrder::begin) {
+                    // Nothing is rendered for a movie that cannot be written.
+                    Some(None) => {
+                        let _ = sender.send(Update::Done { stopped: true });
+                        return;
+                    }
+                    Some(recording) => recording,
+                    None => None,
+                };
                 let input = Input {
                     scene: &scene,
                     pictures: &pictures,
@@ -344,6 +391,7 @@ impl Job {
                     &options,
                     (segments, passes, denoising),
                     replay,
+                    recording,
                     &worker_control,
                     &sender,
                 );
@@ -528,6 +576,11 @@ pub struct Renders {
     last_number: u32,
     /// The Render View, if one shows.
     view: Option<ViewRender>,
+    /// The movies being written, by their picture's number: the running
+    /// render's, and stopped ones still being completed.
+    movies: Vec<(u32, PathBuf, Arc<Movie>)>,
+    /// Movies that could not be written and why, to be told once.
+    failed_movies: Vec<(PathBuf, String)>,
 }
 
 impl std::fmt::Debug for Renders {
@@ -581,7 +634,7 @@ impl Renders {
     /// Whether any render runs (the Picture Viewer's or the Render View's).
     #[must_use]
     pub fn is_busy(&self) -> bool {
-        self.job.is_some() || self.view.as_ref().is_some_and(ViewRender::is_rendering)
+        self.job.is_some() || !self.movies.is_empty() || self.view.as_ref().is_some_and(ViewRender::is_rendering)
     }
 
     /// How far the running render is (0…1), if one runs.
@@ -641,6 +694,7 @@ impl Renders {
             saved: 0,
             target: SaveTarget::Nowhere(crate::i18n::key("The Render View is not saved.")),
             note: String::new(),
+            failed: false,
             version: 0,
             passes: Vec::new(),
             pass: None,
@@ -743,6 +797,11 @@ impl Renders {
         let first = frames.first().copied().unwrap_or_else(|| doc.time.frame());
         self.last_number += 1;
         let number = self.last_number;
+        let target = save_target(&settings, document, numbered);
+        let movie = match &target {
+            SaveTarget::File(output) => output.movie(doc.time.fps()),
+            SaveTarget::Nowhere(_) => None,
+        };
         self.history.push(Picture {
             number,
             width: settings.width,
@@ -758,8 +817,9 @@ impl Renders {
             frames: u32::try_from(frames.len()).unwrap_or(u32::MAX),
             frames_done: 0,
             saved: 0,
-            target: save_target(&settings, document, numbered),
+            target,
             note: String::new(),
+            failed: false,
             version: 0,
             passes: Vec::new(),
             pass: None,
@@ -770,6 +830,23 @@ impl Renders {
 
         let camera = render_camera(view);
         let eye = object.map_or(Eye::Fixed(camera), |id| Eye::Object(id, camera));
+        let sound = doc.sound.as_ref().filter(|sound| sound.volume > 0);
+        let sound = sound.map(|sound| (sound.clone(), sound.seconds_at(f64::from(first), doc.time.fps())));
+        let movie = movie.map(|(path, settings)| MovieOrder {
+            settings,
+            sound,
+            shared: Arc::default(),
+            earlier: self
+                .movies
+                .iter()
+                .filter(|(_, other, _)| *other == path)
+                .map(|(_, _, movie)| Arc::clone(movie))
+                .collect(),
+            path,
+        });
+        let written = movie
+            .as_ref()
+            .map(|movie| (number, movie.path.clone(), Arc::clone(&movie.shared)));
         let job = Job::spawn(
             number,
             doc.scene.clone(),
@@ -785,11 +862,13 @@ impl Renders {
                 fps: doc.time.fps(),
                 start: doc.time.start(),
             },
+            movie,
         );
         if job.is_none() {
             self.end(number, true);
             return number;
         }
+        self.movies.extend(written);
         self.job = job;
         self.trim();
         number
@@ -810,10 +889,75 @@ impl Renders {
         }
     }
 
+    /// Stops the running render and waits until the movies being written are
+    /// complete files (the program ends).
+    pub fn finish_movies(&mut self) {
+        self.stop();
+        for (_, _, movie) in &self.movies {
+            movie.wait(LIMIT);
+        }
+        self.follow_movies();
+    }
+
+    /// The movies that could not be written since the last call, and why.
+    pub fn take_failed_movies(&mut self) -> Vec<(PathBuf, String)> {
+        std::mem::take(&mut self.failed_movies)
+    }
+
     /// Takes the workers' news. Returns whether a picture changed (repaint),
     /// and the Picture Viewer render's frames that have just finished (to be
-    /// saved, in order).
+    /// saved, in order; a movie's are in it already).
     pub fn poll(&mut self) -> (bool, Vec<FinishedFrame>) {
+        let (changed, finished) = self.poll_renders();
+        // After the renders: a movie ends before its render does.
+        (self.follow_movies() || changed, finished)
+    }
+
+    /// Notes on their pictures how far the movies are and what became of
+    /// them. Returns whether anything changed.
+    fn follow_movies(&mut self) -> bool {
+        let Self {
+            history,
+            movies,
+            failed_movies,
+            ..
+        } = self;
+        let mut changed = false;
+        movies.retain(|(number, path, movie)| {
+            let progress = movie.progress();
+            if let Some(Outcome::Failed(why)) = &progress.outcome {
+                failed_movies.push((path.clone(), why.clone()));
+            }
+            if let Some(picture) = history.iter_mut().find(|p| p.number == *number) {
+                let stopped = picture.state == RenderState::Stopped;
+                let (saved, note) = match &progress.outcome {
+                    None if stopped => (progress.frames, tr("Completing the movie…").to_owned()),
+                    None => (progress.frames, String::new()),
+                    Some(Outcome::Saved(frames)) if stopped => (
+                        *frames,
+                        trf(
+                            "Stopped: saved a movie of {0} frames to {1}",
+                            &[frames, &path.display()],
+                        ),
+                    ),
+                    Some(Outcome::Saved(frames)) => (
+                        *frames,
+                        trf("Saved a movie of {0} frames to {1}", &[frames, &path.display()]),
+                    ),
+                    Some(Outcome::Nothing) => (0, tr("Stopped: not saved.").to_owned()),
+                    Some(Outcome::Failed(why)) => (0, trf("Not saved: {0}", &[why])),
+                };
+                picture.failed = matches!(progress.outcome, Some(Outcome::Failed(_)));
+                changed |= picture.saved != saved || picture.note != note;
+                (picture.saved, picture.note) = (saved, note);
+            }
+            changed |= progress.outcome.is_some();
+            progress.outcome.is_none()
+        });
+        changed
+    }
+
+    fn poll_renders(&mut self) -> (bool, Vec<FinishedFrame>) {
         let mut changed = false;
         let mut finished = Vec::new();
         if let Some(view) = &mut self.view
@@ -891,8 +1035,10 @@ impl Renders {
             } else {
                 RenderState::Finished
             };
-            if stopped && picture.saved == 0 {
-                picture.note = crate::i18n::tr("Stopped: not saved.").to_owned();
+            if picture.is_movie() {
+                // Its movie says what became of it (`follow_movies`).
+            } else if stopped && picture.saved == 0 {
+                picture.note = tr("Stopped: not saved.").to_owned();
             } else if stopped {
                 picture.note.push_str(" · stopped");
             }
@@ -1086,12 +1232,14 @@ fn aspect(options: &RenderOptions) -> f32 {
 
 /// The worker: for each frame, evaluates the scene for the renderer, then
 /// renders pass after pass, sending each picture and the finished frame.
-/// Stops when cancelled or nobody listens.
+/// Stops when cancelled, when nobody listens or when its `movie` (each frame
+/// added as it finishes) cannot be written.
 fn work(
     input: &Input<'_>,
     options: &RenderOptions,
     (segments, passes, denoising): (Option<u32>, Passes, Denoising),
     mut replay: Option<Replay>,
+    mut movie: Option<Recording>,
     control: &RenderControl,
     sender: &Sender<Update>,
 ) {
@@ -1150,6 +1298,12 @@ fn work(
         if let Denoising::Final(strength) | Denoising::Live(strength) = denoising {
             grid4d_raytrace::denoise(&mut image, strength);
         }
+        if let Some(movie) = &mut movie
+            && !movie.add(&image.to_rgb8())
+        {
+            let _ = sender.send(Update::Done { stopped: true });
+            return;
+        }
         // What the ID passes' numbers name.
         let objects = if passes.contains(Pass::ObjectId) {
             render_scene
@@ -1184,7 +1338,9 @@ fn work(
             return;
         }
     }
-    let _ = sender.send(Update::Done { stopped: false });
+    // The render is done once its file is.
+    let written = movie.is_none_or(Recording::finish);
+    let _ = sender.send(Update::Done { stopped: !written });
 }
 
 /// What building render scenes keeps between frames: the evaluated scene
@@ -1853,6 +2009,7 @@ pub(crate) mod tests {
                 saved: 0,
                 target: SaveTarget::Nowhere(""),
                 note: String::new(),
+                failed: false,
                 version: 1,
                 passes: Vec::new(),
                 pass: None,

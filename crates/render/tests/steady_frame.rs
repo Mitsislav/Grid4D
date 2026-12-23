@@ -96,6 +96,19 @@ fn scene(count: usize, animated: usize) -> (Document, NodeId) {
         linking.objects.push(first);
     }
     doc.scene.insert(Node::new("Linked", light));
+    // Objects riding a circle, lap after lap (step 20.4).
+    let circle = doc
+        .scene
+        .insert(Node::new("Rail", grid4d_scene::ObjectKindTag::Circle.default_kind()));
+    for _ in 0..20 {
+        let mut rider = Node::new("Rider", ObjectKind::Null);
+        rider.data.tags = vec![Tag::AlongPath(grid4d_scene::AlongPath {
+            spline: Some(circle),
+            ..grid4d_scene::AlongPath::default()
+        })];
+        rider.data.tracks.push(track(Param::PathPosition, 0.0, 3.0));
+        doc.scene.insert(rider);
+    }
     (doc, polygon)
 }
 

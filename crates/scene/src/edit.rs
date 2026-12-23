@@ -68,6 +68,8 @@ pub enum SceneEdit {
     SetRender(RenderSettings),
     /// Replaces the document's simulation settings (validated).
     SetSimulation(crate::SimulationSettings),
+    /// Replaces the document's sound (validated); `None`: no sound.
+    SetSound(Option<crate::Sound>),
 }
 
 impl SceneEdit {
@@ -88,7 +90,8 @@ impl SceneEdit {
             | Self::SetTakes(_)
             | Self::SwitchTake(_)
             | Self::SetRender(_)
-            | Self::SetSimulation(_) => None,
+            | Self::SetSimulation(_)
+            | Self::SetSound(_) => None,
         }
     }
 }
@@ -170,6 +173,10 @@ impl Document {
             SceneEdit::SetSimulation(settings) => Ok(SceneEdit::SetSimulation(std::mem::replace(
                 &mut self.simulation,
                 settings.validated(),
+            ))),
+            SceneEdit::SetSound(sound) => Ok(SceneEdit::SetSound(std::mem::replace(
+                &mut self.sound,
+                sound.map(crate::Sound::validated),
             ))),
         }
     }
@@ -306,6 +313,7 @@ mod tests {
         takes: crate::Takes,
         render: RenderSettings,
         simulation: crate::SimulationSettings,
+        sound: Option<crate::Sound>,
         nodes: Vec<(NodeId, Option<NodeId>, u32, NodeData)>,
     }
 
@@ -325,6 +333,7 @@ mod tests {
             takes: doc.takes.clone(),
             render: doc.render.clone(),
             simulation: doc.simulation,
+            sound: doc.sound.clone(),
             nodes,
         }
     }
@@ -455,6 +464,11 @@ mod tests {
                 ..crate::SimulationSettings::default()
             }),
         );
+        assert_round_trip(
+            &mut doc,
+            SceneEdit::SetSound(Some(crate::Sound::new(crate::TextureSource::Linked("a.wav".into())))),
+        );
+        assert_round_trip(&mut doc, SceneEdit::SetSound(None));
         assert_round_trip(
             &mut doc,
             SceneEdit::SetRender(RenderSettings {
@@ -750,6 +764,11 @@ mod tests {
                 naming: crate::FrameNaming::ALL[rng.below(3)],
                 ..RenderSettings::default()
             }),
+            (9, _) if rng.chance(3) => SceneEdit::SetSound(rng.chance(2).then(|| crate::Sound {
+                source: crate::TextureSource::Linked("beat.wav".into()),
+                start: i32::try_from(rng.below(200)).unwrap() - 100,
+                volume: u32::try_from(rng.below(300)).unwrap(),
+            })),
             (9, _) if rng.chance(2) => SceneEdit::SetSimulation(crate::SimulationSettings {
                 enabled: rng.chance(2),
                 steps_per_frame: u32::try_from(rng.below(300)).unwrap(),

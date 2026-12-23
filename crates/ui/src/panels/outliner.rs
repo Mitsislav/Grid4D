@@ -320,6 +320,7 @@ impl OutlinerPanel {
                 Tag::Phong { .. }
                 | Tag::Protection { .. }
                 | Tag::Target { .. }
+                | Tag::AlongPath(_)
                 | Tag::Dynamics(_)
                 | Tag::VertexColour(_)
                 | Tag::VertexMap(_)

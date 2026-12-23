@@ -85,6 +85,8 @@ drop it on the window.
 
 Grid4D starts maximized with a small demo scene (a cube, a sphere, a group with a
 cylinder and a box, a light and a camera), so there is something to try right away.
+For something that moves, choose a scene from **File ▸ New from Example**
+([§9.4](#94-starter-scenes)).
 Window size, panel sizes and the list of recent files are remembered between
 sessions.
 
@@ -113,8 +115,9 @@ managers to make them wider.
 ### 2.1 Arranging the panels and layouts
 
 The viewport and the managers (Objects, Takes, Attributes, Coordinates, Layers,
-Timeline, F-Curve, Materials, Textures, UV Editor and Brushes) are **panels** you can move around. Every panel
-except the viewport has a tab with its name.
+Timeline, Dope Sheet, F-Curve, Materials, Textures, UV Editor and Brushes) are
+**panels** you can move around. Every panel except the viewport has a tab with
+its name.
 
 ![The Modeling layout with the Window menu open: the panels that are showing are highlighted](images/manual/workspace-layouts.png)
 
@@ -133,8 +136,8 @@ except the viewport has a tab with its name.
   - **Modeling** — a larger viewport, the Attribute and Coordinate Managers side
     by side, the Material and Texture Managers as tabs beside the Object Manager
     and a short timeline;
-  - **Animate** — the F-Curve editor large under the viewport, with the
-    timeline and the Material and Texture Managers as its tabs.
+  - **Animate** — the F-Curve editor large under the viewport, with the Dope
+    Sheet, the timeline and the Material and Texture Managers as its tabs.
   - **Sculpt** opens Brushes on the left, places the Object and Attribute
     Managers on the right and activates the Sculpt tool.
 - **Window ▸ Reset Layout** puts the current layout back the way it was before
@@ -143,8 +146,9 @@ except the viewport has a tab with its name.
 Grid4D remembers your arrangement and opens with it the next time.
 
 The shortcuts that show a manager (**Shift+F2** Material Manager, **Shift+F5**
-Attribute Manager, **Shift+F7** Coordinate Manager, **Tab** over the timeline or
-the F-Curve editor) bring its tab to the front, opening it if it was closed.
+Attribute Manager, **Shift+F7** Coordinate Manager, **Tab** over the timeline,
+the Dope Sheet or the F-Curve editor) bring its tab to the front, opening it if it
+was closed.
 
 ### 2.2 Preferences
 
@@ -234,7 +238,8 @@ gizmo. Each gesture is one undo step. On an animated camera the change is
 temporary until you record it, or becomes a key with Autokeying
 ([§10.2](#102-recording-keys)). A Protection tag on the camera's position or
 rotation keeps it — and the view — where it is. An animated camera, or one with a
-Target tag, is followed while the animation plays.
+Target or an Along Path tag ([§18.4](#184-along-path)), is followed while the
+animation plays.
 
 Every camera that the view is not looking through is drawn with a **wire pyramid**
 showing what it sees (its field of view, at the view's proportions), with a small
@@ -733,8 +738,8 @@ With an object selected it shows three tabs:
 Drag a value left or right to change it, or click it and type a number. A change
 from one drag or one typing session is one undo step.
 
-**With nothing selected** it shows the project settings: the name, the frame rate and
-the frame range.
+**With nothing selected** it shows the project settings: the name, the frame rate,
+the frame range and the sound ([§10.7](#107-sound)).
 
 **Tool mode:** when you pick a tool that has options (the selection tools,
 Extrude, Inset, Bevel, Bridge, Loop/Path Cut, Line Cut), the Attribute Manager switches to that
@@ -787,6 +792,7 @@ positions, sizes and rotations.
 | Command | Shortcut | Notes |
 |---------|----------|-------|
 | File ▸ New | Ctrl+N | An empty document. |
+| File ▸ New from Example | | One of five ready scenes ([§9.4](#94-starter-scenes)). |
 | File ▸ Open… | Ctrl+O | Opens `.g4d` documents (and older `.oc4d` ones), and models (`.gltf`, `.glb`, `.obj`) as new documents. |
 | File ▸ Open Recent | | The last ten files. |
 | File ▸ Merge… | Ctrl+Shift+O | Adds the objects of a `.g4d`, `.gltf`, `.glb` or `.obj` file to the current document. |
@@ -857,8 +863,21 @@ What comes in:
 | Cameras | Camera objects (field of view). |
 | Lights (`KHR_lights_punctual`) | Light objects (colour, intensity): point → Omni, spot → Spot (with its cone), directional → Infinite. |
 | Empty nodes | Nulls. |
+| Animation | Keys for position, rotation and scale (below). |
 
-Not yet: animation, skinning, morph targets and compressed meshes (Draco);
+**Animation** comes in as keys you can edit in the timeline, the Dope Sheet and
+the F-Curve editor:
+
+- **Open** gives the new document the file's frame rate and makes its range as
+  long as the animation. glTF files do not name a frame rate, so Grid4D finds
+  the one on which all the keys fall.
+- **Merge** keeps your document's frame rate and range, and the animation starts
+  at your first frame. If it is longer than your range, set a later end in the
+  Project settings to see all of it.
+- A file can hold several animations. The first one is read, and others only
+  if they move different objects.
+
+Not yet: skinning, morph targets and compressed meshes (Draco);
 a picture's turn (`KHR_texture_transform` rotation), ambient occlusion
 pictures and pictures linked by an absolute path are left out. Shading comes from Grid4D's own smoothing, not from the file's
 normals. Points the file has at *almost* the same place (not exactly) stay separate;
@@ -899,15 +918,28 @@ What goes out:
   pictures are written when both read one picture's green and blue (as
   pictures from glTF do). Objects without a material get a simple material in
   their display colour. Cameras and lights.
+- **Animation**: how every object moves between the document's first and last
+  frame — its position, rotation and scale keys, its Target and Along Path tags,
+  the simulation, and the clones of Cloners, Text Clones, Fractures and
+  Instances. The objects themselves are written as they are at the current frame.
+
+Only movement goes out. What changes an object's **shape** or look (deformers,
+animated parameters such as a radius, colours, a camera's lens) is written as it is
+at the current frame, and a clone that an effector hides for a while stays where
+it was. Long animations with a simulation or many clones take a while to export,
+because every frame is worked out.
 
 Exporting does not change the document: there is nothing to undo, and the title's
 `*` stays as it was.
 
 ![Top: the document; bottom: the exported .glb opened again. The Subdivision Surface arrives as one polygon object with the same shape](images/manual/gltf_export.png)
 
-Opening an exported file brings back the hierarchy, names, positions, cameras and
-lights. Every mesh comes back as a triangulated polygon object, since glTF stores
-only triangles.
+Opening an exported file brings back the hierarchy, names, positions, cameras,
+lights and animation. Position and scale keys come back as they were, unless
+you gave them tangents of your own; rotations and everything placed by a tag, the
+simulation or a Cloner come back as keys on as many frames as the movement
+needs. Every mesh comes back as a triangulated polygon object, since glTF
+stores only triangles.
 
 ### 9.3 OBJ files
 
@@ -948,10 +980,34 @@ earlier version.
 **Files and Grid4D versions.** Each Grid4D opens every file an earlier one
 saved, unchanged, and saves in its own version of the format, which holds
 what it adds: Grid4D 1.1 saves version 4, Grid4D 1.2 version 5, Grid4D 1.3
-version 6 and Grid4D 1.4 version 7. Grid4D 1.5 writes **version 8**.
-To keep working in 1.4 as well, use **Save As** in 1.5 and choose a
-different name. Grid4D 1.4 cannot open
-a version 8 file, even if you only changed the name of an object.
+version 6, Grid4D 1.4 version 7 and Grid4D 1.5 version 8. Grid4D 1.6 writes
+**version 9**. To keep working in 1.5 as well, use **Save As** in 1.6 and
+choose a different name. Grid4D 1.5 cannot open a version 9 file, even if you
+only changed the name of an object.
+
+### 9.4 Starter scenes
+
+**File ▸ New from Example** opens a small animated scene as a new document.
+Take it apart to see how it works, or change it into your own.
+
+![The five starter scenes, rendered](images/manual/starter-scenes.png)
+
+| Scene | What it shows | Change this first |
+|-------|---------------|-------------------|
+| **Animated Title** | letters that stand up one after another, with a spring | the **Text** of the selected object |
+| **Product Turntable** | a mug on a turning table under studio lights | put your own object under the turntable in place of the mug |
+| **Camera on Rails** | a camera that follows a spline around a tower and keeps looking at it | the points of the path; the Along Path tag's Position |
+| **Looping Grid** | hexagons moved and coloured by a formula, in an endless loop | the formula, the colours, the shape inside the Cloner |
+| **Wall of Blocks** | blocks that fall when a ball hits them | the wall's counts, the speed and mass of the ball |
+
+- Press **F8** to play. You look through the scene's own camera: moving
+  the view moves the camera. To look around freely, choose
+  **Cameras ▸ Default Camera** in the viewport's menu.
+- To make the movie, save the document and press **Shift+R**: an MP4 of
+  720 lines with the scene's name is written beside it. For the final size
+  and quality choose a render preset first ([§20.1](#201-render-settings)).
+- The scene is untitled and nothing in it is a link to a file, so you can
+  open it again whenever you like.
 
 ## 10. Timeline and playback
 
@@ -1053,12 +1109,16 @@ has keys.
   (with the values shown at the current frame).
 - **Ctrl+F / Ctrl+G** (Animate ▸ Go to Previous / Next Key) jump to the previous or
   next frame with a key.
+- **Zoom**: the wheel over the timeline zooms around the pointer; Shift+wheel or
+  a drag with the middle button moves sideways. **H** with the pointer over the
+  timeline, or *Show Whole Range* in the right-click menu, shows the whole range
+  again. The Dope Sheet always shows the same frames.
 
 ### 10.4 The F-Curve editor
 
-The **F-Curve** tab beside **Timeline** (or **Tab** with the pointer over the
-timeline) shows every animated value of the selected objects as a curve: time from
-left to right, the value from bottom to top. Rotations are shown in degrees. Drag
+The **F-Curve** tab beside **Timeline** (**Tab** with the pointer over the
+timeline goes to the Dope Sheet, then here) shows every animated value of the
+selected objects as a curve: time from left to right, the value from bottom to top. Rotations are shown in degrees. Drag
 the top edge of the panel to make it taller.
 
 ![The F-Curve editor: the cube's tracks on the left, their curves on the right; the selected key (orange) shows its tangent handle, and the header its frame and value](images/manual/fcurve.png)
@@ -1122,6 +1182,150 @@ on the timeline's key strip, where they move and delete like the others.
 
 Counts (segments, sides, subdivisions) and choices (types, check boxes) cannot
 be animated yet. **Make Editable** bakes the shape at the current frame.
+
+### 10.6 The Dope Sheet
+
+The timeline and the F-Curve editor show the selected objects. The **Dope Sheet**
+shows the keys of **every animated object** in the scene, one row each, so you can
+time them against each other: start one later, slow a few down, repeat a move.
+
+Open it with its tab beside **Timeline**, with **Tab** while the pointer is over the
+timeline, or from the **Window** menu (a layout you arranged in an earlier version
+does not have its tab yet).
+
+![Four objects that come in one after the other. The keys of the Sphere and the Group between frames 25 and 60 are selected; the orange bar above them is their range](images/manual/dope-sheet.png)
+
+- **Rows**: *All Objects* first, then each animated object with its values under it.
+  The arrow folds an object's values away. A hollow mark on an object's row stands
+  for all its keys at that frame; it is filled orange when all of them are selected
+  and half orange when only some are. A line between two keys means the value does
+  not change there.
+- **Selected Objects Only** lists only the objects selected in the Object Manager.
+- **Select keys**: click a mark, or drag a box over any rows. **Shift** adds,
+  **Ctrl** toggles. A click on a name selects all its keys; **Ctrl+A** with the
+  pointer over the panel selects every key it lists.
+- **Move keys**: drag a selected key, or the orange bar. All selected keys move
+  together by whole frames, whichever object they are on. Hold **Ctrl** to leave
+  the originals and move copies. **Esc** during the drag puts everything back.
+- **Make a move slower or faster**: drag an end of the orange bar. The other end
+  stays; with **Shift**, the current frame does.
+- **Copy and paste**: **Ctrl+C**, set the current frame, **Ctrl+V**. The first key
+  lands at the current frame, on the same objects and values. To give one object's
+  keys to others, copy them, select the others in the Object Manager and choose
+  right-click ▸ **Paste to Selected Objects**.
+- **Add a key**: **Ctrl+click** on empty space in a row adds a key on the curve
+  there. On an object's row it adds one on each of its values.
+- **Right-click** also has **Scale about the Time Slider** (half, double, or
+  *Reverse* to run the keys backwards), **Interpolation**, **Tangents**, **Delete
+  Keys** and **Expand / Collapse All**.
+- **Delete** after a click in the panel deletes the selected keys.
+- **Navigate**: the wheel scrolls the rows, **Ctrl+wheel** zooms the frames,
+  **Shift+wheel** moves sideways and a drag with the middle button does both
+  directions. **H** shows all keys, **S** the selected ones. Click or drag on the
+  frame numbers to set the current frame.
+
+Moved keys replace keys already at the frames they land on. Every drag and menu
+command is one undo step, however many objects it changes.
+
+### 10.7 Sound
+
+Add music or a voice to time the animation to it. A document has one sound.
+
+1. Choose **Animate ▸ Sound ▸ Add Sound…**, or drop a sound file on the
+   window. Grid4D reads WAV, AIFF, MP3, FLAC and Ogg Vorbis, up to about 35
+   minutes.
+2. Its waveform appears under the ruler of the Timeline and the Dope Sheet:
+   each beat is a peak over its frame. (A very low Timeline has no room for
+   it: drag its top edge up.) Press **F8** to hear it with the
+   animation.
+3. Put your keys on the peaks.
+
+![The sound under the ruler of the timeline, and its settings](images/manual/sound.png)
+
+- **Move it:** drag the waveform left or right (**Esc** while dragging puts it
+  back).
+- **Settings:** right-click the waveform ▸ **Sound Settings…**, or deselect
+  everything and look for *Sound* in the Attribute Manager. **Start** is the
+  frame where the sound begins; a negative one skips its beginning. **Sound
+  Volume** goes from 0 to 200 %; red tips on the waveform show where it is too
+  loud and gets cut off.
+- **Fit Range to Sound** ends the document's frame range where the sound ends.
+- **Listen while you search:** drag the playhead, and each frame sounds
+  briefly. Played backwards, the animation is silent.
+- **The speaker** beside the loop button turns the sound off while you work. It
+  changes neither the document nor your movies.
+- **Replace…** keeps the Start and the Sound Volume.
+- **The file:** the document only points to it, so keep it beside the document.
+  **Embed** keeps the sound inside the document, and **Unembed…** writes it to
+  a file again.
+
+When a scene is too heavy to play at full speed, the sound has gaps: it waits
+for the picture so that the two stay together. For the real timing, render a
+small movie; movies carry the sound ([§20.6](#206-rendering-a-movie)).
+
+If nothing can be heard, hover the speaker: it says when there is no sound
+device.
+
+### 10.8 A ten-second title, step by step
+
+This walk-through takes a starter scene to a finished movie: two words that
+land on the beats of a sound, while the camera glides past them. Any sound
+with a clear beat will do.
+
+**1. Start from the example.** Choose **File ▸ New from Example ▸ Animated
+Title**. The title is selected: type *MOTION STUDIO* in its **Text** field and
+set **Height** to 120 cm so that it fits the picture. Save the document
+(**Ctrl+S**).
+
+**2. Add the sound.** Drop the sound file on the window. Right-click its
+waveform and choose **Fit Range to Sound**, or type 299 as the last frame: ten
+seconds at 30 frames a second. Each peak in the waveform is a beat.
+
+**3. Take the title apart.** The example moves its letters with effectors. To
+time them by hand, go to frame 119, where they all stand still, and press **C**
+(*Make Editable*). The title becomes a group with one object per letter.
+
+**4. Make the letters fall.** Open the group in the Object Manager, click the
+first letter and **Shift+click** each of the others.
+
+- Go to frame 15 and press **F9**: this is where they land.
+- Go to frame 5, drag the green arrow up until they are out of the picture, and
+  press **F9** again.
+
+**5. Put them on the beat.** Open the **Dope Sheet** ([§10.6](#106-the-dope-sheet)).
+Turn on **Selected Objects Only**: every letter has a row, with its two keys.
+(Right-click ▸ **Collapse All** folds their values away.)
+
+- Press **Ctrl+A** and drag any key to the right until the second one is under a
+  peak. All twelve letters move together, and one **Ctrl+Z** puts them back.
+- Click empty space to select nothing, drag a box over the six rows of the second
+  word, and drag those keys on to a later beat.
+
+![The letters' keys under the beats of the sound; those of the second word are selected](images/manual/title-dope-sheet.png)
+
+Press **F8** to watch and listen.
+
+**6. Send the camera past them.**
+
+- Create a **Circle** (Create ▸ Spline), set its **Plane** to XZ and its
+  **Radius** to 1300 cm, and lift it to **P . Y** 170 cm.
+- Select the Camera, choose **Tags ▸ Along Path** and link the Circle in the
+  tag's **Spline** field. Turn **Tangential** off: the camera keeps looking at
+  the title through the Target tag it already has.
+- At frame 0 set **Position** to 71 % and click the key button beside it; at
+  frame 299 set it to 79 % and click again. The camera passes in front of the
+  title on a gentle arc ([§18.4](#184-along-path)).
+
+**7. Render it.** Choose **Render ▸ Render Preset ▸ Quick Test** for a small
+first version, and press **Shift+R**. The movie appears beside the document,
+with its sound. When the timing is right, choose **HD** and render again: the
+final version takes a while, so leave it running.
+
+![Four frames of the movie: before the first beat, the first word falling, the second word on its beat, and the end of the camera's ride](images/manual/title-movie.png)
+
+To carry on in another program instead, choose **File ▸ Export…** and pick
+glTF: the letters and the camera keep their movement
+([§9.2](#92-exporting-gltf)). The sound stays behind; glTF has no place for it.
 
 ## 11. Polygon modelling
 
@@ -3062,7 +3266,7 @@ Object Manager.
 **Tags** menu (or right-click an object ▸ *Add Tag*). Every selected object gets
 the tag, in one undo step. An object has at most one tag of each kind, except
 Material tags (it can carry several, one over the other: [§19.2](#192-placing-a-material-projections-and-layers))
-and Vertex Map tags (several, by name: §18.6).
+and Vertex Map tags (several, by name: §18.7).
 
 ![The Object Manager's Tags menu](images/manual/menu_tags.png)
 
@@ -3119,16 +3323,53 @@ Turns the object to face another object.
 
 ![The Target tag's settings](images/manual/tags_target.png)
 
-### 18.4 Material
+### 18.4 Along Path
+
+Moves an object along a spline: a camera on rails, a car on a road, a light
+circling a product.
+
+1. Draw the path: a Circle, a Pen spline or any other spline
+   ([§13](#13-splines)).
+2. Select the object and choose **Tags ▸ Along Path**.
+3. Link the path in the tag's **Spline** field. The object jumps to its start.
+4. Go to the first frame and click the key button beside **Position**; go to
+   the last frame, set Position to 100 % and click it again. Press play.
+
+![A camera on a path, and the Along Path tag's settings](images/manual/along-path.png)
+
+- **Position:** how far along the path, in percent of its length, so evenly
+  set keys give an even speed. On a closed spline it goes round: from 0 % to
+  300 % is three laps. On an open one the object stops at the end.
+- **Offset:** added to Position. Give several objects the same Position keys
+  and different Offsets, and they follow each other.
+- **Tangential:** turns the object along the path. **Axis** is the side that
+  points forward (−Z for a camera or a light, which look along it) and **Up**
+  the direction its top leans towards. Turn it off to rotate the object
+  yourself.
+- To ride the path but **look at something**, add a Target tag as well.
+- The keys show as *Path Position* in the F-Curve editor and the Dope Sheet;
+  shape them there to ease in and out.
+
+You can edit or move the spline at any time and the object stays on it. The
+object's own position is not changed: remove the tag and it goes back.
+While it is on a path the Move gizmo is not offered (nor Rotate, with
+Tangential), and navigating in a view that looks through a camera on a path
+does not move the camera.
+
+The coordinates in the managers are the object's own, not its place on the
+path. To send a generator along a path, tag the generator, not the objects
+inside it.
+
+### 18.5 Material
 
 Links a material to the object and says how it lies on the surface; see
 [§19](#19-materials-and-textures) and [§19.2](#192-placing-a-material-projections-and-layers).
 
-### 18.5 Rigid Body and Collider Body
+### 18.6 Rigid Body and Collider Body
 
 Make an object part of the simulation; see [§16](#16-simulation).
 
-### 18.6 Vertex Map
+### 18.7 Vertex Map
 
 A **Vertex Map** keeps a **weight** from 0 to 1 for every point of a polygon
 object, so a deformer bends a figure's head and not its body, or an arm only
@@ -3521,6 +3762,7 @@ the **Render View** renders the view you work in, in place.
 | Pieces of the picture for compositing | the **Passes** page | [§20.1](#201-render-settings) |
 | A look at part of the picture | the **Render Region** | [§20.4](#204-the-render-region) |
 | The final look while you work | the **Render View** (interactive) | [§20.3](#203-the-render-view) |
+| A movie file to play or to edit | the **MP4** and **MOV** formats | [§20.6](#206-rendering-a-movie) |
 | Several shots or takes rendered unattended | the **Render Queue** | [§20.5](#205-the-render-queue) |
 
 **Materials in renders.** Renders read every channel of a material
@@ -3565,6 +3807,19 @@ left: **Output**, **Save**, **Sampling**, **Passes** or **Options**.
 | Render Region | the region drawn in the view, in pixels ([§20.4](#204-the-render-region)); **Use for Final Render**: Render to Picture Viewer renders only the region too |
 | Frames | how many pictures the range gives |
 
+**Presets**, under the pages (and **Render ▸ Render Preset**), sets the
+size and the quality together:
+
+| Preset | Picture | For |
+|--------|---------|-----|
+| **Quick Test** | your proportions, 640 pixels on the longer side, few samples | checking movement and light |
+| **HD** | 1920 × 1080 | screens and video sites |
+| **Vertical** | 1080 × 1920 | phones and stories |
+| **Square** | 1080 × 1080 | posts and loops |
+
+The frames, the file and its format, the passes and the other options stay as they are.
+Undo takes a preset back in one step.
+
 **Render to Picture Viewer** renders every frame of the range at the Frame
 Step and saves each as its own numbered file ([§20.2](#202-the-picture-viewer));
 the Render View always shows the current frame.
@@ -3576,8 +3831,9 @@ the Render View always shows the current frame.
 | Setting | Meaning |
 |---------|---------|
 | Save | a finished render is saved to File |
-| File | where: type a path, or click **…** to choose one. A name without a folder, or a path like `renders/shot`, is taken from the document's folder (the document must be saved first); the Format's extension is added (a typed `.png` or `.exr` is replaced) |
-| Format | **PNG (8 bit)**: ordinary pictures. **OpenEXR (16-bit float)**: the light as the renderer computed it — linear, with highlights brighter than white kept — for compositing and grading |
+| File | where: type a path, or click **…** to choose one. A name without a folder, or a path like `renders/shot`, is taken from the document's folder (the document must be saved first); the Format's extension is added (a typed one of another format is replaced) |
+| Format | **PNG (8 bit)**: ordinary pictures. **OpenEXR (16-bit float)**: the light as the renderer computed it — linear, with highlights brighter than white kept — for compositing and grading. **MP4 Movie (AV1)** and **MOV Movie (Motion JPEG)**: the whole animation in one file that plays ([§20.6](#206-rendering-a-movie)) |
+| Movie Quality | for the two movie formats, in place of Name and Alpha Channel: higher is closer to the rendered pictures, and a larger file (75 % by default) |
 | Name | how an animation's frame numbers join the file name: **Name0000** (`shot0012.png`), **Name.0000** (`shot.0012.png`) or **Name_0000** (`shot_0012.png`) |
 | Alpha Channel | keep the transparency of the background and of the objects' edges; off: the background is black |
 
@@ -3691,8 +3947,8 @@ render; **Window ▸ Picture Viewer** opens it again.
 **When a render finishes** it is saved where Render Settings ▸ Save says (its
 folder is made if needed), as PNG or OpenEXR, with transparency if Alpha Channel
 is on. The line at the bottom says where it went, or why it was not saved — Save
-off, no file, or a file next to a document that was never saved. Stopped renders
-are not saved. **Save As…** saves the shown picture anywhere, as PNG.
+off, no file, or a file next to a document that was never saved. A stopped picture
+is not saved. **Save As…** saves the shown picture anywhere, as PNG.
 
 **Passes**: a render with passes ([§20.1](#201-render-settings)) gets a
 **Pass** menu in the viewer's toolbar: pick a pass to see it in place of the
@@ -3703,7 +3959,8 @@ back. Save As… saves what is shown. The Render View shows the picture only.
 file (`shot0000.png`, `shot0001.png`, … by the Name setting), so a stopped
 animation keeps the frames it completed. The History has one entry for the whole
 animation; it shows the frame being rendered, and the line at the bottom counts
-the frames ("frame 4 (3 of 3 done)") and the files saved.
+the frames ("frame 4 (3 of 3 done)") and the files saved. With a movie format all
+frames go into one file ([§20.6](#206-rendering-a-movie)).
 
 ![An animation of three frames in the Picture Viewer: one History entry, transparency over the checkerboard](images/manual/picture-viewer-animation.png)
 
@@ -3819,7 +4076,7 @@ job's picture is in the Picture Viewer's history (**Show**).
 
 **Stop** ends the job after the current pass: it is *Stopped* and keeps the
 frames it saved. **Start** again goes on **from the first frame that has no
-file yet**. **Reset** sets a job back to *Ready* (then it renders every frame
+file yet**; a job that writes a movie starts over. **Reset** sets a job back to *Ready* (then it renders every frame
 again). A job whose document cannot be read, or that has nowhere to save,
 is an *Error* with the reason, and the queue goes on with the next one.
 
@@ -3830,6 +4087,40 @@ queue first. The Render View (Ctrl+R) still works.
 kept when you close Grid4D and comes back the next time (a job that was
 rendering comes back *Stopped*); it is never saved in documents, and changes
 to it are not undo steps.
+
+### 20.6 Rendering a movie
+
+1. Press **Ctrl+B** for the Render Settings. On the **Output** page set
+   **Frame Range** to **All Frames** and choose the size.
+2. On the **Save** page set **Format** to a movie:
+
+   | Format | Use it for |
+   |--------|------------|
+   | **MP4 Movie (AV1)** | watching, sending and putting on the web: a small file that current browsers and VLC play. Another player may ask for an AV1 decoder (on Windows, the *AV1 Video Extension* from the Microsoft Store) |
+   | **MOV Movie (Motion JPEG)** | video editing programs: every frame is a whole picture, so it cuts anywhere. The file is much larger |
+
+3. Type the **File**, for example `renders/shot`. The line under the settings
+   says how many frames and seconds the movie will have, and where it goes.
+4. Close the window and press **Shift+R** (Render to Picture Viewer).
+
+![The Save page set up for a movie: MP4 at 75 %, 91 frames, 3.0 seconds](images/manual/render-settings-movie.png)
+
+The movie plays at the document's frame rate (**FPS** in the project settings, [§7](#7-the-attribute-manager)). With a
+**Frame Step** of 2 each picture stays for two frames, so the movie keeps its
+length: useful for a quick preview.
+
+**Stop** ends the movie with the frames rendered so far, and so does closing
+Grid4D: the file still plays. While it renders, the file ends in `.tmp`; it
+gets its own name when it is complete, and only then replaces an earlier movie
+of that name.
+
+The movie carries the document's sound ([§10.7](#107-sound)), in step with the
+frames you render. If its file is missing or cannot be read, the render stops
+before its first frame and says so. For a silent movie set Sound Volume to 0 %.
+
+A movie has no transparency (the background is black), and its pictures are at least 16 × 16 pixels. For compositing, or to continue an
+interrupted render where it stopped, save numbered PNG or OpenEXR pictures
+instead.
 
 ## 21. Plugins
 
@@ -4058,8 +4349,10 @@ Esc cancels a chord.
 | Shift+R | Render to Picture Viewer |
 | Ctrl+R / Esc | Render View / clear it |
 | Ctrl+Enter | Run the script (in the Script Manager's editor) |
-| Tab | Timeline / F-Curve tab (pointer over the timeline) |
+| Tab | Timeline / Dope Sheet / F-Curve tab (pointer over one of them) |
 | H / S | Frame all curves / the selected keys (pointer over the F-Curve graph) |
+| H / S | Show all keys / the selected keys (pointer over the Dope Sheet; H also over the Timeline) |
+| Ctrl+C / Ctrl+V | Copy / paste keys (in the Dope Sheet) |
 | H / S | Frame all UVs / the selection (pointer over the UV Editor) |
 | Double-click | Rename (a name in the Object Manager) |
 | Drag | Re-parent (a row onto another in the Object Manager) |
@@ -4098,8 +4391,7 @@ The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there 
   Ghost bodies, triggers (On Collision), Follow Position springs and joints; soft bodies, cloth, particles,
   forces and connectors are not planned for the first simulation release.
 - **Deformers**: splines are not deformed; component modes show the
-  undeformed points, and editing the deformed shape itself (Point Offsets) is
-  planned for 1.4; no handles for size and angle (only Bend, Twist, Taper and
+  undeformed points (Point Offsets edits the deformed shape); no handles for size and angle (only Bend, Twist, Taper and
   Bulge have a strength handle); an FFD's lattice cannot be animated. Follow
   Spline follows only a spline's first segment, and not a Spline Boolean's
   curve; Project to Surface does not take a generator as its target, nor a
@@ -4110,14 +4402,11 @@ The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there 
   display either). The Sweep has no rail spline, no Scale and Rotation graphs
   and no Keep Segments. The Loft has no Adapt UV (its UVs follow its
   subdivision) and uses only the first segment of each section (no holes).
-- **Cloner**: Honeycomb, Blend and Sort, Step Rotation, Amount, Offset
-  Variation, grid forms and Fill, Object mode on edges, along splines or by
-  surface area, and the Up Vector.
-- **Effectors**: Fields (modular falloffs), the Shader, Step, Delay, Formula
-  and other effectors, Remap and Min / Max, the Random modes other than
-  uniform (Gaussian, Noise, Turbulence), effectors on polygon objects and
-  splines; animating Position, Scale and Rotation values (Strength and the
-  falloff Size animate).
+- **Cloner**: Blend and Sort, Step Rotation, Amount, Offset Variation, Object
+  mode on edges, and the Up Vector.
+- **Effectors**: the Random effector is uniform (a Noise field gives smooth
+  randomness); effectors on polygon objects and splines; animating Position,
+  Scale and Rotation values (Strength animates).
 - **Splines**: other fonts for Text, kerning and Separate Letters; hiding
   points, Grow/Shrink on points,
   snapping to spline points and the Pen snapping to objects; editing points
@@ -4137,13 +4426,15 @@ The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there 
   not yet in the viewport; unwrapping one very large curved piece takes
   seconds (mark seams to keep pieces smaller).
 - **Animation**: Ease presets, mirroring and quantizing keys, keeping a handle's
-  angle or length while dragging it (Ctrl / Alt), normalised curves, copying and
-  pasting keys, animating counts (segments, sides) and choices, Frame
-  Scene/Selected following the animation.
+  angle or length while dragging it (Ctrl / Alt), normalised curves, animating
+  counts (segments, sides) and choices, Frame Scene/Selected following the
+  animation; motion clips and layers, onion skinning.
+- **Sound**: one sound in a document, without cuts or fades; a sound cannot
+  drive an animation.
 - **Coordinate Manager**: frozen coordinates (Object Abs), changing primitives'
   size parameters rather than their scale, editing several objects at once.
 - **Viewport**: the Isoparms and Skeleton display styles, separate display
-  settings for selected objects, backface culling, X-Ray and textures; lines are
+  settings for selected objects, backface culling and X-Ray; lines are
   one pixel wide; three-view and the other four-view arrangements; the parallel
   and axonometric projections; the views and their arrangement are not saved with
   the document, and only View 1 can look through a camera; shadows from one light
@@ -4168,11 +4459,11 @@ The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there 
 - **Sky and Environment**: no date, time and place for the sun, no clouds,
   fog, rainbows, moon or stars; only latitude-longitude panoramas (no cube
   maps); one surround at a time; parallel views keep their gradient.
-- **Interchange and rendering**: animation in glTF, import
+- **Interchange and rendering**: skinned characters and morphs in glTF, import
   and export dialogs (scale, axis flips, visible or selected objects only); the
   Alt+R shortcut for the render region; several render settings per document,
-  Preview Range, a render frame rate of its own, DPI and film aspect; movie
-  files and layered files other than OpenEXR, 32-bit colour in OpenEXR,
+  Preview Range, a render frame rate of its own, DPI and film aspect;
+  transparency and more than 8 bits in movies, H.264 (its patents need a licence); layered files other than OpenEXR, 32-bit colour in OpenEXR,
   OpenEXR from Save As; the Picture Viewer's filters, comparison and animation
   playback.
 - **Workspace**: panels in windows of their own, saving your own layouts.
@@ -4185,6 +4476,5 @@ The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there 
   take's saved parameters.
 - **Language**: other languages than English and Greek; egui's own small
   texts (inside the colour picker) stay in English; a Greek manual.
-- The Filter panel is a placeholder.
 
 See [`progress.md`](progress.md) for what changed in each step.

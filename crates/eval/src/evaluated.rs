@@ -255,6 +255,8 @@ pub struct EvaluatedScene {
     /// turned objects whose subtree is being visited.
     aim_index: HashMap<NodeId, usize>,
     aim_stack: Vec<(u32, Mat4)>,
+    /// The curve Along Path tags read, kept between objects and updates.
+    riding: Riding,
     /// Scratch space for Instances: node index by id, and the Instances
     /// being expanded (to refuse cycles).
     instance_index: HashMap<NodeId, usize>,
@@ -1069,6 +1071,22 @@ impl EvaluatedScene {
         if self.animated {
             animate(scene, &mut self.nodes, self.frame, &mut self.world_stack);
         }
+        self.riding.riders.clear();
+        if self.nodes.iter().any(|n| {
+            scene
+                .get(n.id)
+                .is_some_and(|node| node.data.tags.along_path().is_some())
+        }) {
+            apply_paths(
+                scene,
+                self.frame,
+                &mut self.nodes,
+                &self.curves,
+                &mut self.aim_index,
+                &mut self.aim_stack,
+                &mut self.riding,
+            );
+        }
         if self
             .nodes
             .iter()
@@ -1200,6 +1218,13 @@ impl EvaluatedScene {
     #[must_use]
     pub fn nodes(&self) -> &[EvaluatedNode] {
         &self.nodes
+    }
+
+    /// Whether `id`'s Along Path tag put it on its path in the last update
+    /// (its place then is not its transform's).
+    #[must_use]
+    pub fn on_path(&self, id: NodeId) -> bool {
+        self.riding.riders.contains(&id)
     }
 
     /// The clones of the visible, enabled Cloners (by Cloner in pre-order, in
@@ -1708,8 +1733,20 @@ fn curve_into(
     inverse: Mat4,
     out: &mut Vec<Vec3>,
 ) -> Option<bool> {
-    out.clear();
     let shown = nodes.iter().find(|n| n.id == target);
+    path_into(scene, frame, (shown, curves), target, inverse, out)
+}
+
+/// [`curve_into`] with `target`'s node already found (`shown`, when visible).
+fn path_into(
+    scene: &Scene,
+    frame: f64,
+    (shown, curves): (Option<&EvaluatedNode>, &HashMap<CurveId, CurveHandle>),
+    target: NodeId,
+    inverse: Mat4,
+    out: &mut Vec<Vec3>,
+) -> Option<bool> {
+    out.clear();
     let world = shown.map_or_else(|| scene.world_matrix_at(target, frame), |n| n.world);
     let into = inverse * world;
     let cached = shown.and_then(|n| match n.pick {
@@ -2086,9 +2123,12 @@ fn build_instances(
                 let previous = timing.previous.and_then(|f| f.delay((owner, *id)));
                 let mut states = Vec::with_capacity(clones.len());
                 for (index, (clone, value)) in clones.iter_mut().zip(values.iter()).enumerate() {
-                    let (scale, rotation, position) = clone.to_scale_rotation_translation();
+                    let before = previous.and_then(|p| p.get(index));
+                    let (scale, rotation, position) = grid4d_geom::effector::placement_parts(*clone);
+                    // Shrunk to nothing: it keeps the turn it had.
+                    let rotation = rotation.or(before.map(|b| b.rotation)).unwrap_or_default();
                     let target = (position, scale, rotation);
-                    let state = match previous.and_then(|p| p.get(index)) {
+                    let state = match before {
                         None => crate::history::DelayState {
                             position,
                             scale,
@@ -2203,7 +2243,8 @@ fn build_instances(
                     }
                     Act::Time => *clone *= effector.offset(amount * seconds, &randoms),
                     Act::LookAt(look, target) => {
-                        let (scale, turn, at) = clone.to_scale_rotation_translation();
+                        let (scale, turn, at) = grid4d_geom::effector::placement_parts(*clone);
+                        let turn = turn.unwrap_or_default();
                         if let Some(towards) = look.rotation(at, *target) {
                             let towards = if turn.dot(towards) < 0.0 { -towards } else { towards };
                             let turn = turn.slerp(towards, amount.clamp(0.0, 1.0)).normalize();
@@ -2213,11 +2254,11 @@ fn build_instances(
                     Act::Along(along, _, _) => {
                         let share = along.share(number, count, *value);
                         if let Some((at, tangent)) = cloner::curve_point(path, lengths, share) {
-                            let (scale, turn, _) = clone.to_scale_rotation_translation();
+                            let (scale, turn, _) = grid4d_geom::effector::placement_parts(*clone);
                             let turn = if along.align {
                                 cloner::along_frame(tangent, &mut up)
                             } else {
-                                turn
+                                turn.unwrap_or_default()
                             };
                             let target = Mat4::from_scale_rotation_translation(scale, turn, at);
                             *clone = grid4d_geom::effector::blend_placement(*clone, target, amount.clamp(0.0, 1.0));
@@ -2249,6 +2290,10 @@ fn build_instances(
                     }
                 }
             }
+        }
+        // A placement that is no place (numbers too large) shows nothing.
+        for (show, clone) in visible.iter_mut().zip(clones.iter()) {
+            *show &= clone.is_finite();
         }
         let mine = |s: &&Source| s.cloner == owner;
         let tops = sources.iter().filter(mine).filter(|s| s.top).count();
@@ -2350,6 +2395,10 @@ fn build_instances(
                 let Some(node) = nodes.get(part.node) else { continue };
                 let part_world = placed * top_inverse * node.world;
                 let mut add = |instance: EvaluatedInstance, instances: &mut Vec<EvaluatedInstance>| {
+                    // Under a Cloner or a source of no size there is nothing to show.
+                    if !instance.world.is_finite() {
+                        return;
+                    }
                     if let Some(b) = instance.bounds.filter(|b| !b.is_empty()) {
                         let b = b.transformed(&(inverse * instance.world));
                         bounds = Some(bounds.map_or(b, |all| all.union(b)));
@@ -2407,7 +2456,7 @@ fn build_instances(
                 }),
         );
         final_ranges.push((owner, from..finals.len()));
-        nodes[at].bounds = bounds;
+        nodes[at].bounds = bounds.filter(|b| b.min.is_finite() && b.max.is_finite());
     }
     if !nested.is_empty() {
         instances.retain(|clone| !nested.contains(&clone.owner));
@@ -2478,6 +2527,114 @@ fn animate(scene: &Scene, nodes: &mut [EvaluatedNode], frame: f64, stack: &mut V
         node.world = stack.last().map_or(local, |&(_, parent)| parent * local);
         stack.push((node.depth, node.world));
     }
+}
+
+/// The curve of the last path read, in world space.
+#[derive(Debug, Default)]
+struct Riding {
+    points: Vec<Vec3>,
+    lengths: Vec<f32>,
+    /// The objects the last update put on their path.
+    riders: Vec<NodeId>,
+}
+
+/// Puts every object with an Along Path tag on its spline (in pre-order, so
+/// a moved parent's children follow it, and a spline inside a moved object is
+/// read where it went when that object is above). The object keeps its scale
+/// and, unless the tag turns it along the path, its rotation. A missing
+/// spline, one without a length and one inside the object itself change
+/// nothing.
+fn apply_paths(
+    scene: &Scene,
+    frame: f64,
+    nodes: &mut [EvaluatedNode],
+    curves: &HashMap<CurveId, CurveHandle>,
+    index: &mut HashMap<NodeId, usize>,
+    stack: &mut Vec<(u32, Mat4)>,
+    Riding {
+        points,
+        lengths,
+        riders,
+    }: &mut Riding,
+) {
+    index.clear();
+    index.extend(nodes.iter().enumerate().map(|(i, n)| (n.id, i)));
+    stack.clear();
+    // The path in `points`: its spline, where that was, and whether it closes
+    // (objects in a row on one path read it once).
+    let mut read: Option<(NodeId, Mat4, bool)> = None;
+    for i in 0..nodes.len() {
+        let depth = nodes[i].depth;
+        while stack.last().is_some_and(|&(d, _)| d >= depth) {
+            stack.pop();
+        }
+        if let Some(&(_, correction)) = stack.last() {
+            nodes[i].world = correction * nodes[i].world;
+        }
+        let id = nodes[i].id;
+        let Some(data) = scene.get(id).map(|n| &n.data) else {
+            continue;
+        };
+        // A layer with Animation off shows its objects unanimated.
+        let path = if scene.animates(id) {
+            data.along_path_at(frame)
+        } else {
+            data.tags.along_path().copied()
+        };
+        let Some((path, spline)) = path.and_then(|p| Some((p, p.spline?))) else {
+            continue;
+        };
+        if is_within(scene, spline, id) {
+            continue;
+        }
+        let shown = index.get(&spline).map(|&s| &nodes[s]);
+        let place = shown.map_or_else(|| scene.world_matrix_at(spline, frame), |n| n.world);
+        let closed = match read {
+            Some((from, at, closed)) if from == spline && at == place => closed,
+            _ => {
+                read = None;
+                let Some(closed) = path_into(scene, frame, (shown, curves), spline, Mat4::IDENTITY, points) else {
+                    continue;
+                };
+                cloner::curve_lengths(points, closed, lengths);
+                read = Some((spline, place, closed));
+                closed
+            }
+        };
+        let Some((point, tangent)) = grid4d_geom::path::path_point(points, closed, lengths, path.share()) else {
+            continue;
+        };
+        let old = nodes[i].world;
+        let turn = path
+            .tangential
+            .then(|| grid4d_geom::path::path_rotation(tangent, path.axis, path.up))
+            .flatten();
+        let mut new = match turn {
+            Some(rotation) => {
+                let (scale, _, _) = old.to_scale_rotation_translation();
+                Mat4::from_scale_rotation_translation(scale, rotation, point)
+            }
+            None => old,
+        };
+        new.w_axis = point.extend(1.0);
+        if old.determinant().abs() > f32::EPSILON {
+            stack.push((depth, new * old.inverse()));
+        }
+        nodes[i].world = new;
+        riders.push(id);
+    }
+}
+
+/// Whether `id` is `outer` or below it.
+fn is_within(scene: &Scene, id: NodeId, outer: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(current) = at {
+        if current == outer {
+            return true;
+        }
+        at = scene.get(current).and_then(grid4d_scene::Node::parent);
+    }
+    false
 }
 
 /// Turns every object with a Target tag towards its target (in pre-order, so a
@@ -2690,6 +2847,9 @@ fn expand_instance(
     }
     let Some(&r) = index.get(&reference) else { return };
     let placement = into * nodes[at].world * nodes[r].world.inverse();
+    if !placement.is_finite() {
+        return; // An object of no size has no shape to repeat.
+    }
     stack.push(id);
     let depth = nodes[r].depth;
     let mut m = r;
@@ -3335,6 +3495,186 @@ mod tests {
             doc.scene.world_matrix(camera),
             "a hidden target changes nothing"
         );
+    }
+
+    /// A straight path 400 cm long from the origin along +X, its points
+    /// unevenly spaced.
+    fn straight_path() -> Node {
+        let points = [0.0, 10.0, 20.0, 400.0].map(|x| Vec3::new(x, 0.0, 0.0)).to_vec();
+        let spline = grid4d_geom::spline::Spline::new(grid4d_geom::spline::SplineType::Linear, points, false);
+        Node::new(
+            "Path",
+            ObjectKind::Spline {
+                spline: SplineHandle::new(spline),
+                interpolation: grid4d_geom::spline::Interpolation::default(),
+                components: Components::default(),
+            },
+        )
+    }
+
+    fn world_of(eval: &EvaluatedScene, id: NodeId) -> Mat4 {
+        eval.nodes().iter().find(|n| n.id == id).unwrap().world
+    }
+
+    fn place_of(eval: &EvaluatedScene, id: NodeId) -> Vec3 {
+        world_of(eval, id).w_axis.truncate()
+    }
+
+    #[test]
+    fn a_camera_rides_its_path_and_the_document_stays_as_it_was() {
+        use grid4d_scene::{AlongPath, Key, Param, Track};
+        let mut doc = Document::new("rails");
+        let path = doc
+            .scene
+            .insert(straight_path().with_position(Vec3::new(0.0, 100.0, 0.0)));
+        let mut camera = Node::new("Cam", ObjectKindTag::Camera.default_kind()).with_position(Vec3::splat(-50.0));
+        camera.data.transform.scale = Vec3::splat(2.0);
+        camera.data.tags = vec![Tag::AlongPath(AlongPath {
+            spline: Some(path),
+            offset: 0.25,
+            ..AlongPath::for_kind(&camera.data.kind)
+        })];
+        camera.data.tracks = vec![Track {
+            param: Param::PathPosition,
+            curve: grid4d_scene::Curve::from_keys([(0.0, 0.0), (10.0, 0.5)].map(|(f, v)| Key {
+                interpolation: grid4d_scene::Interpolation::Linear,
+                ..Key::new(f, v)
+            })),
+        }];
+        let camera = doc.scene.insert(camera);
+        let child = Node::new("Child", ObjectKind::Null).with_position(Vec3::new(0.0, 0.0, -10.0));
+        let child = doc.scene.insert_child(camera, child).unwrap();
+        let before = doc.scene.get(camera).unwrap().data.clone();
+
+        let mut eval = EvaluatedScene::new();
+        for (frame, x) in [(0.0, 100.0), (5.0, 200.0), (7.5, 250.0), (10.0, 300.0)] {
+            eval.set_frame(frame);
+            assert!(eval.update(&doc.scene), "a new frame moves it");
+            let world = world_of(&eval, camera);
+            let at = world.w_axis.truncate();
+            assert!(at.abs_diff_eq(Vec3::new(x, 100.0, 0.0), 1e-2), "frame {frame}: {at}");
+            // It looks (−Z) along the path, upright, at its own scale.
+            assert!(world.transform_vector3(Vec3::NEG_Z).abs_diff_eq(Vec3::X * 2.0, 1e-4));
+            assert!(world.transform_vector3(Vec3::Y).abs_diff_eq(Vec3::Y * 2.0, 1e-4));
+            let ahead = place_of(&eval, child);
+            assert!(
+                ahead.abs_diff_eq(at + Vec3::X * 20.0, 1e-2),
+                "the child follows: {ahead}"
+            );
+        }
+        assert_eq!(doc.scene.get(camera).unwrap().data, before);
+        assert!(eval.on_path(camera) && !eval.on_path(child) && !eval.on_path(path));
+
+        // A moved path takes it along; a hidden one still carries it.
+        doc.scene.get_mut(path).unwrap().data.transform.position.y = 0.0;
+        doc.scene.get_mut(path).unwrap().data.visible_in_editor = false;
+        eval.update(&doc.scene);
+        assert!(place_of(&eval, camera).abs_diff_eq(Vec3::X * 300.0, 1e-2));
+
+        // With a Target tag too: the path places it, the target turns it.
+        let target = doc
+            .scene
+            .insert(Node::new("Target", ObjectKind::Null).with_position(Vec3::new(300.0, 0.0, 500.0)));
+        doc.scene.get_mut(camera).unwrap().data.tags.push(Tag::Target {
+            target: Some(target),
+            up: None,
+            pitch: true,
+        });
+        eval.update(&doc.scene);
+        let world = world_of(&eval, camera);
+        assert!(world.w_axis.truncate().abs_diff_eq(Vec3::X * 300.0, 1e-2));
+        assert!(
+            world
+                .transform_vector3(Vec3::NEG_Z)
+                .normalize()
+                .abs_diff_eq(Vec3::Z, 1e-3)
+        );
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_followed_changes_nothing() {
+        use grid4d_scene::AlongPath;
+        let mut doc = Document::new("no path");
+        let path = doc.scene.insert(straight_path());
+        let null = doc.scene.insert(Node::new("Null", ObjectKind::Null));
+        let cube = Node::new("Cube", ObjectKindTag::Cube.default_kind()).with_position(Vec3::splat(7.0));
+        let cube = doc.scene.insert(cube);
+        let inside = doc.scene.insert_child(cube, straight_path()).unwrap();
+        let mut eval = EvaluatedScene::new();
+        let ride = |doc: &mut Document, spline, tangential| {
+            doc.scene.get_mut(cube).unwrap().data.tags = vec![Tag::AlongPath(AlongPath {
+                spline,
+                position: 1.0,
+                tangential,
+                ..AlongPath::default()
+            })];
+        };
+        for ignored in [None, Some(null), Some(cube), Some(inside)] {
+            ride(&mut doc, ignored, true);
+            eval.update(&doc.scene);
+            assert_eq!(world_of(&eval, cube), doc.scene.world_matrix(cube), "{ignored:?}");
+            assert!(!eval.on_path(cube));
+        }
+        // Tangential off: only its place changes.
+        doc.scene.get_mut(cube).unwrap().data.transform.rotation.y = 0.5;
+        ride(&mut doc, Some(path), false);
+        eval.update(&doc.scene);
+        let (own, riding) = (doc.scene.world_matrix(cube), world_of(&eval, cube));
+        assert_eq!(riding.x_axis, own.x_axis);
+        assert_eq!(riding.z_axis, own.z_axis);
+        assert!(riding.w_axis.truncate().abs_diff_eq(Vec3::X * 400.0, 1e-2));
+        // Its path gone: back where it was.
+        doc.scene.remove(path);
+        eval.update(&doc.scene);
+        assert_eq!(world_of(&eval, cube), doc.scene.world_matrix(cube));
+    }
+
+    #[test]
+    fn lights_cloners_and_paths_ride_too() {
+        use grid4d_scene::AlongPath;
+        let mut doc = Document::new("ride");
+        let rail = doc.scene.insert(straight_path());
+        let riding = |spline, kind: &ObjectKind| {
+            Tag::AlongPath(AlongPath {
+                spline: Some(spline),
+                position: 0.5,
+                ..AlongPath::for_kind(kind)
+            })
+        };
+        let mut light = Node::new("Light", ObjectKind::light([1.0; 3], 1.0));
+        light.data.tags = vec![riding(rail, &light.data.kind)];
+        doc.scene.insert(light);
+        let mut cloner = Node::new("Cloner", ObjectKindTag::Cloner.default_kind());
+        cloner.data.tags = vec![riding(rail, &cloner.data.kind)];
+        let cloner = doc.scene.insert(cloner);
+        doc.scene
+            .insert_child(cloner, Node::new("Clone", ObjectKindTag::Sphere.default_kind()))
+            .unwrap();
+        // A path inside a group that rides, with an object on it below.
+        let mut group = Node::new("Group", ObjectKind::Null);
+        group.data.tags = vec![riding(rail, &group.data.kind)];
+        let group = doc.scene.insert(group);
+        let carried = doc.scene.insert_child(group, straight_path()).unwrap();
+        let mut cube = Node::new("Cube", ObjectKindTag::Cube.default_kind());
+        cube.data.tags = vec![riding(carried, &cube.data.kind)];
+        let cube = doc.scene.insert(cube);
+
+        let mut eval = EvaluatedScene::new();
+        eval.update(&doc.scene);
+        let [light] = eval.lights() else { panic!("one light") };
+        assert!(light.position.abs_diff_eq(Vec3::X * 200.0, 1e-2));
+        assert!(light.direction.abs_diff_eq(Vec3::X, 1e-4), "it shines along the path");
+        assert!(!eval.instances().is_empty());
+        let mut own = EvaluatedScene::new();
+        doc.scene.get_mut(cloner).unwrap().data.tags.clear();
+        own.update(&doc.scene);
+        let moved = world_of(&eval, cloner) * world_of(&own, cloner).inverse();
+        for (a, b) in eval.instances().iter().zip(own.instances()) {
+            assert!(a.world.abs_diff_eq(moved * b.world, 1e-2), "every clone moved along");
+        }
+        // The group turned +Z along X, so its path runs along −Z from (200, 0, 0).
+        let at = place_of(&eval, cube);
+        assert!(at.abs_diff_eq(Vec3::new(200.0, 0.0, -200.0), 1e-2), "{at}");
     }
 
     #[test]
@@ -5925,6 +6265,62 @@ mod tests {
         eval.update(&doc.scene);
         let again: Vec<_> = eval.instances().iter().map(|c| c.drawable.map(|d| d.key)).collect();
         assert_eq!(keys, again, "moving the Fracture cuts nothing again");
+    }
+
+    #[test]
+    fn a_delayed_clone_comes_back_from_no_size() {
+        use std::sync::Arc;
+
+        use grid4d_geom::effector::Effector;
+        use grid4d_scene::{Axis, EffectorType, Key, Param, Track};
+        // A Cloner growing from nothing to full size over ten frames, turned by
+        // 90°, under a Delay of its scale and rotation.
+        let mut doc = Document::new("no size");
+        let mut kind = ObjectKind::new_effector(EffectorType::Delay(grid4d_geom::follow::Follow::default()));
+        if let ObjectKind::Effector { effector, .. } = &mut kind {
+            *effector = Effector {
+                use_position: false,
+                use_scale: true,
+                use_rotation: true,
+                ..Effector::plain()
+            };
+        }
+        let delay = doc.scene.insert(Node::new("Delay", kind));
+        let mut cloner = Node::new(
+            "Cloner",
+            ObjectKind::Cloner {
+                cloner: cloner::Cloner::default(),
+                object: None,
+                effectors: vec![delay],
+            },
+        )
+        .with_transform(grid4d_scene::Transform::default().with_rotation_deg(Vec3::new(90.0, 0.0, 0.0)));
+        for axis in [Axis::X, Axis::Y, Axis::Z] {
+            cloner.data.tracks.push(Track {
+                param: Param::Scale(axis),
+                curve: grid4d_scene::Curve::from_keys([Key::new(0.0, 0.0), Key::new(10.0, 1.0)]),
+            });
+        }
+        let turned = cloner.data.transform.matrix();
+        let cloner = doc.scene.insert(cloner);
+        doc.scene
+            .insert_child(cloner, Node::new("Cube", ObjectKindTag::Cube.default_kind()))
+            .unwrap();
+        let mut history = Arc::new(crate::History::new(0));
+        crate::History::step_to(&mut history, 60, &doc.scene, &mut EvaluatedScene::new());
+        for frame in 0..=60 {
+            let mut eval = EvaluatedScene::new();
+            eval.set_history(Some(Arc::clone(&history)));
+            eval.set_frame(f64::from(frame));
+            eval.update(&doc.scene);
+            // Nothing at no size, then all three, for good.
+            assert_eq!(eval.instances().len(), if frame == 0 { 0 } else { 3 }, "frame {frame}");
+            assert!(eval.instances().iter().all(|c| c.world.is_finite()), "frame {frame}");
+            if frame == 60 {
+                let world = eval.instances()[0].world;
+                assert!(world.abs_diff_eq(turned, 1e-2), "{world}");
+            }
+        }
     }
 
     #[test]

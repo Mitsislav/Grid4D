@@ -17,7 +17,13 @@
 > *Flip Z* because the reference application is left-handed while glTF is
 > right-handed; Grid4D is right-handed, so nothing flips).
 >
-> Covers implementation-plan steps **5.1** (import) and **5.2** (export).
+> Animation (read 2026-12-22): the glTF 2.0 specification, sections 3.11
+> (animations: channels, samplers, targets, accessor types, clamping outside the
+> keys) and appendix C (step, linear, spherical linear and cubic spline
+> interpolation).
+>
+> Covers implementation-plan steps **5.1** (import), **5.2** (export) and
+> **20.6** (animation).
 
 ## Purpose
 
@@ -62,7 +68,7 @@ None yet (an import dialog with Scale and toggles is *later*). Fixed choices:
   - a node with a mesh *and* a camera or light keeps the mesh; the other becomes a
     child at the same place;
   - a node without content → a Null; empty names → the kind's label.
-- **Not read (later):** animation, skins, morph targets, Draco/meshopt
+- **Not read (later):** skins, morph targets, Draco/meshopt
   compression, sparse accessors beyond what the reader supports; occlusion
   pictures, `KHR_texture_transform` rotation, second UV sets (materials and
   textures: 15.8, below).
@@ -98,9 +104,63 @@ None yet (an import dialog with Scale and toggles is *later*). Fixed choices:
 - **Round trip:** importing an exported file gives back the hierarchy, names,
   transforms, cameras and lights, and every mesh as a polygon object with the same
   points (triangulated, welded).
-- **Not written (later):** animation, an export dialog (scale, visible objects
+- **Not written (later):** an export dialog (scale, visible objects
   only, selection only); pictures in formats other than PNG and JPEG
   (materials and textures: 15.8, below).
+
+## Animation (20.6)
+
+glTF animates a node's translation, rotation (a quaternion) and scale, each by
+keys at times in seconds with one interpolation for all of them: step, linear or
+a cubic spline with tangents. Grid4D animates each axis on its own, rotation as
+HPB angles, on frames.
+
+### Out
+
+- An export writes **one animation**, *Animation*, with whatever moves between
+  the document's first and last frame; the first frame is time 0. A document in
+  which nothing moves gets none. OBJ has no animation.
+- **Exact** where glTF can say the same: Position and Scale whose keys are all
+  Step, or all Linear or Spline with handles a third of the way to the next key
+  (what Auto tangents are). Keys that only one axis has are added to the others
+  without changing their curves; keys outside the range are cut at its ends.
+- **Sampled** at every frame where it cannot: rotation (except when all its keys
+  are Step), Spline handles of other lengths, Step mixed with other
+  interpolations, and whatever is not placed by its own keys: Target and Along
+  Path tags, simulated objects, and the clones of Cloners, Text Clones,
+  Fractures and Instances. Samples that lie on the straight line (the arc, for
+  rotation) between their neighbours are left out: within 0.001 cm, 0.02° and
+  0.001 % of scale.
+- A property that never changes gets no channel.
+- The objects themselves are written as they stand at the **current frame**,
+  so a program that ignores animation shows that frame.
+- A layer whose Animation switch is off does not move, as in the viewport.
+- An object with a Target tag inside one that is stretched unevenly is only
+  approximate: position, rotation and scale cannot say it exactly.
+- **Not written:** animated parameters, colours, deformers and anything else
+  that changes a shape (the shape is the current frame's); clones that appear or
+  vanish (a clone that is hidden at a frame stays where it was).
+
+### In
+
+- The file's first animation becomes keys, and every later one that moves none
+  of the same objects (some programs write one per object). Others — a second
+  clip for the same character — are left out. Morph weights are ignored.
+- **Frame rate.** glTF has none. A Grid4D export notes its own in the
+  animation's `extras` (`fps`). File ▸ Open: that one, else the first of 30, 24, 25, 60, 50, 48, 120 and 15
+  at which every key falls on a whole frame, else 30; the range goes from 0 to
+  the last key. File ▸ Merge: the document's own rate and range; time 0 is its
+  first frame, and keys past the range stay there.
+- **Keys on whole frames stay the file's keys**: Step, Linear, and Spline with
+  the file's tangents (Auto where Auto gives the same curve). When a property has
+  keys between frames, it is sampled at every whole frame and thinned as above,
+  so that it keeps its timing.
+- **Rotation** becomes HPB angles that never jump by a turn. Between two keys
+  where turning the angles evenly strays by more than 0.1° from the file's
+  arc, keys are added on the frames in between.
+- An axis that never changes gets no track: its value goes to the object.
+- Broken data — times or values that are not finite, counts that do not match,
+  wrong types — is an error like any other.
 
 ## As built (15.8a, materials and textures)
 
@@ -148,6 +208,9 @@ None yet (an import dialog with Scale and toggles is *later*). Fixed choices:
 | Open accepting glTF | `file::open_path` (by extension) and the dialog's filters |
 | Export: `Objects` → `.glb` / `.gltf` + `.bin` (`export_gltf(objects, path)`, `gltf_document(objects, buffer_uri)`, `glb_bytes(objects)`) | `grid4d-io` (`gltf_export.rs`; JSON written with `serde_json`, meshes triangulated by `grid4d_geom::Triangulator`) |
 | Baking primitives and generators into polygon objects for export | `ui/file.rs::exportable` (uses `grid4d_eval::editable_mesh` / `generator_mesh`; `grid4d-io` stays independent of evaluation) |
+| Curves ⇄ channels: exact or sampled, thinning, HPB angles, frame rates | `grid4d-io` (`motion.rs`) |
+| `Objects::time` (rate and range of the tracks), `Objects::samples` (`Samples`: an object's places at every frame), `import(path, into)` | `grid4d-io` (`import.rs`) |
+| Sampling tags, simulation and clones | `ui/file.rs::{exportable_with, samples}`, `current_state::{clone_parts, clone_worlds}` |
 | File ▸ Export… | `EditorCommand::Export`, `FileDialogs::pick_export` |
 
 ## Acceptance criteria
@@ -174,6 +237,20 @@ Export:
 - [x] N-gons become *n* − 2 triangles; normals follow the smoothing; UVs are kept.
 - [x] Non-finite numbers are refused; File ▸ Export changes nothing in the document
       and a failed export shows an alert.
+
+Animation (20.6):
+
+- [x] Position and Scale keys (Step, Linear, Spline with Auto tangents) come back
+      from a `.glb` as the same curves; rotation within 0.1° at every frame.
+- [x] A full turn, a turn past 180° between keys and a pass through ±90° of
+      pitch keep their way round.
+- [x] Target, Along Path, simulated objects and clones move in the file as in the
+      viewport.
+- [x] A 24 fps file opens at 24 fps; merged into a 30 fps document it keeps its
+      timing; Merge stays one undo step.
+- [x] An independent reader plays an exported file as the viewport does, and the
+      Khronos validator finds no errors.
+- [x] Broken animation data gives errors, never panics.
 
 The phase's acceptance also names the Khronos sample models (Box, Duck, …). They
 are not in the repository (downloading them needs a decision on test assets);

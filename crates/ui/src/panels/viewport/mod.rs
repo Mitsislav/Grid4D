@@ -33,7 +33,9 @@ use grid4d_scene::{
     Aabb, Components, Document, NodeData, NodeId, ObjectKind, ObjectKindTag, Scene, Tags, Transform, WalkItem,
 };
 
-use self::{frame_time::Part, gizmo::GizmoGeometry, gizmo::GizmoState, gpu_view::GpuView, select_tools::Gesture};
+use self::{
+    frame_time::Part, gizmo::GizmoGeometry, gizmo::GizmoState, gizmo::Placed, gpu_view::GpuView, select_tools::Gesture,
+};
 use crate::i18n::{key, tr, trf};
 use crate::{
     EditorCommand, EditorState, SelectMode, Selection, Tool,
@@ -485,6 +487,14 @@ impl ViewportPanel {
         self.camera = OrbitCamera::default();
     }
 
+    /// Forgets the object View 1 looked through: its document is gone.
+    pub fn unlink_camera(&mut self) {
+        self.linked = None;
+        self.synced = None;
+        self.editor_camera = None;
+        self.camera_edit = None;
+    }
+
     /// Gives every view the preferred shading and grid, axis and HUD
     /// (Preferences ▸ Views); the rest of each view's settings stay.
     pub fn apply_defaults(&mut self, defaults: &crate::preferences::ViewDefaults) {
@@ -508,12 +518,23 @@ impl ViewportPanel {
 
     pub fn frame_scene(&mut self, scene: &Scene) {
         let shown = self.evaluated_bounds();
+        let riding = self.riding(scene);
         let mut bounds = Aabb::EMPTY;
         scene.walk(&mut self.walk_stack, |id, node, world, _| {
-            bounds = bounds.union(framing_bounds(&shown, id, node, world));
+            bounds = bounds.union(framing_bounds(&shown, id, node, riding.get(&id).unwrap_or(world)));
             true
         });
         self.frame_bounds(bounds);
+    }
+
+    /// Where the objects a path moves are shown.
+    fn riding(&self, scene: &Scene) -> HashMap<NodeId, Mat4> {
+        self.evaluated
+            .nodes()
+            .iter()
+            .filter(|n| rides(scene, Some(n.id)))
+            .map(|n| (n.id, n.world))
+            .collect()
     }
 
     /// Each evaluated node's world bounds: what was built for it this frame (a
@@ -534,6 +555,7 @@ impl ViewportPanel {
             return;
         }
         let shown = self.evaluated_bounds();
+        let riding = self.riding(scene);
         let mut bounds = Aabb::EMPTY;
         let mut selected_depth: Option<u32> = None;
         scene.walk(&mut self.walk_stack, |id, node, world, depth| {
@@ -544,7 +566,7 @@ impl ViewportPanel {
                 selected_depth = Some(depth);
             }
             if selected_depth.is_some() {
-                bounds = bounds.union(framing_bounds(&shown, id, node, world));
+                bounds = bounds.union(framing_bounds(&shown, id, node, riding.get(&id).unwrap_or(world)));
             }
             true
         });
@@ -813,9 +835,13 @@ impl ViewportPanel {
         // Built once per frame (after navigation moved the camera) and shared by
         // interaction and painting; rebuilt only if a drag just moved the object.
         let keying = crate::keys::Keying::of(doc, editor);
+        if rides(&doc.scene, editor.selection.active()) {
+            self.evaluate(doc); // where the path has it at this frame
+        }
         let mut gizmo_geo = GizmoGeometry::new(
             &doc.scene,
             self.offsets_shown(editor).as_ref(),
+            self.placed(doc, editor),
             editor,
             &self.camera,
             rect,
@@ -855,6 +881,7 @@ impl ViewportPanel {
                 gizmo_geo = GizmoGeometry::new(
                     &doc.scene,
                     self.offsets_shown(editor).as_ref(),
+                    self.placed(doc, editor),
                     editor,
                     &self.camera,
                     rect,
@@ -1077,6 +1104,7 @@ impl ViewportPanel {
                 own = GizmoGeometry::new(
                     &doc.scene,
                     self.offsets_shown(editor).as_ref(),
+                    self.placed(doc, editor),
                     editor,
                     &self.camera,
                     rect,
@@ -1109,6 +1137,12 @@ impl ViewportPanel {
         self.evaluated.set_field_preview(self.field_preview);
         self.evaluated.update(&doc.scene);
         self.times.add(Part::Evaluation, start);
+    }
+
+    /// Where the active object is shown when a path moves it.
+    fn placed(&self, doc: &Document, editor: &EditorState) -> Option<Placed> {
+        let id = editor.selection.active().filter(|&id| rides(&doc.scene, Some(id)))?;
+        Placed::of(&self.evaluated, &doc.scene, id, f64::from(doc.time.frame()))
     }
 
     /// The active object's deformed mesh when a Point Offsets deformer edits
@@ -1328,7 +1362,11 @@ impl ViewportPanel {
         self.synced = Some(self.camera);
         let Some(node) = doc.scene.get(id) else { return };
         let protection = node.data.tags.protection();
-        if protection.position || protection.rotation {
+        let placed = rides(&doc.scene, Some(id))
+            .then(|| Placed::of(&self.evaluated, &doc.scene, id, f64::from(doc.time.frame())))
+            .flatten();
+        // On a path only its turn is its own, and that only without Tangential.
+        if protection.position || protection.rotation || placed.is_some_and(|p| p.turned) {
             return; // the next frame follows the object again
         }
         if self.camera_edit.as_ref().is_none_or(|(edited, _)| *edited != id) {
@@ -1336,10 +1374,15 @@ impl ViewportPanel {
             self.camera_edit = Some((id, node.data.clone()));
         }
         let keying = crate::keys::Keying::of(doc, editor);
-        let parent = doc.scene.parent_world_matrix_at(id, keying.frame);
+        let parent = placed.map_or_else(
+            || doc.scene.parent_world_matrix_at(id, keying.frame),
+            |p| p.parent_world,
+        );
         let local = Transform::from_matrix(&(parent.inverse() * self.camera.eye_matrix()));
         let mut shown = node.data.transform_at(keying.frame);
-        shown.position = local.position;
+        if !placed.is_some_and(|p| p.on_path) {
+            shown.position = local.position;
+        }
         // Continuous angles (no jump from 180° to −180°), as with the gizmo.
         for i in 0..3 {
             let d = local.rotation[i] - shown.rotation[i];
@@ -1940,6 +1983,13 @@ fn looks_through_the_view(doc: &Document) -> bool {
         })
     })
 }
+/// Whether `id` or an object above it has an Along Path tag that names a path.
+fn rides(scene: &Scene, id: Option<NodeId>) -> bool {
+    std::iter::successors(id, |&at| scene.get(at)?.parent())
+        .filter_map(|at| scene.get(at))
+        .any(|node| node.data.tags.along_path().is_some_and(|path| path.spline.is_some()))
+}
+
 #[cfg(test)]
 mod tests {
     use egui::{Event, Modifiers, RawInput, Vec2, vec2};
@@ -2412,6 +2462,7 @@ mod tests {
             let geo = GizmoGeometry::new(
                 &self.doc.scene,
                 None,
+                None,
                 &self.editor,
                 &self.viewport.camera,
                 self.viewport.view_rect,
@@ -2472,6 +2523,7 @@ mod tests {
             GizmoGeometry::new(
                 &h.doc.scene,
                 None,
+                None,
                 &editor,
                 &h.viewport.camera,
                 h.viewport.view_rect,
@@ -2491,6 +2543,7 @@ mod tests {
         let cube = h.editor.selection.active().unwrap();
         let geo = GizmoGeometry::new(
             &h.doc.scene,
+            None,
             None,
             &h.editor,
             &h.viewport.camera,
@@ -2731,6 +2784,7 @@ mod tests {
         h.frame(vec![]);
         let geo = GizmoGeometry::new(
             &h.doc.scene,
+            None,
             None,
             &h.editor,
             &h.viewport.camera,
@@ -3001,6 +3055,7 @@ mod tests {
         h.frame(vec![]);
         let geo = GizmoGeometry::new(
             &h.doc.scene,
+            None,
             None,
             &h.editor,
             &h.viewport.camera,
@@ -3905,6 +3960,7 @@ mod tests {
         let geo = GizmoGeometry::new(
             &h.doc.scene,
             None,
+            None,
             &h.editor,
             &h.viewport.camera,
             h.viewport.view_rect,
@@ -4357,5 +4413,111 @@ mod tests {
         };
         assert_eq!(moved.spline().points[26], corner + Vec3::Y * 30.0);
         assert_eq!(moved.spline().points[0], lattice.spline().points[0], "others stay");
+    }
+
+    /// Puts `id` on a new circle, at 30 % of it.
+    fn put_on_path(h: &mut Harness, id: NodeId, tangential: bool) {
+        let path = h
+            .doc
+            .scene
+            .insert(grid4d_scene::Node::new("Path", ObjectKindTag::Circle.default_kind()));
+        let node = h.doc.scene.get_mut(id).unwrap();
+        let tag = grid4d_scene::AlongPath {
+            spline: Some(path),
+            position: 0.3,
+            tangential,
+            ..grid4d_scene::AlongPath::for_kind(&node.data.kind)
+        };
+        node.data.tags.push(grid4d_scene::Tag::AlongPath(tag));
+    }
+
+    fn shown_at(h: &Harness, id: NodeId) -> Mat4 {
+        h.viewport.evaluated.nodes().iter().find(|n| n.id == id).unwrap().world
+    }
+
+    #[test]
+    fn a_view_through_a_camera_on_a_path_stays_on_it() {
+        let mut h = Harness::new();
+        let camera = camera_id(&h);
+        put_on_path(&mut h, camera, true);
+        h.editor.view_camera = Some(camera);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let eye = shown_at(&h, camera).w_axis.truncate();
+        assert!(h.viewport.camera.eye().abs_diff_eq(eye, 1e-2), "at the path's place");
+        let before = h.doc.scene.get(camera).unwrap().data.clone();
+        let steps = h.editor.history.undo_len();
+        orbit(&mut h);
+        assert_eq!(h.doc.scene.get(camera).unwrap().data, before, "the path decides");
+        assert_eq!(h.editor.history.undo_len(), steps);
+
+        // Without Tangential navigating turns it, and only that.
+        let node = h.doc.scene.get_mut(camera).unwrap();
+        for tag in &mut node.data.tags {
+            if let grid4d_scene::Tag::AlongPath(path) = tag {
+                path.tangential = false;
+            }
+        }
+        h.frame(vec![]);
+        orbit(&mut h);
+        let after = h.doc.scene.get(camera).unwrap().data.transform;
+        assert_eq!(after.position, before.transform.position);
+        assert_ne!(after.rotation, before.transform.rotation);
+        h.frame(vec![]);
+        assert!(h.viewport.camera.eye().abs_diff_eq(eye, 1e-2), "still on the path");
+    }
+
+    #[test]
+    fn the_gizmo_knows_an_object_on_a_path() {
+        let mut h = Harness::new();
+        h.frame(vec![]);
+        let cube = h.editor.selection.active().unwrap();
+        put_on_path(&mut h, cube, true);
+        let child = h
+            .doc
+            .scene
+            .insert_child(
+                cube,
+                grid4d_scene::Node::new("Child", ObjectKindTag::Sphere.default_kind()),
+            )
+            .unwrap();
+        h.frame(vec![]);
+        let gizmo = |h: &mut Harness, id, tool| {
+            h.editor.selection.set_single(id);
+            h.editor.tool = tool;
+            GizmoGeometry::new(
+                &h.doc.scene,
+                None,
+                h.viewport.placed(&h.doc, &h.editor),
+                &h.editor,
+                &h.viewport.camera,
+                h.viewport.view_rect,
+                0.0,
+            )
+        };
+        assert!(gizmo(&mut h, cube, Tool::Move).is_none(), "the path places it");
+        assert!(gizmo(&mut h, cube, Tool::Rotate).is_none(), "and turns it");
+        let at = shown_at(&h, cube).w_axis.truncate();
+        let scale = gizmo(&mut h, cube, Tool::Scale).expect("its scale is its own");
+        assert!(scale.origin.abs_diff_eq(at, 1e-2));
+
+        // Framing finds it there.
+        h.editor.commands.push(EditorCommand::FrameSelected);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        assert!(h.viewport.camera.target.distance(at) < 60.0, "framed at {at}");
+
+        // Below it, the gizmo is where the object shows, and drags follow it.
+        let geo = gizmo(&mut h, child, Tool::Move).expect("free below");
+        let start = shown_at(&h, child).w_axis.truncate();
+        assert!(geo.origin.abs_diff_eq(start, 1e-2));
+        let (from, dir) = geo.handle_for_test(1).unwrap();
+        h.drag(from, from + dir * 60.0);
+        h.frame(vec![]);
+        let moved = shown_at(&h, child).w_axis.truncate() - start;
+        assert!(moved.length() > 1.0, "{moved}");
+        let axis = shown_at(&h, child).y_axis.truncate().normalize();
+        assert!(moved.normalize().dot(axis) > 0.999, "along its own axis: {moved}");
+        assert_eq!(h.editor.history.undo_label(), Some("Move"));
     }
 }

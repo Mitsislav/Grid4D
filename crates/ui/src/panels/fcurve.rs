@@ -8,21 +8,20 @@
 //! `EditorCommand::EditCurveKeys`.
 
 use egui::{
-    Align2, Color32, CornerRadius, DragValue, FontId, PointerButton, Pos2, Rect, Response, RichText, ScrollArea, Sense,
-    Shape, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
+    Align2, CornerRadius, DragValue, FontId, PointerButton, Pos2, Rect, Response, RichText, ScrollArea, Sense, Shape,
+    Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use grid4d_scene::{
-    Curve, Document, Interpolation, NodeData, NodeId, ObjectKind, ObjectParam, Param, ParamUnit, SceneEdit,
-    TangentPreset, Tangents,
+    Curve, Document, Interpolation, NodeData, NodeId, ObjectKind, ObjectParam, Param, ParamUnit, SceneEdit, Tangents,
 };
 
 use crate::i18n::{key, tr, trf};
 use crate::{
     CurveKey, EditorCommand, EditorState, FrameCurves,
-    keys::CurveOp,
+    keys::{curve_of, key_exists, track_order},
     live_edit::{LiveEdit, interaction_ongoing},
     theme::{metrics, palette as p},
-    widgets::header_row,
+    widgets::{header_row, key_menus, param_color},
 };
 
 /// Default height of the panel.
@@ -44,6 +43,7 @@ fn display_scale(data: Option<&NodeData>, param: Param) -> f64 {
         Param::Position(_) | Param::Scale(_) => 1.0,
         Param::Object(p @ ObjectParam::Plugin(_)) => data.map_or(1.0, |d| plugin_scale(&d.kind, p)),
         Param::Object(p) => p.unit().display_scale(),
+        Param::PathPosition => ParamUnit::Fraction.display_scale(),
     }
 }
 
@@ -69,37 +69,6 @@ fn plugin_scale(kind: &ObjectKind, param: ObjectParam) -> f64 {
 /// [`display_scale`] of `node`'s `param`.
 fn scale_of(doc: &Document, node: NodeId, param: Param) -> f64 {
     display_scale(doc.scene.get(node).map(|n| &n.data), param)
-}
-
-fn color(param: Param) -> Color32 {
-    let axis = match param {
-        Param::Position(a) | Param::Rotation(a) | Param::Scale(a) => a,
-        Param::Object(param) => return p().param_curves[param.index() % p().param_curves.len()],
-    };
-    let base = p().axis[axis.index()];
-    match param {
-        // Lighter / darker shades keep the channels apart.
-        Param::Rotation(_) => base.lerp_to_gamma(Color32::WHITE, 0.35),
-        Param::Scale(_) => base.lerp_to_gamma(Color32::BLACK, 0.3),
-        Param::Position(_) | Param::Object(_) => base,
-    }
-}
-
-/// `data`'s animated parameters in the order the editor lists them: the
-/// transform first, then the object's own in Attribute Manager order, then any
-/// others it has tracks for.
-fn track_order(data: &NodeData) -> Vec<Param> {
-    let mut order: Vec<Param> = Param::TRANSFORM
-        .into_iter()
-        .chain(data.kind.params().into_iter().map(Param::Object))
-        .filter(|&param| data.tracks.iter().any(|t| t.param == param))
-        .collect();
-    for track in &data.tracks {
-        if !order.contains(&track.param) {
-            order.push(track.param);
-        }
-    }
-    order
 }
 
 /// Which side of a key a tangent handle is on.
@@ -686,33 +655,8 @@ impl FCurvePanel {
         response.context_menu(|ui| {
             let any = !editor.curves.keys.is_empty();
             ui.add_enabled_ui(any, |ui| {
-                ui.menu_button(tr("Interpolation"), |ui| {
-                    for interpolation in Interpolation::ALL {
-                        if ui.button(tr(interpolation.label())).clicked() {
-                            editor.commands.push(EditorCommand::EditCurveKeys {
-                                op: CurveOp::Interpolation(interpolation),
-                            });
-                            ui.close();
-                        }
-                    }
-                });
-                ui.menu_button(tr("Tangents"), |ui| {
-                    for preset in TangentPreset::ALL {
-                        if ui.button(tr(preset.label())).clicked() {
-                            editor.commands.push(EditorCommand::EditCurveKeys {
-                                op: CurveOp::Tangents(preset),
-                            });
-                            ui.close();
-                        }
-                    }
-                });
-                if ui
-                    .add(egui::Button::new(tr("Delete Keys")).shortcut_text("Delete"))
-                    .clicked()
-                {
-                    editor
-                        .commands
-                        .push(EditorCommand::EditCurveKeys { op: CurveOp::Delete });
+                if let Some(op) = key_menus(ui) {
+                    editor.commands.push(EditorCommand::EditCurveKeys { op });
                     ui.close();
                 }
             });
@@ -794,7 +738,7 @@ impl FCurvePanel {
                 continue;
             };
             let k = scale_of(doc, s.node, s.param);
-            let colour = color(s.param);
+            let colour = param_color(s.param);
             // Before the first and after the last key: the held value, dimmed.
             let dim = Stroke::new(1.0, colour.gamma_multiply(0.45));
             let (y0, y1) = (
@@ -880,20 +824,6 @@ fn shown_tracks(doc: &Document, editor: &EditorState) -> Vec<Shown> {
         }
     }
     shown
-}
-
-fn curve_of(doc: &Document, node: NodeId, param: Param) -> Option<&Curve> {
-    doc.scene
-        .get(node)?
-        .data
-        .tracks
-        .iter()
-        .find(|t| t.param == param)
-        .map(|t| &t.curve)
-}
-
-fn key_exists(doc: &Document, key: CurveKey) -> bool {
-    curve_of(doc, key.node, key.param).is_some_and(|c| c.key_at(key.frame).is_some())
 }
 
 /// The ends of key `i`'s handles (frame, display value) on the sides where a
@@ -1022,7 +952,7 @@ fn track_list(ui: &mut Ui, rect: Rect, doc: &Document, editor: &mut EditorState)
                             ui.painter().rect_filled(row, CornerRadius::same(2), p().bg_hover);
                         }
                         let swatch = Rect::from_center_size(pos2(row.left() + 14.0, row.center().y), vec2(10.0, 3.0));
-                        ui.painter().rect_filled(swatch, CornerRadius::ZERO, color(param));
+                        ui.painter().rect_filled(swatch, CornerRadius::ZERO, param_color(param));
                         ui.painter().text(
                             pos2(row.left() + 26.0, row.center().y),
                             Align2::LEFT_CENTER,
@@ -1055,6 +985,7 @@ mod tests {
     use grid4d_scene::{Axis, Interpolation, Param, Tangents};
 
     use super::*;
+    use crate::keys::CurveOp;
 
     const PX: Param = Param::Position(Axis::X);
 
@@ -1317,5 +1248,6 @@ mod tests {
         );
         assert!((display_scale(None, Param::Object(ObjectParam::EndRotation)) - 57.29578).abs() < 1e-3);
         assert_eq!(display_scale(None, Param::Object(ObjectParam::EndGrowth)), 100.0);
+        assert_eq!(display_scale(None, Param::PathPosition), 100.0);
     }
 }

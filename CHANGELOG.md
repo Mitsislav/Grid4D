@@ -7,6 +7,59 @@ may grow in a minor version and change only in a major one.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-23
+
+Animation and movies: open a starter scene, time it to a sound, move things
+along paths, arrange every key in one place and render a movie file. The
+[illustrated walkthrough](docs/manual.md#108-a-ten-second-title-step-by-step)
+makes a ten-second title from start to finish.
+
+### Added
+
+- Render an animation to a movie: MP4 (AV1) to watch and share, or MOV
+  (Motion JPEG) to edit. Choose it in Render Settings ▸ Save ▸ Format, with
+  a Movie Quality. A stopped render still leaves a movie that plays, and the
+  Render Queue writes movies too.
+- The Dope Sheet: the keys of every animated object in one panel. Select keys
+  across objects, move, copy, scale, reverse, paste and delete them together,
+  each as one undo step. In a layout you arranged yourself, open it from the
+  Window menu.
+- The Along Path tag moves an object along a spline by one animated Position:
+  cameras on rails, cars on roads. It can turn the object along the path, go
+  round a closed spline, and work together with a Target tag.
+- Sound: add a WAV, AIFF, MP3, FLAC or Ogg Vorbis file to a document (Animate ▸
+  Sound, or drop it on the window). Its waveform shows under the ruler of the
+  timeline and the Dope Sheet, it plays with the animation and while you drag
+  the playhead, and movies carry it.
+- Animation in glTF files. Export writes how objects move — their Position,
+  Scale and Rotation keys, Target and Along Path tags, simulated objects and
+  clones — and Open and Merge bring a file's keys in.
+- Five starter scenes in **File ▸ New from Example**: an animated title, a
+  product turntable, a camera on rails, a looping grid and a wall of blocks.
+  Each moves, and renders to a movie as it is.
+- Render presets: Quick Test, HD, Vertical and Square set the size and the
+  quality of a render in one step (Render ▸ Render Preset, or Presets in the
+  Render Settings).
+- The timeline zooms with the wheel and pans with the middle button; **H** over
+  it shows the whole range.
+
+### Changed
+
+- Building on Linux needs the ALSA development package (`libasound2-dev`).
+- Exported models (glTF and OBJ) show animated objects and objects with a Target
+  tag as they are at the current frame.
+- **Tab** over the timeline goes to the Dope Sheet, then to the F-Curve editor.
+- Documents are saved as `.g4d` version 9. Files of every earlier version
+  open as before; Grid4D 1.5 and older cannot open version 9 files.
+
+### Fixed
+
+- Text Clones and Fractures were exported without their letters and pieces.
+- Opening a document while looking through a camera could link the view to an
+  object of the new document and move it.
+- Clones shrunk to nothing disappeared for good under a Delay effector, and
+  made renders very slow.
+
 ## [1.5.1] - 2026-12-16
 
 A security update for 1.5.0, which brought sculpting and painting.

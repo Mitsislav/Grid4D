@@ -88,11 +88,19 @@ pub const TABLE: &[(&str, &str)] = &[
     ("Shift+R", key("Render to Picture Viewer")),
     ("Ctrl+R / Esc", key("Render View / clear it")),
     ("Ctrl+Enter", key("Run the script (in the Script Manager's editor)")),
-    ("Tab", key("Timeline / F-Curve tab (pointer over the timeline)")),
+    (
+        "Tab",
+        key("Timeline / Dope Sheet / F-Curve tab (pointer over one of them)"),
+    ),
     (
         "H / S",
         key("Frame all curves / the selected keys (pointer over the F-Curve graph)"),
     ),
+    (
+        "H / S",
+        key("Show all keys / the selected keys (pointer over the Dope Sheet; H also over the Timeline)"),
+    ),
+    ("Ctrl+C / Ctrl+V", key("Copy / paste keys (in the Dope Sheet)")),
     (
         "H / S",
         key("Frame all UVs / the selection (pointer over the UV Editor)"),
@@ -185,13 +193,14 @@ impl Chord {
     }
 }
 
-/// Tab over the bottom panel switches between the Timeline and the F-Curve
-/// editor. egui would move keyboard focus to the next widget on Tab, so the key
+/// Tab over the bottom panel goes round the Timeline, the Dope Sheet and the
+/// F-Curve editor. egui would move keyboard focus to the next widget on Tab, so the key
 /// is taken out of the input before egui sees it (call from
 /// `eframe::App::raw_input_hook`). Nothing happens while a widget has focus.
 pub fn take_tab(ctx: &egui::Context, editor: &mut EditorState, input: &mut egui::RawInput) {
     let other = match editor.panes.hovered {
-        Some(Pane::Timeline) => Pane::FCurve,
+        Some(Pane::Timeline) => Pane::DopeSheet,
+        Some(Pane::DopeSheet) => Pane::FCurve,
         Some(Pane::FCurve) => Pane::Timeline,
         _ => return,
     };
@@ -286,11 +295,17 @@ pub fn handle(ctx: &egui::Context, doc: &mut Document, editor: &mut EditorState)
                 }
             }
             // Over the F-Curve graph, H and S frame the curves; over the UV
-            // Editor, the UVs.
+            // Editor, the UVs; over the Dope Sheet and the Timeline, the keys.
             let curves = editor.panes.is_shown(Pane::FCurve) && editor.curves.hovered;
             let uvs = editor.panes.is_shown(Pane::UvEditor) && editor.panes.hovered == Some(Pane::UvEditor);
+            let over = |pane| editor.panes.is_shown(pane) && editor.panes.hovered == Some(pane);
+            let (dope, timeline) = (over(Pane::DopeSheet), over(Pane::Timeline));
             if i.key_pressed(Key::H) {
-                if curves {
+                if dope {
+                    editor.dope.frame = Some(FrameCurves::All);
+                } else if timeline {
+                    editor.time_view.reset();
+                } else if curves {
                     editor.curves.frame = Some(FrameCurves::All);
                 } else if uvs {
                     editor.uv_frame = Some(FrameCurves::All);
@@ -300,6 +315,9 @@ pub fn handle(ctx: &egui::Context, doc: &mut Document, editor: &mut EditorState)
             }
             if curves && i.key_pressed(Key::S) {
                 editor.curves.frame = Some(FrameCurves::Selected);
+            }
+            if dope && i.key_pressed(Key::S) {
+                editor.dope.frame = Some(FrameCurves::Selected);
             }
             if uvs && i.key_pressed(Key::S) {
                 editor.uv_frame = Some(FrameCurves::Selected);
@@ -314,8 +332,8 @@ pub fn handle(ctx: &egui::Context, doc: &mut Document, editor: &mut EditorState)
                 editor.commands.push(EditorCommand::ToggleParentGenerator);
             }
             if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
-                // After a click in the timeline's key strip or the F-Curve graph,
-                // Delete removes keys; in the Material Manager, the material.
+                // After a click in the timeline's key strip, the Dope Sheet or the
+                // F-Curve graph, Delete removes keys; in the Material Manager, the material.
                 let shown = |pane| editor.panes.is_shown(pane);
                 let material = editor
                     .materials
@@ -324,6 +342,10 @@ pub fn handle(ctx: &egui::Context, doc: &mut Document, editor: &mut EditorState)
                 let command = if shown(Pane::FCurve) && editor.curves.focused && !editor.curves.keys.is_empty() {
                     EditorCommand::EditCurveKeys {
                         op: crate::keys::CurveOp::Delete,
+                    }
+                } else if shown(Pane::DopeSheet) && editor.dope.focused && !editor.dope.keys.is_empty() {
+                    EditorCommand::EditDopeKeys {
+                        op: crate::keys::DopeOp::Curve(crate::keys::CurveOp::Delete),
                     }
                 } else if shown(Pane::Timeline) && editor.keys.focused && !editor.keys.frames.is_empty() {
                     EditorCommand::DeleteKeys
@@ -412,7 +434,11 @@ pub fn handle(ctx: &egui::Context, doc: &mut Document, editor: &mut EditorState)
         if backspace && i.modifiers.alt && !i.modifiers.command && !i.modifiers.shift {
             editor.commands.push(EditorCommand::MeltSelected);
         }
-        if i.modifiers.command && i.key_pressed(Key::A) {
+        // Over the Dope Sheet, Ctrl+A selects keys.
+        let dope = editor.panes.is_shown(Pane::DopeSheet) && editor.panes.hovered == Some(Pane::DopeSheet);
+        if i.modifiers.command && i.key_pressed(Key::A) && dope {
+            editor.dope.select_all = Some(!i.modifiers.shift);
+        } else if i.modifiers.command && i.key_pressed(Key::A) {
             editor.commands.push(if i.modifiers.shift {
                 EditorCommand::DeselectAll
             } else {
@@ -851,8 +877,14 @@ mod tests {
         assert_eq!(input.events.len(), 2, "left for egui");
         editor.panes.hovered = Some(Pane::Timeline);
         take_tab(&ctx, &mut editor, &mut input);
-        assert_eq!(editor.panes.show, Some(Pane::FCurve));
+        assert_eq!(editor.panes.show, Some(Pane::DopeSheet));
         assert!(input.events.is_empty(), "taken out");
+        for (over, next) in [(Pane::DopeSheet, Pane::FCurve), (Pane::FCurve, Pane::Timeline)] {
+            editor.panes.hovered = Some(over);
+            input.events = vec![tab(true)];
+            take_tab(&ctx, &mut editor, &mut input);
+            assert_eq!(editor.panes.show, Some(next));
+        }
     }
 
     #[test]

@@ -1,9 +1,9 @@
 //! File-level tests: the golden fixture pins the on-disk format, older fixtures
 //! must keep loading, and save/load go through the real filesystem.
 //!
-//! Grid4D 1.5 freezes demo_v8.g4d and full_v8.g4d alongside versions
-//! 1 through 7. Format changes require a new version and its own fixtures.
-//! GRID4D_UPDATE_FIXTURES applies only to the current writer.
+//! Versions 1 through 9 are frozen (version 9 with Grid4D 1.6), their fixtures
+//! never regenerated. Format changes require a new version and its own
+//! fixtures; GRID4D_UPDATE_FIXTURES=1 applies only to the current writer.
 //!
 //! The golden archive is compared entry by entry, decompressed: the compressed
 //! bytes may legitimately change with the deflate library.
@@ -25,9 +25,13 @@ use grid4d_scene::{
 use grid4d_scene::{Channel, ColorSpace, Texture, TextureSlot, TextureSource};
 
 /// Written by the current format version (an archive).
-const GOLDEN: &str = "tests/fixtures/demo_v8.g4d";
+const GOLDEN: &str = "tests/fixtures/demo_v9.g4d";
 /// Everything the current version can hold (see `full_document`).
-const FULL: &str = "tests/fixtures/full_v8.g4d";
+const FULL: &str = "tests/fixtures/full_v9.g4d";
+/// `golden_document` as Grid4D 1.5 wrote it (format version 8, frozen).
+const DEMO_V8: &str = "tests/fixtures/demo_v8.g4d";
+/// Everything version 8 can hold (see `full_v8_document`), frozen with 1.5.
+const FULL_V8: &str = "tests/fixtures/full_v8.g4d";
 /// `golden_document` as Grid4D 1.4 wrote it (format version 7, frozen).
 const DEMO_V7: &str = "tests/fixtures/demo_v7.g4d";
 /// Everything version 7 can hold (see `full_v7_document`), frozen with 1.4.
@@ -166,8 +170,46 @@ const VERSION_7_KINDS: [ObjectKindTag; 26] = [
     ObjectKindTag::DelayEffector,
 ];
 
-/// Extend this document as Phase 19 adds data.
+/// Everything a version 9 file can hold: version 8's, and what Phase 20
+/// adds — movies as the render's format with their quality (20.2), an
+/// object on a path (20.4). Extend this document as Phase 20 adds data.
 fn full_document() -> (Document, SimulationCache) {
+    let (mut doc, cache) = full_v8_document();
+    doc.render.format = grid4d_scene::ImageFormat::Mp4;
+    doc.render.movie_quality = 60;
+    // 20.4: a camera on rails, its Position keyed.
+    let rail = doc
+        .scene
+        .insert(Node::new("Rail", ObjectKindTag::Circle.default_kind()));
+    let mut rider = Node::new("On Rails", ObjectKindTag::Camera.default_kind());
+    rider.data.tags = vec![Tag::AlongPath(grid4d_scene::AlongPath {
+        spline: Some(rail),
+        position: 0.5,
+        offset: -0.125,
+        tangential: false,
+        axis: grid4d_geom::deformers::AxisDirection::MinusZ,
+        up: grid4d_geom::deformers::AxisDirection::PlusX,
+    })];
+    rider.data.tracks = vec![Track {
+        param: Param::PathPosition,
+        curve: Curve::from_keys([Key::new(0.0, 0.0), Key::new(90.0, 2.0)]),
+    }];
+    doc.scene.insert(rider);
+    // 20.5: a sound inside the file (its bytes are only kept here).
+    doc.sound = Some(grid4d_scene::Sound {
+        source: TextureSource::Embedded {
+            file_name: "Beat.WAV".to_owned(),
+            bytes: b"RIFF beat".as_slice().into(),
+        },
+        start: -12,
+        volume: 80,
+    });
+    (doc, cache)
+}
+
+/// Everything a version 8 file can hold: version 7's, and what Phase 19
+/// added.
+fn full_v8_document() -> (Document, SimulationCache) {
     let (mut doc, cache) = full_v7_document();
     let (id, n) = doc
         .scene
@@ -1260,7 +1302,7 @@ fn assert_same_entries(bytes: &[u8], fixture: &[u8]) {
 }
 
 #[test]
-fn everything_version_8_holds_matches_its_golden_file_and_round_trips() {
+fn everything_version_9_holds_matches_its_golden_file_and_round_trips() {
     let (doc, cache) = full_document();
     let bytes = grid4d_io::to_bytes_with_cache(&doc, Some(&cache)).unwrap();
     let path = fixture_path(FULL);
@@ -1270,7 +1312,7 @@ fn everything_version_8_holds_matches_its_golden_file_and_round_trips() {
     let fixture = fs::read(&path).unwrap();
     assert_same_entries(&bytes, &fixture);
     let json = String::from_utf8(entries(&fixture)[0].1.clone()).unwrap();
-    assert!(json.contains("\"version\": 8"), "the current fixture is version 8");
+    assert!(json.contains("\"version\": 9"), "the current fixture is version 9");
     for kind in ObjectKindTag::ALL {
         let name = format!("\"name\": \"{}\"", kind.label());
         assert!(json.contains(&name), "{name} is in the fixture");
@@ -1282,6 +1324,30 @@ fn everything_version_8_holds_matches_its_golden_file_and_round_trips() {
     assert_eq!(loaded.takes.ids().len(), 2);
     let again = grid4d_io::to_bytes_with_cache(&loaded, back.as_ref()).unwrap();
     assert_same_entries(&again, &fixture);
+}
+
+#[test]
+fn everything_version_8_held_still_loads_the_same() {
+    // As for version 7 below.
+    let fixture = fs::read(fixture_path(FULL_V8)).unwrap();
+    let (loaded, cache) = grid4d_io::from_bytes_with_cache(&fixture).unwrap();
+    let (doc, expected_cache) = full_v8_document();
+    assert_same_entries(
+        &grid4d_io::to_bytes_with_cache(&loaded, cache.as_ref()).unwrap(),
+        &grid4d_io::to_bytes_with_cache(&doc, Some(&expected_cache)).unwrap(),
+    );
+    let json = String::from_utf8(entries(&fixture)[0].1.clone()).unwrap();
+    assert!(json.contains("\"version\": 8"), "the frozen file is version 8");
+}
+
+#[test]
+fn the_version_8_golden_file_still_loads_the_same() {
+    let doc = grid4d_io::load(&fixture_path(DEMO_V8)).unwrap();
+    assert_eq!(outline(&doc), DEMO_OUTLINE.map(|(d, n)| (d, n.to_owned())));
+    assert_same_entries(
+        &grid4d_io::to_bytes(&doc).unwrap(),
+        &grid4d_io::to_bytes(&golden_document()).unwrap(),
+    );
 }
 
 #[test]

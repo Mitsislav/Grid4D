@@ -5,6 +5,7 @@
 //! [`NodeData::tags`]: crate::NodeData::tags
 
 use glam::{Affine2, Mat4, Vec2, Vec3};
+use grid4d_geom::deformers::AxisDirection;
 pub use grid4d_geom::uv::Projection;
 
 use crate::{MaterialId, NodeId, Sculpt, Transform};
@@ -39,6 +40,9 @@ pub enum Tag {
         up: Option<NodeId>,
         pitch: bool,
     },
+    /// Puts the object on a spline (step 20.4,
+    /// `docs/reference/tag-along-path.md`).
+    AlongPath(AlongPath),
     /// Links a material to the object (and its children without their own)
     /// and says how it lies on the surface. An object may carry several:
     /// later ones lie over earlier ones.
@@ -54,6 +58,60 @@ pub enum Tag {
     /// `docs/reference/mograph-cloner-2.md`): effectors' Clone Selection
     /// layers name it.
     CloneSelection(CloneSelection),
+}
+
+/// An Along Path tag's settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlongPath {
+    /// The object whose curve is the path.
+    pub spline: Option<NodeId>,
+    /// Where on the path, as a share of its length (1 = 100 %); animatable
+    /// ([`Param::PathPosition`](crate::Param::PathPosition)). Beyond 0 – 1 a
+    /// closed path goes round and an open one stops at its ends.
+    pub position: f32,
+    /// Added to `position`.
+    pub offset: f32,
+    /// Turns the object along the path.
+    pub tangential: bool,
+    /// The object's own axis that points along the path.
+    pub axis: AxisDirection,
+    /// The world direction the object's top leans towards.
+    pub up: AxisDirection,
+}
+
+impl Default for AlongPath {
+    fn default() -> Self {
+        Self {
+            spline: None,
+            position: 0.0,
+            offset: 0.0,
+            tangential: true,
+            axis: AxisDirection::PlusZ,
+            up: AxisDirection::PlusY,
+        }
+    }
+}
+
+impl AlongPath {
+    /// The settings a new tag gets on an object of `kind`: cameras and lights
+    /// look along −Z, everything else goes forward along +Z.
+    #[must_use]
+    pub fn for_kind(kind: &crate::ObjectKind) -> Self {
+        let axis = match kind {
+            crate::ObjectKind::Camera { .. } | crate::ObjectKind::Light { .. } => AxisDirection::MinusZ,
+            _ => AxisDirection::PlusZ,
+        };
+        Self {
+            axis,
+            ..Self::default()
+        }
+    }
+
+    /// The share of the path's length the object is at.
+    #[must_use]
+    pub fn share(&self) -> f32 {
+        self.position + self.offset
+    }
 }
 
 /// A Clone Selection tag's settings.
@@ -186,6 +244,7 @@ pub enum TagKind {
     Phong,
     Protection,
     Target,
+    AlongPath,
     Material,
     Dynamics,
     VertexMap,
@@ -195,10 +254,11 @@ pub enum TagKind {
 }
 
 impl TagKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Phong,
         Self::Protection,
         Self::Target,
+        Self::AlongPath,
         Self::Material,
         Self::Dynamics,
         Self::VertexMap,
@@ -222,6 +282,7 @@ impl TagKind {
             Self::Phong => "Phong",
             Self::Protection => "Protection",
             Self::Target => "Target",
+            Self::AlongPath => "Along Path",
             Self::Material => "Material",
             Self::Dynamics => "Rigid Body",
             Self::VertexMap => "Vertex Map",
@@ -250,6 +311,7 @@ impl TagKind {
                 up: None,
                 pitch: true,
             },
+            Self::AlongPath => Tag::AlongPath(AlongPath::default()),
             Self::Material => Tag::Material(MaterialTag::new(None)),
             Self::Dynamics => Tag::Dynamics(crate::Body::rigid()),
             Self::VertexMap => Tag::VertexMap(VertexMap {
@@ -273,6 +335,7 @@ impl Tag {
             Self::Phong { .. } => TagKind::Phong,
             Self::Protection { .. } => TagKind::Protection,
             Self::Target { .. } => TagKind::Target,
+            Self::AlongPath(_) => TagKind::AlongPath,
             Self::Material(_) => TagKind::Material,
             Self::Dynamics(_) => TagKind::Dynamics,
             Self::VertexMap(_) => TagKind::VertexMap,
@@ -436,6 +499,9 @@ pub trait Tags {
     fn protection(&self) -> Protection;
     /// Its Target tag, if that names a target.
     fn aim(&self) -> Option<Aim>;
+    /// Its Along Path tag's settings, a path named or not (Position without
+    /// animation: see [`NodeData::along_path_at`](crate::NodeData::along_path_at)).
+    fn along_path(&self) -> Option<&AlongPath>;
     /// The index of its tag of `kind`, if it has one.
     fn tag_index(&self, kind: TagKind) -> Option<usize>;
     /// The material it shows: its last Material tag's that links one.
@@ -472,6 +538,7 @@ impl Tags for [Tag] {
                 Tag::Protection { .. }
                 | Tag::Target { .. }
                 | Tag::Material(_)
+                | Tag::AlongPath(_)
                 | Tag::Dynamics(_)
                 | Tag::VertexColour(_)
                 | Tag::VertexMap(_)
@@ -504,6 +571,7 @@ impl Tags for [Tag] {
             Tag::Phong { .. }
             | Tag::Target { .. }
             | Tag::Material(_)
+            | Tag::AlongPath(_)
             | Tag::Dynamics(_)
             | Tag::VertexColour(_)
             | Tag::VertexMap(_)
@@ -518,11 +586,19 @@ impl Tags for [Tag] {
             Tag::Phong { .. }
             | Tag::Protection { .. }
             | Tag::Material(_)
+            | Tag::AlongPath(_)
             | Tag::Dynamics(_)
             | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
             | Tag::CloneSelection(_) => None,
+        })
+    }
+
+    fn along_path(&self) -> Option<&AlongPath> {
+        self.iter().find_map(|tag| match tag {
+            Tag::AlongPath(path) => Some(path),
+            _ => None,
         })
     }
 
@@ -540,6 +616,7 @@ impl Tags for [Tag] {
             Tag::Phong { .. }
             | Tag::Protection { .. }
             | Tag::Target { .. }
+            | Tag::AlongPath(_)
             | Tag::Dynamics(_)
             | Tag::VertexColour(_)
             | Tag::VertexMap(_)
@@ -575,6 +652,7 @@ impl Tags for [Tag] {
             Tag::Phong { .. }
             | Tag::Protection { .. }
             | Tag::Target { .. }
+            | Tag::AlongPath(_)
             | Tag::Dynamics(_)
             | Tag::VertexColour(_)
             | Tag::VertexMap(_)

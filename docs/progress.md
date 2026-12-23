@@ -12,11 +12,11 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 19 — Sculpting and painting (v1.5), 2026-12-13 to 2026-12-16 |
-| Last release | 1.5.1, tag `v1.5.1` (2026-12-16), a library security update for 1.5.0 |
-| Current step | 19.9 — illustrated walkthrough, acceptance tests and v8 freeze. R12 and R13 remain open |
-| Next implementation | Phase 20 — Characters and animation 2 (v1.6) |
-| Tests | 1205 workspace tests passed, 31 ignored. Native GPU checks ran separately. Clippy and rustfmt clean. |
+| Current phase | 20 — Animation and movies (v1.6), from 2026-12-22 |
+| Last release | 1.5.1, tag `v1.5.1` (2026-12-16), a library security update for 1.5.0. 1.6.0 is prepared, not tagged yet |
+| Current step | 20.8 — manual, acceptance and Grid4D 1.6: Phase 20 is complete. R12 and R13 remain open |
+| Next implementation | Phase 21 — GPU rendering (v1.7) |
+| Tests | 1313 workspace tests passed, 44 ignored. Of the ignored checks, the viewport timings and the title's picture ran for 20.8. Clippy, rustfmt and `cargo deny` clean. |
 
 ---
 
@@ -4153,6 +4153,195 @@ risks R5 – R8 go with it.
   systems before tagging.
 - Run `cargo deny check` to the end before tagging a release. The Release
   workflow does not wait for CI.
+
+## Phase 20 — Animation and movies (from 2026-12-22)
+
+The phases after 1.5 were put in a new order on 2026-12-22: what lets an
+artist finish and share a film comes first, GPU rendering next, characters
+after them ([plan](IMPLEMENTATION_PLAN.md)).
+
+**20.1 — The plan and `.g4d` version 9 (2026-12-22)**
+
+- `v9.rs` reads and writes. `v8.rs` lists what version 9 adds, dropped or
+  refused in version 8 files. The v8 fixtures stay as 1.5 wrote them.
+- The AV1 encoder was measured before choosing it. At 1280 × 720 on 16
+  threads one tile took 0.8 to 2 s per frame, 16 tiles 0.17 to 0.34 s.
+  Movies use up to 16 tiles at speed 8.
+
+**20.2 — Movies (2026-12-22)**
+
+- **Files.** `grid4d_io::MovieWriter` encodes AV1 with `rav1e` or JPEG with
+  the `image` crate, and writes the MP4 and MOV boxes itself. The file has a
+  temporary name until it is complete.
+- **Renders.** The render's worker adds each frame and completes the movie
+  when it ends. Stop and quit leave a file that plays. A new render of the
+  same file waits for the stopped one.
+- **Render Queue.** A job that cannot write its movie is an Error. As
+  *Stopped* it would have been picked up again and again.
+- **Level.** The encoder wrote level 31, "no limits", which a hardware
+  decoder may refuse. The writer now names the level that fits the size and
+  the frame rate.
+- **Licences.** `rav1e` names `libfuzzer-sys` (NCSA) for its own fuzzing
+  builds. `deny.toml` and `about.toml` allow it for that crate alone. The
+  loader's fuzz target still builds with it.
+- **Checked** with ffprobe and ffmpeg: size, frame count, duration, colours
+  and level, decoded without a warning. The MP4 played in a Chromium browser.
+  Not checked: hardware players, QuickTime and editing programs.
+
+**20.3 — The dope sheet (2026-12-22)**
+
+- **Pane.** `panels/dope_sheet.rs`: rows for all objects, each object and
+  each track. They are listed again only when the scene, the selection
+  or the folding changes, and only those in view are drawn.
+- **Keys.** `keys.rs` has the operations both the drags and the commands use:
+  `Retime` (move, copy, scale), `KeyClipboard` and `DopeOp`. Selected keys are
+  a hash set. `Curve::scale_keys` scales the tangents too, and a negative
+  factor mirrors them.
+- **Shared frames.** The timeline and the Dope Sheet use one `TimeView`, so
+  the timeline gained zoom and pan.
+- **Clipboard.** egui sends no Paste event when the system clipboard has no
+  text. Copying keys therefore writes a short line there as well.
+- **Speed.** In a development build with 1,000 objects and 90,000 selected
+  keys a frame takes 2.3 ms, 0.06 ms with none selected.
+- **Not checked:** the pane by hand in the app window. The interface tests
+  drive it with pointer events, and the pictures were rendered off screen.
+
+**20.4 — Along Path (2026-12-22)**
+
+- **The tag.** `Tag::AlongPath` puts its object on a spline at evaluation
+  (`apply_paths`, after animation and before the Target tag). The document's
+  transform never changes. `Param::PathPosition` is the first animatable
+  number that belongs to a tag; deleting the tag deletes its track.
+- **Direction.** `grid4d_geom::path` blends the directions of a sampled
+  curve's pieces, so a camera does not turn in steps; corners over 45° stay.
+- **Where an object shows.** The gizmo, the views' cameras, framing, export and
+  Current State to Object read places from the document. They now ask the
+  evaluated scene when a path moves the object or one above it.
+- **Colliders.** The simulation moved animated colliders by the document's
+  transforms, so one on a path would have jumped off it. When a collider rides
+  a path the scene is evaluated at each sub-step, and the path is part of what
+  the simulation's cache depends on.
+- **Not checked:** the tag by hand in the app window. The interface tests set
+  it with typed values, and the pictures were rendered off screen.
+
+**20.5 — Sound (2026-12-22)**
+
+- **The spike.** `symphonia` reads the five formats, `cpal` opens the system's
+  device. AAC needs a licensed encoder and Opus has none in safe Rust, so an
+  MP4 carries FLAC, written by our own encoder (`io/src/flac.rs`), and a MOV
+  plain samples.
+- **The timeline leads.** Each frame the editor says which second should be
+  heard. The voice plays on by itself between frames, jumps when it is off
+  by more than 0.08 s, always through a 5 ms fade, and goes silent when the editor
+  says nothing for 0.3 s.
+- **A panic in a decoder.** A damaged WAV made `symphonia` overflow in a debug
+  build. Decoding catches it and reports a damaged file, and the crash
+  reporter leaves that thread alone.
+- **A device takes 0.9 s to open** on the reference machine, so a thread of
+  its own does it. It rests after 5 s of silence.
+- **Movies fail early.** A missing or unreadable sound stops the render before
+  its first frame instead of leaving a long render silent.
+- **Checked:** 91 frames with a beat every half second, starting at frame
+  10, rendered to both formats. ffmpeg reads the same samples from the two. A
+  browser plays the MP4 to its end, and the beats lie at 0.333 s, 0.833 s and so
+  on, as set. Windows opens the MOV with its picture and sound. The real
+  device opened and played for two seconds, far below hearing.
+- **Not checked:** listening to playback in the app window, a sound device on
+  macOS and Linux, and unplugging one while it plays.
+- **Building on Linux** needs `libasound2-dev` now: in the workflows,
+  `README.md` and `CONTRIBUTING.md`.
+
+**20.6 — glTF animation (2026-12-22)**
+
+- **Two kinds of keys.** Grid4D animates each axis with HPB angles; glTF a whole
+  position, quaternion or scale. Position and Scale go out exactly (Step, Linear,
+  Spline with Auto-length handles; keys of one axis are added to the others
+  without bending them). Rotation, tags, simulation and clones are sampled at every
+  frame, and samples on a straight line are dropped.
+- **Angles that do not jump.** A quaternion has two sets of angles, each up to whole
+  turns. The importer takes the nearest to the key before, keeps the bank at
+  ±90° of pitch, and adds keys where turning evenly would leave the file's arc.
+- **Frame rate.** glTF has none: keys at 0, 0.5 and 1 s fit 30 fps as well as 24. An
+  export notes its own rate in the animation's extras; for other files the
+  first usual rate that fits every key is used.
+- **Found on the way:** an exported object stood at its base transform instead
+  of where its keys put it at the current frame, Target tags were ignored, and
+  Text Clones and Fractures were written empty. All fixed, for OBJ too.
+- **A limit:** a camera with a Target tag inside an unevenly stretched parent
+  is sheared in the viewport, which glTF cannot hold.
+- **Checked:** a scene with a dolly, an aimed camera, a ball on a path, falling boxes
+  and clones and an Instance, compared with the viewport's evaluation at all 61
+  frames after a trip through a `.glb`. three.js plays the same file within
+  0.04 cm, and the Khronos validator finds no errors or warnings.
+- **Not checked:** a file made by another program (the importer's tests write
+  theirs by hand from the specification), and an export in Blender.
+
+**20.7 — Starter scenes and render presets (2026-12-23)**
+
+- **Five scenes, built in code** (`ui/src/examples.rs`), so there is nothing to
+  install, link or migrate: Animated Title, Product Turntable, Camera on Rails,
+  Looping Grid, Wall of Blocks. File ▸ New from Example opens one untitled, seen
+  through its camera, with the object to change first selected.
+- **Render presets**: Quick Test, HD, Vertical and Square change the size and the
+  sampling only, as one undo step (Render ▸ Render Preset; Presets in the
+  Render Settings).
+- **Quality of the scenes as they open:** at 1080 lines and the quality of a new
+  document one frame took about 50 – 75 s here, so a four-second movie took
+  hours. They open at 720 lines with 8 – 32 samples: 6 – 10 s a frame, hard to
+  tell apart from the slow ones.
+- **Found by looking at the pictures: the title was empty.** Its letters start at
+  scale 0. The turn of such a matrix is not a number, a Delay effector carried
+  that on for ever, and the renderer spent 50 s a frame on triangles without a
+  place. `effector::placement_parts` now takes placements apart (no size: no
+  turn, the one before or the other one's counts), for the Delay, blends, Look
+  At, Along Spline and simulated clones. Clones under a Cloner scaled to 0, and
+  Instances of objects of no size, are not shown at all.
+- **Found by a test:** the view's link to a camera outlived its document. After
+  File ▸ New or Open it could reach an object with the same id in the next
+  document and move it. Every replaced document now ends the link.
+- **Checked:** frames across each scene rendered and looked at, one frame of
+  each at both qualities, and the interface with each scene open (the title was
+  cut off in the narrower view: its lens is wider now); the menus clicked in the
+  interface tests; Looping Grid saved and rendered to its MP4 (Quick Test,
+  90 frames, 3.0 s of AV1). In the viewport the scenes take 0.8 – 4.6 ms a frame
+  on the reference machine (`tests/budget.rs`).
+- **Not checked:** the other four scenes as whole movies, and the program itself
+  on screen (the pictures come from the headless interface).
+
+**20.8 — The manual, acceptance and Grid4D 1.6 (2026-12-23)**
+
+- **Acceptance** (`crates/ui/tests/acceptance_20.rs`): one run through the
+  editor's commands makes the plan's ten-second title. The example with other
+  words, twelve letters of their own, a sound whose beats are found in its
+  waveform, the letters' keys moved onto a beat in one undo step, the camera on
+  a circle by its Position, a ten-second MP4 with its sound, a playable half
+  when stopped, the letters moving the same in a glTF file, everything undone,
+  redone, saved and opened again. Both golden files of versions 3 – 8 open.
+- **Manual:** §10.8 walks through the same title. Its first draft said Ctrl+A in
+  the Dope Sheet; the picture showed that this takes the camera's keys too, so
+  the steps turn on Selected Objects Only first. §24 no longer lists things
+  that have been there since 1.4 (fields, Honeycomb, Point Offsets, pasting
+  keys).
+- **`.g4d` version 9 is frozen**, with its two golden files.
+- **Found by looking at the movie:** the first full-size render was a correct
+  file of the wrong thing. The camera went round the back of the set: a circle
+  on the floor has its front at 75 %, not 25 %. The manual had the same numbers.
+  The test had asked only for a picture that is not black; now it asks for the
+  camera in front and the pale letters in the last frame. A small render first
+  (`GRID4D_ACCEPTANCE_HEIGHT=270`, a minute and a half) shows such a mistake
+  before the long one.
+- **The movie:** 1920 × 1080, 300 frames at 4 samples in 20 minutes on the
+  reference laptop, with other work running; 10.0 s of AV1 with its FLAC sound,
+  2 MB. It decodes without errors and plays with its sound in a Chromium
+  browser, no frame dropped.
+- **Budget** ([20.8](performance.md#animation-and-movies-grid4d-16-step-208)): the
+  first timings were twice as slow because the laptop was on battery. Plugged
+  in, 1.5.1 and 1.6 measured in turns are equal.
+- **The release program** started, opened the title, drew it on the graphics
+  card and closed cleanly. In a low Timeline there is no room for the waveform,
+  so the manual says to drag its edge up.
+- **Not checked:** the glTF file in another program, the macOS and Linux
+  packages on real machines, and listening to the movie by ear.
 
 ---
 

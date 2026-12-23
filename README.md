@@ -51,7 +51,12 @@ Direct3D 12 or Metal (any from the last decade).
   in layers with blend modes, steering effectors, deformers and Vertex
   Maps.
 - **Animation** — keys on positions and on object parameters, Autokeying,
-  the timeline and an F-Curve editor.
+  the timeline, an F-Curve editor and a Dope Sheet with the keys of every
+  object; objects and cameras that ride a spline; a sound with its waveform
+  under the frames.
+  [Make a ten-second title](docs/manual.md#108-a-ten-second-title-step-by-step).
+- **Starter scenes** — an animated title, a product turntable, a camera on
+  rails, a looping grid and a wall of blocks, ready to change and render.
 - **Simulation** — rigid and collider bodies on objects and on clones,
   cached and saved with the document.
 - **Materials and UVs** — one principled material with pictures on every
@@ -63,12 +68,12 @@ Direct3D 12 or Metal (any from the last decade).
   path tracer with area lights, a sky and HDR surroundings, light linking,
   depth of field and motion blur, subsurface scattering and displacement,
   adaptive sampling and a denoiser; an interactive Render View, a render
-  region, a Picture Viewer, a Render Queue, and stills and animations to PNG
-  or OpenEXR with render passes.
+  region, a Picture Viewer, a Render Queue, stills and animations to PNG or
+  OpenEXR with render passes, and movies with sound (MP4, MOV).
 - **Workspace** — dockable layouts, Layers, Takes, Preferences, Dark /
   Darker / Light themes, English and Greek.
 - **Files** — the documented `.g4d` format; glTF 2.0 and OBJ import and
-  export, with materials and pictures.
+  export, with materials and pictures, glTF with object animation too.
 - **Extending** — scripts in [Rhai](https://rhai.rs) with a Script Manager;
   plugins written in Rust.
 - **Peace of mind** — undo for every change, autosave with recovery after a
@@ -83,15 +88,15 @@ Direct3D 12 or Metal (any from the last decade).
 - [The `.g4d` file format](docs/FILE_FORMAT.md), so other programs can read
   and write it.
 - [Changelog](CHANGELOG.md) and the [plan](docs/IMPLEMENTATION_PLAN.md),
-  including what comes after 1.5.
+  including what comes after 1.6.
 - [Architecture](docs/ARCHITECTURE.md) — how the code is organised, for
   contributors; [performance](docs/performance.md) — what is measured.
 
 ## Building from source
 
 You need Rust **1.95 or newer** (`rustup update stable`); on Windows also the
-MSVC build tools, on Linux the usual X11 / Wayland development packages
-(`libxkbcommon-dev`, `libwayland-dev`, `libx11-dev` …). Then:
+MSVC build tools, on Linux the usual X11 / Wayland and ALSA development
+packages (`libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, `libasound2-dev` …). Then:
 
 ```bash
 cargo run --release

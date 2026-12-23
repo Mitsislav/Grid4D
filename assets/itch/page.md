@@ -37,7 +37,7 @@ hand.
 > weighted normals; splines drawn with the Pen, Spline Booleans, and
 > surfaces made from splines: Extrude, Lathe, Sweep, Loft and 3D text.
 >
-> **Sculpt and paint** (new in 1.5) — work in layers with thirteen
+> **Sculpt and paint** — work in layers with thirteen
 > brushes, mirror your strokes and protect details with a mask. Bake
 > normal and displacement maps, paint colours directly on the model
 > and brush on weights to control how it bends.
@@ -52,8 +52,14 @@ hand.
 > Smooth, Explode and Point Offsets deformers — all live and
 > non-destructive.
 >
-> **Animate** — keyframes on positions and on object parameters, Autokeying, an
-> F-curve editor, and rigid-body dynamics on objects and on clones.
+> **Animate and make movies** (new in 1.6) — render straight to a movie file:
+> MP4 to watch and share, MOV for editing. Add a sound, see its beats under the
+> timeline and time your keys to them in the Dope Sheet, which shows every
+> animated object at once. Send cameras and objects along a spline. Start from
+> five ready scenes: an animated title, a product turntable, a camera on rails,
+> a looping grid and a wall of blocks. Plus keyframes on positions and object
+> parameters, Autokeying, an F-curve editor, and rigid-body dynamics on objects
+> and on clones.
 >
 > **Materials and UVs** — pictures on every channel of a material
 > (colour, roughness, metallic, normal and bump, emission, cut-outs, glass,
@@ -69,9 +75,9 @@ hand.
 > occlusion, up to four views.
 >
 > **Work your way** — dockable layouts, Layers and Takes, Dark / Darker / Light
-> themes, English or Greek, glTF 2.0 and OBJ import and export with materials and
-> pictures, Rhai scripts with
-> a Script Manager, plugins written in Rust, autosave and crash recovery.
+> themes, English or Greek, glTF 2.0 (with animation) and OBJ import and export
+> with materials and pictures, Rhai scripts with a Script Manager, plugins
+> written in Rust, autosave and crash recovery.
 >
 > Grid4D is free and stays free: the full source is on GitHub under MIT OR
 > Apache-2.0. Paying here is optional — it simply supports development. Thank
@@ -86,14 +92,15 @@ hand.
 ## Pictures
 
 Ready in this folder: `cover.png` (630 × 500, cropped from the README's
-path-traced render) and five screenshots in `screenshots/`, in the order to
+path-traced render) and six screenshots in `screenshots/`, in the order to
 upload them:
 
 1. `1-workspace.png` — the Standard layout with the README's showcase scene;
 2. `2-path-traced.png` — the same scene through the path tracer;
 3. `3-cloner-effectors.png` — a Cloner moved by Plain and Random effectors;
 4. `4-subdivision-surface.png` — a Subdivision Surface and its settings;
-5. `5-four-views.png` — four views of one scene.
+5. `5-four-views.png` — four views of one scene;
+6. `6-dope-sheet.png` — a title timed to a sound in the Dope Sheet (1.6).
 
 ## Wording
 

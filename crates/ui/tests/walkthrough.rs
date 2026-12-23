@@ -198,6 +198,7 @@ fn pass(dir: &Path, language: Language, theme: ColorTheme) {
         Pane::Takes,
         Pane::Layers,
         Pane::Coordinates,
+        Pane::DopeSheet,
         Pane::FCurve,
         Pane::Materials,
         Pane::Textures,
@@ -527,6 +528,35 @@ fn sky_picture() {
     click(&mut h, tab.center());
     h.hover_at(egui::pos2(SIZE[0] * 0.5, SIZE[1] - 4.0));
     save(&mut h, &dir, "sky-viewport");
+}
+
+/// The starter scenes as File ▸ New from Example opens them, in the viewport,
+/// and the Render Settings with their Presets button:
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored examples_picture`
+#[test]
+#[ignore = "renders pictures to look at; needs a graphics adapter"]
+fn examples_picture() {
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    for example in grid4d_ui::examples::Example::ALL {
+        let mut h = harness_with(Document::new("empty"), Language::English, ColorTheme::Dark);
+        h.state_mut()
+            .editor
+            .commands
+            .push(grid4d_ui::EditorCommand::NewFromExample(example));
+        // Few: a software renderer falls behind when frames queue up.
+        h.run_steps(3);
+        h.hover_at(egui::pos2(SIZE[0] * 0.5, SIZE[1] - 4.0));
+        let name = example.label().to_lowercase().replace(' ', "-");
+        save(&mut h, &dir, &format!("example-{name}"));
+        if example == grid4d_ui::examples::Example::LoopingGrid {
+            h.state_mut().editor.show_render_settings = true;
+            h.run_steps(4);
+            save(&mut h, &dir, "example-render-settings");
+        }
+    }
 }
 
 /// The manual's picture of light linking: a light that leaves out one of
@@ -1521,6 +1551,406 @@ fn render_queue_picture() {
     h.run_steps(4);
     h.hover_at(egui::pos2(SIZE[0] * 0.5, SIZE[1] - 4.0));
     save(&mut h, &dir, "render-queue");
+}
+
+/// The manual's picture of the Save page set up for a movie, and that movie
+/// rendered in both formats (`movie/turntable.mp4`, `.mov`) to look at in a
+/// player:
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored movie_picture`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn movie_picture() {
+    use grid4d_scene::{Axis, Curve, Denoise, FrameRange, ImageFormat, Interpolation, Key, Param, Track};
+    use grid4d_ui::EditorCommand;
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = Document::with_demo_scene();
+    let line = |frame, value| Key {
+        interpolation: Interpolation::Linear,
+        ..Key::new(frame, value)
+    };
+    let cube = doc.scene.roots()[0];
+    doc.scene.get_mut(cube).unwrap().data.tracks.push(Track {
+        param: Param::Rotation(Axis::X),
+        curve: Curve::from_keys([line(0.0, 0.0), line(90.0, std::f32::consts::TAU)]),
+    });
+    let sphere = doc.scene.roots()[1];
+    doc.scene.get_mut(sphere).unwrap().data.tracks.push(Track {
+        param: Param::Position(Axis::Y),
+        curve: Curve::from_keys([Key::new(0.0, 80.0), Key::new(45.0, 320.0), Key::new(90.0, 80.0)]),
+    });
+    doc.render.width = 640;
+    doc.render.height = 360;
+    doc.render.samples = 8;
+    doc.render.denoise = Denoise::Final;
+    doc.render.frames = FrameRange::All;
+    doc.render.format = ImageFormat::Mp4;
+    doc.render.output = "C:/Projects/Shot/renders/shot".into();
+    let mut h = harness_with(doc, Language::English, ColorTheme::Dark);
+    let folder = dir.join("movie");
+    let output = |name: &str| folder.join(name).to_string_lossy().into_owned();
+    h.state_mut().editor.show_render_settings = true;
+    h.run_steps(4);
+    let page = h
+        .get_all_by_label("Save")
+        .map(|node| node.rect().center())
+        .next()
+        .unwrap();
+    click(&mut h, page);
+    save(&mut h, &dir, "render-settings-movie");
+    h.state_mut().editor.show_render_settings = false;
+
+    for (format, step) in [(ImageFormat::Mp4, 1), (ImageFormat::Mov, 2)] {
+        let shell = h.state_mut();
+        shell.doc.render.output = output("turntable");
+        shell.doc.render.format = format;
+        shell.doc.render.frame_step = step;
+        shell.editor.commands.push(EditorCommand::RenderToPictureViewer);
+        let started = std::time::Instant::now();
+        h.run_steps(2);
+        while h.state().editor.renders.is_busy() {
+            assert!(started.elapsed().as_secs() < 600, "the render did not end");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            h.run_steps(1);
+        }
+        let picture = h.state().editor.renders.shown_picture().unwrap();
+        println!("{} in {:.1?}", picture.note, started.elapsed());
+        assert!(!picture.failed);
+        assert!(folder.join(format!("turntable.{}", format.extension())).exists());
+        save(&mut h, &dir, &format!("picture-viewer-{}", format.extension()));
+    }
+}
+
+/// The manual's picture of the Dope Sheet: four objects that come in one after
+/// the other, the keys of two of them selected across their tracks (and the
+/// same in Greek, Light, to check that the texts fit):
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored dope_sheet`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn dope_sheet_picture() {
+    use grid4d_scene::{Axis, Interpolation, Key, Param};
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tag, language, theme) in [
+        ("en-dark", Language::English, ColorTheme::Dark),
+        ("el-light", Language::Greek, ColorTheme::Light),
+    ] {
+        let mut doc = Document::with_demo_scene();
+        let roots: Vec<NodeId> = doc.scene.roots().to_vec();
+        for (i, &id) in roots.iter().take(4).enumerate() {
+            let start = 10.0 * i as f64;
+            let data = &mut doc.scene.get_mut(id).unwrap().data;
+            let y = data.transform.position.y;
+            for (frame, value) in [(0.0, y + 300.0), (15.0, y), (35.0, y), (50.0, y + 60.0)] {
+                data.insert_key(Param::Position(Axis::Y), Key::new(start + frame, value));
+            }
+            for (frame, value) in [(0.0, 0.0), (15.0, 1.5), (50.0, 3.0)] {
+                data.insert_key(Param::Rotation(Axis::X), Key::new(start + frame, value));
+            }
+            if i == 1 {
+                for frame in [15.0, 20.0, 30.0] {
+                    let key = Key {
+                        interpolation: Interpolation::Step,
+                        ..Key::new(start + frame, 1.0)
+                    };
+                    data.insert_key(Param::Scale(Axis::Y), key);
+                }
+            }
+        }
+        doc.time.set_frame(25);
+        let mut h = harness_with(doc, language, theme);
+        h.state_mut().editor.panes.layout = Some(grid4d_ui::workspace::Layout::Animate);
+        h.run_steps(2);
+        h.state_mut().editor.panes.show = Some(Pane::DopeSheet);
+        h.run_steps(2);
+        let shell = h.state_mut();
+        for &id in &roots[1..3] {
+            for track in &shell.doc.scene.get(id).unwrap().data.tracks {
+                for key in track.curve.keys().iter().filter(|k| k.frame >= 25.0 && k.frame <= 60.0) {
+                    shell.editor.dope.keys.insert(grid4d_ui::CurveKey {
+                        node: id,
+                        param: track.param,
+                        frame: key.frame,
+                    });
+                }
+            }
+        }
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("dope-sheet-{tag}"));
+    }
+}
+
+/// The manual's picture of the Along Path tag: a camera on a circle round the
+/// demo scene, looking at the cube, its tag's page open (and the same in
+/// Greek, Light, to check that the texts fit):
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored along_path`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn along_path_picture() {
+    use grid4d_scene::{AlongPath, Key, Node, ObjectKindTag, Param, Tag};
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tag, language, theme) in [
+        ("en-dark", Language::English, ColorTheme::Dark),
+        ("el-light", Language::Greek, ColorTheme::Light),
+    ] {
+        let mut doc = Document::with_demo_scene();
+        let find = |doc: &Document, name: &str| doc.scene.iter().find(|(_, n)| n.data.name == name).unwrap().0;
+        let (camera, cube) = (find(&doc, "Camera"), find(&doc, "Cube"));
+        let mut rail = Node::new("Rail", ObjectKindTag::Circle.default_kind());
+        rail.data.transform.position.y = 220.0;
+        rail.data.transform.rotation.y = std::f32::consts::FRAC_PI_2;
+        rail.data.transform.scale = glam::Vec3::splat(3.0);
+        let rail = doc.scene.insert(rail);
+        let data = &mut doc.scene.get_mut(camera).unwrap().data;
+        data.tags = vec![
+            Tag::AlongPath(AlongPath {
+                spline: Some(rail),
+                ..AlongPath::for_kind(&data.kind)
+            }),
+            Tag::Target {
+                target: Some(cube),
+                up: None,
+                pitch: true,
+            },
+        ];
+        data.insert_key(Param::PathPosition, Key::new(0.0, 0.0));
+        data.insert_key(Param::PathPosition, Key::new(90.0, 1.0));
+        doc.time.set_frame(0);
+        let mut h = harness_with(doc, language, theme);
+        let shell = h.state_mut();
+        shell.editor.selection.set_single(camera);
+        shell.editor.tag_selection =
+            Some(camera).and_then(|id| grid4d_ui::TagRef::at(id, &shell.doc.scene.get(id).unwrap().data.tags, 0));
+        shell.editor.commands.push(grid4d_ui::EditorCommand::FrameScene);
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("along-path-{tag}"));
+    }
+}
+
+/// A WAV file of drum-like beats, half a second apart, louder every fourth.
+fn beats(seconds: u32) -> Vec<u8> {
+    let count = seconds * 8_000;
+    let mut file = b"RIFF".to_vec();
+    file.extend((36 + count * 2).to_le_bytes());
+    file.extend(b"WAVEfmt ");
+    file.extend(16u32.to_le_bytes());
+    file.extend([1, 0, 1, 0]);
+    file.extend(8_000u32.to_le_bytes());
+    file.extend(16_000u32.to_le_bytes());
+    file.extend([2, 0, 16, 0]);
+    file.extend(b"data");
+    file.extend((count * 2).to_le_bytes());
+    for i in 0..count {
+        let (beat, t) = (i / 4_000, (i % 4_000) as f32 / 8_000.0);
+        let loud = if beat % 4 == 0 { 0.9 } else { 0.5 };
+        let tone = (t * 110.0 * std::f32::consts::TAU).sin() + 0.4 * (t * 1_370.0 * std::f32::consts::TAU).sin();
+        let value = loud * (-t * 9.0).exp() * tone / 1.4;
+        file.extend(((value * 32_000.0) as i16).to_le_bytes());
+    }
+    file
+}
+
+/// The manual's pictures of the sound: the strip in the Timeline with the
+/// project page beside it, and the strip in the Dope Sheet:
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored sound`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn sound_picture() {
+    use grid4d_scene::{Axis, Key, Param, Sound, TextureSource};
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tag, language, theme) in [
+        ("en-dark", Language::English, ColorTheme::Dark),
+        ("el-light", Language::Greek, ColorTheme::Light),
+    ] {
+        let mut doc = Document::with_demo_scene();
+        let first = doc.scene.roots()[0];
+        let data = &mut doc.scene.get_mut(first).unwrap().data;
+        for beat in 0..6u32 {
+            let y = if beat % 2 == 0 { 100.0 } else { 220.0 };
+            data.insert_key(Param::Position(Axis::Y), Key::new(f64::from(10 + beat * 15), y));
+        }
+        doc.sound = Some(Sound {
+            start: 10,
+            ..Sound::new(TextureSource::Embedded {
+                file_name: "beat.wav".into(),
+                bytes: beats(3).into(),
+            })
+        });
+        doc.time.set_frame(40);
+        let mut h = harness_with(doc, language, theme);
+        h.state_mut().editor.selection.clear();
+        while !matches!(h.state().editor.sound.status(), grid4d_ui::sound::Status::Ready(_)) {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        h.run_steps(3);
+        save(&mut h, &dir, &format!("sound-{tag}"));
+        h.state_mut().editor.panes.layout = Some(grid4d_ui::workspace::Layout::Animate);
+        h.run_steps(2);
+        h.state_mut().editor.panes.show = Some(Pane::DopeSheet);
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("sound-dope-{tag}"));
+    }
+}
+
+/// The manual's picture of the ten-second title (§10.8): the letters of the
+/// *Animated Title* as objects, their keys in the Dope Sheet on the beats of a
+/// sound, those of the second word selected (and the same in Greek, Light):
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored title_picture`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn title_picture() {
+    use grid4d_scene::{Axis, Key, ObjectKind, Param, Sound, TextureSource};
+    use grid4d_ui::EditorCommand;
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tag, language, theme) in [
+        ("en-dark", Language::English, ColorTheme::Dark),
+        ("el-light", Language::Greek, ColorTheme::Light),
+    ] {
+        let mut h = harness_with(Document::new("empty"), language, theme);
+        h.state_mut().editor.commands.push(EditorCommand::NewFromExample(
+            grid4d_ui::examples::Example::AnimatedTitle,
+        ));
+        h.run_steps(3);
+        let shell = h.state_mut();
+        let title = shell.editor.selection.active().unwrap();
+        if let ObjectKind::TextClones { clones, .. } = &mut shell.doc.scene.get_mut(title).unwrap().data.kind {
+            clones.text.text = "MOTION STUDIO".into();
+            clones.text.height = 120.0;
+        }
+        // The letters stand still by then.
+        shell.doc.time.set_frame(119);
+        h.run_steps(3);
+        let shell = h.state_mut();
+        shell.editor.commands.push(EditorCommand::MakeEditable);
+        h.run_steps(3);
+        let shell = h.state_mut();
+        let title = shell.editor.selection.active().unwrap();
+        let letters = shell.doc.scene.get(title).unwrap().children().to_vec();
+        for (i, &id) in letters.iter().enumerate() {
+            let data = &mut shell.doc.scene.get_mut(id).unwrap().data;
+            let y = data.transform.position.y;
+            let (land, second) = if i < 6 { (60.0, false) } else { (120.0, true) };
+            for (frame, y) in [(land - 10.0, y + 700.0), (land, y)] {
+                data.insert_key(Param::Position(Axis::Y), Key::new(frame, y));
+                if second {
+                    shell.editor.dope.keys.insert(grid4d_ui::CurveKey {
+                        node: id,
+                        param: Param::Position(Axis::Y),
+                        frame,
+                    });
+                }
+            }
+        }
+        shell.doc.sound = Some(Sound::new(TextureSource::Embedded {
+            file_name: "beat.wav".into(),
+            bytes: beats(10).into(),
+        }));
+        shell.doc.time.set_range(0, 299);
+        shell.doc.time.set_frame(115);
+        shell.editor.selection.clear();
+        for &id in &letters {
+            shell.editor.selection.add(id);
+        }
+        shell.editor.dope.only_selected = true;
+        shell.editor.panes.layout = Some(grid4d_ui::workspace::Layout::Animate);
+        h.run_steps(2);
+        h.state_mut().editor.panes.show = Some(Pane::DopeSheet);
+        while !matches!(h.state().editor.sound.status(), grid4d_ui::sound::Status::Ready(_)) {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        h.run_steps(3);
+        // Every letter on a row of its own.
+        let pos = egui::pos2(700.0, 750.0);
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(3);
+        h.get_by_label(grid4d_ui::i18n::tr("Collapse All")).click();
+        h.run_steps(3);
+        h.hover_at(egui::pos2(SIZE[0] * 0.5, SIZE[1] - 4.0));
+        h.run_steps(3);
+        save(&mut h, &dir, &format!("title-{tag}"));
+    }
+}
+
+/// Real movies with a sound, to check in players: a cube that jumps on every
+/// beat (MP4 and MOV), from frame 0 with the sound at frame 10:
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored movies_with_a_sound`
+#[test]
+#[ignore = "renders movies to look at and listen to"]
+fn movies_with_a_sound() {
+    use grid4d_scene::{Axis, FrameRange, ImageFormat, Key, Param, Sound, TextureSource};
+    use grid4d_ui::render_queue::{JobStatus, JobTake, QueueJob};
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness_with(Document::new("other"), Language::English, ColorTheme::Dark);
+    for (name, format) in [("beat-mp4", ImageFormat::Mp4), ("beat-mov", ImageFormat::Mov)] {
+        let mut doc = Document::with_demo_scene();
+        let first = doc.scene.roots()[0];
+        let data = &mut doc.scene.get_mut(first).unwrap().data;
+        for beat in 0..6 {
+            let frame = f64::from(10 + beat * 15);
+            data.insert_key(Param::Position(Axis::Y), Key::new(frame, 250.0));
+            data.insert_key(Param::Position(Axis::Y), Key::new(frame + 8.0, 100.0));
+            data.insert_key(Param::Position(Axis::Y), Key::new(frame + 14.0, 100.0));
+        }
+        doc.sound = Some(Sound {
+            start: 10,
+            ..Sound::new(TextureSource::Embedded {
+                file_name: "beat.wav".into(),
+                bytes: beats(3).into(),
+            })
+        });
+        doc.render.format = format;
+        (doc.render.width, doc.render.height, doc.render.samples) = (320, 180, 8);
+        doc.render.frames = FrameRange::All;
+        doc.render.output = name.to_owned();
+        let path = dir.join(format!("{name}.g4d"));
+        grid4d_io::save(&doc, &path).unwrap();
+        let queue = &mut h.state_mut().editor.render_queue;
+        queue.jobs.push(QueueJob::new(path, JobTake::RenderTake));
+    }
+    h.state_mut().editor.render_queue.start();
+    let started = std::time::Instant::now();
+    let ended = |status| matches!(status, JobStatus::Finished | JobStatus::Error);
+    while !h.state().editor.render_queue.jobs.iter().all(|job| ended(job.status)) {
+        assert!(started.elapsed().as_secs() < 300);
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for job in &h.state().editor.render_queue.jobs {
+        assert_eq!(job.status, JobStatus::Finished, "{}", job.message);
+    }
 }
 
 /// The manual's picture of the Texture Manager: a few pictures (one embedded,

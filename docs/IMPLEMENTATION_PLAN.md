@@ -159,7 +159,7 @@ Two architectural moves carry most of the later phases:
 | v0.13 | Extensibility | 13 | Plugins built in through `grid4d-plugin` (generators, deformers, commands; missing plugins kept), Rhai scripts as one undo step, the Script Manager and its library ✅ |
 | v1.0 | Stabilisation | 14 | `.g4d` frozen and specified, fuzzed and property-tested files, crash reports, the performance budget measured and met, licences checked, installable packages for Windows / macOS / Linux from a tagged release, complete documentation |
 
-After 1.0: v1.1 – v2.0 (Phases 15 – 24), in
+After 1.0: v1.1 – v2.0 (Phases 15 – 25), in
 [After 1.0](#after-10--the-road-to-a-complete-suite).
 
 Phases 1 and 2 are independent and can run in parallel. Phase 5 needs Phase 3;
@@ -1228,7 +1228,7 @@ the README and the guides complete.
 ## After 1.0 — the road to a complete suite
 
 > Written 2026-11-02, before 1.0 is tagged. Phase 15 is planned in detail;
-> Phases 16 – 24 are outlined (goal, scope, the order of their steps) and get
+> Phases 16 – 25 are outlined (goal, scope, the order of their steps) and get
 > their full design when they start, as every phase so far did.
 
 ### Where Grid4D stands at 1.0 — an honest comparison
@@ -1276,11 +1276,12 @@ workflow, then characters, simulation, nodes, speed and the pipeline.
 | v1.3 | 17 | Modelling 2 | Booleans, Symmetry, Instance and Connect objects, soft selection, slide, knife variants, edge creases, more deformers |
 | v1.4 | 18 | Fields and motion graphics 2 | Layered fields for effectors, deformers and selections; vertex maps; a dozen effectors; Matrix, text cloning, Fracture, Trails |
 | v1.5 | 19 | Sculpting and painting | Brushes on a multi-resolution mesh, masks, symmetry; vertex colour and weight painting |
-| v1.6 | 20 | Characters and animation 2 | Joints, skinning, weights, IK, constraints, pose morphs; a dope sheet and motion layers; skinned glTF |
-| v1.7 | 21 | Simulation 2 | Particles and forces, cloth and soft bodies (XPBD), ropes; caches on disk |
-| v1.8 | 22 | Nodes | A node editor: material graphs and expressions that drive parameters |
-| v1.9 | 23 | GPU rendering | The path tracer on the GPU (wgpu compute), matching the CPU reference; a real-time preview mode |
-| v2.0 | 24 | Pipeline | FBX, Alembic and USD where licences and pure-Rust tools allow; Python scripting; an asset library; plugins at run time |
+| v1.6 | 20 | Animation and movies | Movie files (MP4, MOV) from the Render Settings, a dope sheet, objects along a path, a sound track, glTF animation, starter scenes |
+| v1.7 | 21 | GPU rendering | The path tracer on the GPU (wgpu compute), matching the CPU reference; a real-time preview mode |
+| v1.8 | 22 | Characters | Joints, skinning, weights, IK, constraints, pose morphs; motion layers; skinned glTF |
+| v1.9 | 23 | Simulation 2 | Particles and forces, cloth and soft bodies (XPBD), ropes; caches on disk |
+| v1.10 | 24 | Nodes | A node editor: material graphs and expressions that drive parameters |
+| v2.0 | 25 | Pipeline | FBX, Alembic and USD where licences and pure-Rust tools allow; Python scripting; an asset library; plugins at run time |
 
 Each minor version keeps the rules of 1.x (D22): every older file opens, the
 plugin and script APIs only grow. A version that adds document data brings a
@@ -1328,7 +1329,7 @@ and out.
   Opacity (cut-out), Transmission + IOR, Clearcoat* — each a value or a
   texture (with tiling, offset and a value range), plus a *Two-sided*
   switch. The viewport, the path tracer, glTF and OBJ all read this one
-  model; Phase 22's node graphs will compile into it. Our own names and
+  model; Phase 24's node graphs will compile into it. Our own names and
   layout, not another program's channel list.
 * **UVs everywhere:** every primitive, spline generator, Subdivision Surface
   and Cloner result makes UVs at evaluation (per corner, in the mesh cache);
@@ -1386,7 +1387,7 @@ normal map) to a plane, and renders a still that looks like the viewport —
 saved as `.g4d` v4, reopened identically, exported to glTF and read back with
 its materials. A 1.0 file opens in 1.1 unchanged.
 
-**Not in Phase 15:** texture painting, procedural noise textures (Phase 22's
+**Not in Phase 15:** texture painting, procedural noise textures (Phase 24's
 nodes), displacement (Phase 16), UDIMs, video textures.
 
 ---
@@ -1527,7 +1528,7 @@ by the Sky shows a sun and a blue sky in the viewport and the render. The
 Render View follows edits without going blank. Saved as `.g4d` v5 and
 reopened identically; every 1.0 and 1.1 file opens unchanged.
 
-**Not in Phase 16:** GPU rendering (Phase 23, D28), volumes and fog, true
+**Not in Phase 16:** GPU rendering (Phase 21, D28), volumes and fog, true
 caustics (photon mapping), spectral rendering, Cryptomatte-style ID mattes,
 thin film and sheen, a light tree, toon / line rendering, network
 rendering.
@@ -1789,7 +1790,7 @@ frame budget, and in our own words (R2, R8).
   selections) or is **made by a field list** (live, evaluated per frame).
   Deformers and the Smooth / Displace / Explode strengths may be
   restricted to a vertex map; a map can be turned into a point selection
-  by a threshold. Phase 19 paints them; Phase 20 builds skin weights on
+  by a threshold. Phase 19 paints them; Phase 22 builds skin weights on
   them.
 * **Cloner 2**: new modes **Along Spline** (by count, by step, evenly
   spaced; a spline or a curve generator, D45; aligned to the curve),
@@ -1899,12 +1900,12 @@ reopened identically; every 1.x file opens unchanged (old falloffs act as
 before). 10 000 clones under three effectors and a four-layer field list
 stay at 60 fps; the frame stays allocation-free.
 
-**Not in Phase 18:** particles and forces (Phase 21), sound-driven
-effectors, a node-based field graph (Phase 22), per-polygon materials and
+**Not in Phase 18:** particles and forces (Phase 23), sound-driven
+effectors, a node-based field graph (Phase 24), per-polygon materials and
 polygon selection tags beyond the Fracture's inner faces, painting vertex
 maps (Phase 19), clone time offsets for animated children, volume
 (voxel) fields, a Python or Rhai effector (a script effector waits for
-Phase 22's expressions).
+Phase 24's expressions).
 
 ## Phase 19 — Sculpting and painting (v1.5)
 
@@ -1913,7 +1914,7 @@ base, subdivides it into levels, shapes it with brushes from the broad
 form down to wrinkles, can always step back to a lower level without
 losing the detail, and bakes that detail into pictures a light mesh
 renders with. The same brush engine paints **vertex colours** and
-**vertex-map weights** (the base of Phase 20's skin weights). Every stroke
+**vertex-map weights** (the base of Phase 22's skin weights). Every stroke
 undoes, everything is saved, and a million polygons stay interactive.
 
 ### Where things stand (2026-12-01, Grid4D 1.4)
@@ -2148,46 +2149,115 @@ frame and the dabs stay allocation-free.
 **Not in Phase 19:** dynamic topology and voxel remeshing,
 retopology tools, painting into pictures (texture painting), vertex
 colours per corner, sculpting deformed or animated shapes, a brush that
-follows a curve, normalised skin weights (Phase 20), tablet tilt and
+follows a curve, normalised skin weights (Phase 22), tablet tilt and
 rotation, GPU brushes.
 
-## Phase 20 — Characters and animation 2 (v1.6) — outline
+## Phase 20 — Animation and movies (v1.6)
 
-**Goal:** rig and animate a character, and organise longer animations.
+**Goal:** finish a motion graphics piece without leaving Grid4D. An artist
+opens a starter scene, times it to a sound, moves things along paths,
+arranges every key in one place and renders a **movie file** that plays
+anywhere — or hands the animation over as glTF.
 
-* **Rigging:** joints and hierarchies, a skin deformer with weights
-  (painted in Phase 19's engine, automatic weights by heat diffusion), IK
-  (two-bone and chain, pole targets), constraints (parent, aim, position,
-  rotation, path), pose morphs (blend shapes), mirroring a rig.
-* **Animation:** a dope sheet, motion layers / clips with blending, path
-  animation (align to spline), onion skinning, a sound track for timing.
-* **Interchange:** glTF skins, morph targets and animation, in and out.
+> Reordered on 2026-12-22. The outline written before 1.0 put characters
+> here. Motion graphics is the workflow Grid4D is strongest at, and it still
+> ended in a folder of numbered pictures: animation tools and movies come
+> first, then speed (GPU rendering), then characters, simulation and nodes.
 
-## Phase 21 — Simulation 2 (v1.7) — outline
+### Where things stand (2026-12-22, Grid4D 1.5)
 
-**Goal:** the effects that rigid bodies cannot do.
+* **Rendering an animation** saves a numbered PNG or OpenEXR per frame
+  ([render-animation.md](reference/render-animation.md)). Turning them into
+  a film needs another program.
+* **Finished frames** travel from the render worker to the interface, which
+  writes the file. Fine for a PNG; an encoder there would stall the window.
+* **Keys** are edited per object: the timeline's key strip shows the active
+  object, the F-Curve editor the chosen tracks. Retiming a scene with twenty
+  animated objects means twenty visits.
+* **Moving along a spline** is possible for clones (Along Spline) and for
+  geometry (Follow Spline), not for an object, a light or a camera.
+* **Sound**: none.
+* **glTF** carries geometry, materials and pictures; animation is neither
+  read nor written ([interchange-gltf.md](reference/interchange-gltf.md)).
+* **A new user** gets one demo scene.
+* `.g4d` version 8 is frozen (Grid4D 1.5): Phase 20's data needs version 9.
 
-* Particles: emitters (from objects, surfaces, splines), forces (gravity,
-  wind, turbulence, attractor, drag, vortex), collisions with the scene,
-  particles rendered as clones, points or spheres.
-* Cloth and soft bodies on XPBD (one solver, in `grid4d-sim`), ropes and
-  simple hair; pinning, self-collision, tearing later.
-* Caches on disk beside the document (our own format, streamed per frame),
-  so long simulations neither live in memory nor in the `.g4d`.
+### Design
 
-## Phase 22 — Nodes (v1.8) — outline
+* **The `.g4d` format v9** (D59): `v8.rs` becomes read-only and lists what
+  v9 adds; `v9.rs` reads and writes. New: the movie formats and quality, the
+  Along Path tag, the sound track. Frozen with 1.6 on 2026-12-23.
+* **Movies** (D60): two more choices of Render Settings ▸ Save ▸ Format.
+  * **MP4 (AV1)** — small files that browsers, current systems and video
+    sites play. Encoded by `rav1e`: pure Rust without its optional
+    assembly, BSD-licensed, a royalty-free codec.
+  * **MOV (Motion JPEG)** — large, every frame a picture of its own: for
+    editing programs, which step through it frame by frame.
+  * One container writer of our own for both (`grid4d-io`, `movie.rs`): the
+    two are the same family of boxes, and we only write.
+  * The **render worker** encodes each finished frame itself, so the window
+    never waits and a slow encoder slows the render rather than filling the
+    memory. The file is written beside its name and renamed when complete;
+    a stopped render leaves a playable movie of the frames it finished.
+  * **Quality** in percent. **Frame Step** keeps the film's duration: every
+    second frame is shown twice as long.
+  * H.264 is not offered: its patents are licensed per product, and no
+    permissive pure-Rust encoder exists.
+* **The dope sheet** (D61): a pane, *Dope Sheet*, listing the animated
+  objects with their tracks as rows and keys as marks over the frames. Drag
+  selected keys in time across objects, scale them about the time slider,
+  copy and paste, delete. The key selection is editor state; every gesture
+  is one undo step (`CommitLiveAll`), and the curves stay the only data.
+* **Along Path** (D62): a tag that places its object on a spline: Position
+  (percent, animatable), an offset between objects, Tangential with an axis
+  and an up direction. Evaluated beside the Target tag — the document's own
+  transform is untouched — so cameras, lights and Cloners can ride a path.
+* **Sound** (D63): one sound file per document, linked or embedded like a
+  texture, with a start frame and a volume. Its waveform is drawn in the
+  timeline and the dope sheet, it plays with the animation, and movies carry
+  it. The step begins with a spike: decoding (WAV first), output on the
+  three systems, and which audio each movie format can hold.
+* **glTF animation** (D64): position, rotation and scale tracks out (sampled
+  where a curve has no glTF equal: Euler rotations, tags, simulation) and
+  in, as keys on the imported objects.
+* **Starter scenes** (D65): File ▸ New from Example — a handful of our own
+  documents built into the program, each showing one idea and ready to
+  render; plus render presets (a quick test, HD, vertical, square).
+* **Rules kept**: specs first, clean-room; every new command through
+  `SceneEdit`, undo and the random-command test; Greek for every text; the
+  viewport's frame stays allocation-free.
 
-**Goal:** one visual graph editor for what fixed panels cannot express.
+### Steps
 
-* A node editor pane (typed sockets, groups, comments, search-to-add,
-  undo through `SceneEdit`s like everything else).
-* **Material graphs** compiling to Phase 15's channels (and a WGSL / path
-  tracer evaluator): procedural noises, gradients, mixing, maths.
-* **Expression graphs** driving any animatable parameter from others (time,
-  distance, user data) — our own design, evaluated in `grid4d-eval` each
-  frame without allocation (compiled once per edit).
+| Step | Size | Work |
+|------|------|------|
+| 20.1 | M | The phase planned and reordered; `.g4d` v9 (`v8.rs` read-only with `ADDED` / `NEW_VALUES`, `v9.rs`, golden fixtures, property tests, `FILE_FORMAT.md`); specs [app-format-v9.md](reference/app-format-v9.md) and [render-movie.md](reference/render-movie.md); the encoder measured |
+| 20.2 | L | **Movies**: `grid4d_io::MovieWriter` (MP4 with AV1, MOV with Motion JPEG), encoding on the render worker, Format and Quality in the Render Settings, the Picture Viewer's and the Render Queue's progress, stopping, failures, quitting |
+| 20.3 | L | **The dope sheet**: the pane, rows by object and track, selecting, moving, scaling, copying and deleting keys across objects, zoom and scroll shared with the timeline |
+| 20.4 | M | **Along Path**: the tag, its evaluation beside Target, animated Position, cameras on rails |
+| 20.5 | L | **Sound**: the spike, the document's sound, waveform, playback, sound in movies |
+| 20.6 | M | **glTF animation** in and out |
+| 20.7 | M | **Starter scenes** and render presets |
+| 20.8 | S | The manual's chapter with pictures, an acceptance test, the budget re-measured; release v1.6 (`.g4d` v9 frozen) |
 
-## Phase 23 — GPU rendering (v1.9) — outline
+### Acceptance
+
+A user makes a ten-second title:
+1. Opens the *Title* example and changes the words.
+2. Adds a sound and sees its beats in the timeline.
+3. Moves the letters' keys onto the beats in the **dope sheet**, twelve
+   objects at once, in one undo step.
+4. Puts the camera on a spline with **Along Path** and keys its Position.
+5. Renders **MP4** at 1920 × 1080: one file, ten seconds long, with the
+   sound, that a browser plays. Stopping half-way leaves a playable half.
+6. Exports glTF; the letters move in another program.
+7. Saves; the document reopens the same, and every 1.x file still opens.
+
+**Not in Phase 20:** motion layers and clips, onion skinning (Phase 22),
+an animated GIF, H.264 / HEVC / ProRes, movies with transparency, mixing
+several sounds, sound-driven fields, video textures.
+
+## Phase 21 — GPU rendering (v1.7) — outline
 
 **Goal:** final renders an order of magnitude faster.
 
@@ -2199,7 +2269,42 @@ rotation, GPU brushes.
 * Risks: compute portability across Vulkan / Metal / DX12 (R7); a GPU memory
   budget for big scenes.
 
-## Phase 24 — Pipeline (v2.0) — outline
+## Phase 22 — Characters (v1.8) — outline
+
+**Goal:** rig and animate a character, and organise longer animations.
+
+* **Rigging:** joints and hierarchies, a skin deformer with weights
+  (painted in Phase 19's engine, automatic weights by heat diffusion), IK
+  (two-bone and chain, pole targets), constraints (parent, aim, position,
+  rotation), pose morphs (blend shapes), mirroring a rig.
+* **Animation:** motion layers / clips with blending, onion skinning.
+* **Interchange:** glTF skins and morph targets, in and out.
+
+## Phase 23 — Simulation 2 (v1.9) — outline
+
+**Goal:** the effects that rigid bodies cannot do.
+
+* Particles: emitters (from objects, surfaces, splines), forces (gravity,
+  wind, turbulence, attractor, drag, vortex), collisions with the scene,
+  particles rendered as clones, points or spheres.
+* Cloth and soft bodies on XPBD (one solver, in `grid4d-sim`), ropes and
+  simple hair; pinning, self-collision, tearing later.
+* Caches on disk beside the document (our own format, streamed per frame),
+  so long simulations neither live in memory nor in the `.g4d`.
+
+## Phase 24 — Nodes (v1.10) — outline
+
+**Goal:** one visual graph editor for what fixed panels cannot express.
+
+* A node editor pane (typed sockets, groups, comments, search-to-add,
+  undo through `SceneEdit`s like everything else).
+* **Material graphs** compiling to Phase 15's channels (and a WGSL / path
+  tracer evaluator): procedural noises, gradients, mixing, maths.
+* **Expression graphs** driving any animatable parameter from others (time,
+  distance, user data) — our own design, evaluated in `grid4d-eval` each
+  frame without allocation (compiled once per edit).
+
+## Phase 25 — Pipeline (v2.0) — outline
 
 **Goal:** work with every studio's other tools.
 
@@ -2289,11 +2394,11 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R4 | Unsigned packages | Windows SmartScreen and macOS Gatekeeper warn about unsigned apps; the README explains how to open them; signing and notarisation after 1.0 | Phase 14 |
 | D24 | The file format after 1.0 | A release that adds document data brings one new `.g4d` version (v4 in 1.1) with a migration from the previous one, its own golden fixture and its section in `FILE_FORMAT.md`; older versions open forever; a version is frozen when its release ships | Phase 15 |
 | D25 | Decoding images | The `image` crate limited to PNG, JPEG, TIFF, WebP, HDR and EXR (permissive, no C); colour space per texture (sRGB for colour, linear for data); linked by relative path or embedded in the `.g4d` | Phase 15 |
-| D26 | The material model | One fixed, principled set of channels shared by the viewport, the path tracer and interchange; Phase 22's node graphs compile into it rather than replacing it | Phase 15 |
+| D26 | The material model | One fixed, principled set of channels shared by the viewport, the path tracer and interchange; Phase 24's node graphs compile into it rather than replacing it | Phase 15 |
 | D27 | Denoising | A guided denoiser of our own first (albedo and normal passes, pure Rust); an optional Open Image Denoise build later, if its C++ library fits the packaging and licence checks | Phase 16 |
-| D28 | GPU rendering | wgpu compute, never a vendor API; the CPU path tracer stays the reference (tests compare against it) and the fallback | Phase 23 |
-| D29 | Formats beyond glTF / OBJ | Pure-Rust readers and writers first; a C dependency only when no other way exists and it passes `cargo deny` and packaging on all three systems | Phase 24 |
-| D30 | Python | Optional, beside Rhai (which stays the sandboxed default); the same `SceneEdit`-based API, one undo step per run | Phase 24 |
+| D28 | GPU rendering | wgpu compute, never a vendor API; the CPU path tracer stays the reference (tests compare against it) and the fallback | Phase 21 |
+| D29 | Formats beyond glTF / OBJ | Pure-Rust readers and writers first; a C dependency only when no other way exists and it passes `cargo deny` and packaging on all three systems | Phase 25 |
+| D30 | Python | Optional, beside Rhai (which stays the sandboxed default); the same `SceneEdit`-based API, one undo step per run | Phase 25 |
 | D31 | The file format in 1.2 | `.g4d` v5 holds Phase 16's data (area lights, Sky / Environment, linking and groups, lens and shutter, passes, sampling and denoising, region, Subsurface and Displacement); migrated from v4 as JSON; additive until 1.2 ships, then frozen | Phase 16 |
 | D32 | Light transport | Next-event estimation with multiple importance sampling (power heuristic) for every light — point, spot, infinite, area, emissive surfaces, the environment — one light per bounce from a power-weighted table (a light tree later); the bounce clamp kept as an option, on by default | Phase 16 |
 | D33 | The sky | The Preetham analytic daylight model from its published formulas, our own code, with a sun disc; Hosek-Wilkie only if its data's licence fits `cargo deny` | Phase 16 |
@@ -2313,7 +2418,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D47 | Fields | Pure functions in `grid4d_geom::field` sampled in batches (no allocation in steady state); field *objects* are ordinary scene objects referenced by `NodeId` from field lists, beside inline shapes and modifier layers; one `FieldList` type serves effectors, deformers (a per-point strength mixed in the chain, plugins included) and vertex maps | Phase 18 |
 | D48 | Formulas | Our own small expression language in `grid4d-geom` (numbers, variables, arithmetic, comparisons, a fixed set of functions), parsed and checked once, compiled to a stack program and run per point or clone — not Rhai per point (speed, determinism, no sandbox needed); errors shown with their place in the Attribute Manager; fuzzed | Phase 18 |
 | D49 | Time-dependent results | Delay / Decay layers, the Delay effector and Trails read earlier frames from a history stepped from the start frame and cached per frame in editor state, keyed by its inputs, like the simulation cache (D12); renders take a replay copy; without such objects evaluation stays a pure function of the frame | Phase 18 |
-| D50 | Vertex maps | A Vertex Map tag holding a weight per point (stored and carried by `Rebuilt::carry`) or made live by a field list; deformers can be restricted to one; the base for weight painting (Phase 19) and skin weights (Phase 20) | Phase 18 |
+| D50 | Vertex maps | A Vertex Map tag holding a weight per point (stored and carried by `Rebuilt::carry`) or made live by a field list; deformers can be restricted to one; the base for weight painting (Phase 19) and skin weights (Phase 22) | Phase 18 |
 | D51 | Fracture | Connected parts by the topology; Voronoi cells as convex solids intersected with the input through the exact Boolean (D39), so every piece is closed and its inner faces are known; pieces cached by inputs and seeds, drawn as clones | Phase 18 |
 | D52 | The file format in 1.5 | `.g4d` v8 holds Phase 19's data (Sculpt tags with levels, layers and masks in binary entries, Vertex Colour tags, the material's vertex-colour link); `v7.rs` read-only with `ADDED` / `NEW_VALUES`, upgraded as JSON; frozen with Grid4D 1.5 | Phase 19 |
 | D53 | Multi-resolution | A Sculpt tag on a polygon object: levels by Catmull-Clark (old points keep their numbers), one offset per point and level in the local frame of the level below, so lower-level edits carry the detail; sculpt layers; edit / view / render levels; the base's topology locked while the tag is on | Phase 19 |
@@ -2322,9 +2427,16 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D56 | Pen pressure | From egui's touch `force` where the platform reports it (a pen on Windows through winit); a mouse is full pressure; no tablet SDK or C library | Phase 19 |
 | D57 | Vertex colours | A Vertex Colour tag: one linear RGBA colour per point, chunked and carried like Vertex Maps; a material's Base Color multiplied by a named one; the viewport reads them from a storage buffer by vertex index (no 17th attribute); glTF `COLOR_0`, OBJ colours | Phase 19 |
 | D58 | Baking | Normal (tangent space, the viewport's and tracer's tangents) and displacement (float EXR or 16-bit PNG) maps cast from a lower level's surface to a higher level along the normal, on a worker thread, with edge padding; added as textures and optionally linked into the material | Phase 19 |
+| D59 | The file format in 1.6 | `.g4d` v9 holds Phase 20's data (movie formats and quality, Along Path tags, the sound track); `v8.rs` read-only with `ADDED` / `NEW_VALUES`, upgraded as JSON; frozen with Grid4D 1.6 on 2026-12-23 | Phase 20 |
+| D60 | Movies | AV1 in MP4 with `rav1e` (pure Rust without its assembly, BSD-2-Clause, a royalty-free codec) and Motion JPEG in MOV with the `image` crate's encoder; one container writer of our own; encoded on the render worker. No H.264: patent licences per product and no permissive pure-Rust encoder | Phase 20 |
+| D61 | The dope sheet | A pane over the same tracks and curves as the timeline and the F-Curve editor, with no data of its own; key selection is editor state, a gesture over many objects is one undo step | Phase 20 |
+| D62 | Objects on a path | A tag evaluated beside Target in `grid4d-eval`, leaving the document's transform untouched, rather than a special kind of track | Phase 20 |
+| D63 | Sound | One sound per document, linked or embedded like textures; the libraries chosen by a spike: `symphonia` reads files (pure Rust; MPL-2.0, used unmodified like `smartstring`), `cpal` plays them through the system's own interface (Apache-2.0); movies hold FLAC (MP4) or plain samples (MOV) | Phase 20 |
+| D64 | glTF animation | Position, rotation and scale only; whatever has no equal in glTF is sampled per frame | Phase 20 |
+| D65 | Starter scenes | Our own documents, built into the program and opened as untitled copies; no downloads | Phase 20 |
 | R5 | Scope against capacity | The suites Grid4D is compared with have large teams. Ship one phase per minor release in the order above; a phase may be cut, never the rules (undo, tests, docs, the frame budget) | ongoing |
 | R6 | Robust mesh booleans | Coplanar and degenerate cases break naive booleans; Phase 17 starts with a spike on exact predicates and a fuzzed test corpus before any interface. 17.2: the plane-based method passes the corpus, property tests and a fuzz target; its speed is 17.3's work (the product shell 29 – 38 ms against a target of 8 ms) | Phase 17 |
-| R7 | GPU compute portability | Shader behaviour differs between Vulkan, Metal and DX12; CI renders the reference scenes on every backend it has and compares with the CPU tracer | Phase 23 |
+| R7 | GPU compute portability | Shader behaviour differs between Vulkan, Metal and DX12; CI renders the reference scenes on every backend it has and compares with the CPU tracer | Phase 21 |
 | R8 | Feature names | Other products' feature names are often trademarks; every new feature gets a plain, descriptive name of our own (reviewed with R2 at each release) | ongoing |
 | R9 | Live generators under a drag | A Boolean or Reduce rebuilt on every frame of an input's drag can drop the viewport below its budget; measured from 17.1, and if one rebuild exceeds its share the drag shows the last result and rebuilds on release (said in the status bar). 17.3: built — a generator whose last rebuild took over 33 ms keeps its result while any pointer button is held | Phase 17 |
 | R10 | Fields on the hot path | Every clone or point samples every layer each frame: 10 000 clones × a few layers, or 100 000 deformed points, must stay within the frame budget — batched sampling, layers skipped outside their bounds, results kept while nothing they read changes; measured from 18.1 and guarded by `steady_frame.rs` | Phase 18 |
@@ -2332,6 +2444,9 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R12 | Brushes on millions | Refits, partial normals and GPU page patches (D55) avoid full rebuilds. The [19.9 viewport test](performance.md#release-measurements-199) clears 30 fps at 0.501 and 1.001 cm/px. Keep open for the wide view at 1.691 cm/px (25.44 fps) | Phase 19 |
 | R13 | Pen pressure across systems | Windows probe added in 19.1. Synthetic pressure tested in 19.9. Real pen check pending. Use full pressure on macOS and Linux until winit supplies it | Phase 19 |
 | R14 | Memory | Chunk sharing (D54) and Undo Depth limit history. [19.9 measurements](performance.md#release-measurements-199) give 33.97 MiB retained for 100 edits on 1,500,002 points and a separate 516.38 MiB process peak for Guardian | Phase 19 |
+| R15 | AV1 playback | Older systems cannot play AV1 (Safari before its hardware support, Windows without the free extension); MOV and numbered pictures stay beside it, and the manual says which to choose | Phase 20 |
+| R16 | Encoding speed | Without assembly the encoder is slower: 230 ms for a 1280 × 720 frame on 16 threads (2026-12-22), small beside a path-traced frame; tiles keep it parallel. Watch it when Phase 21 makes frames fast | Phase 20 |
+| R17 | Sound on three systems | Output needs system interfaces (ALSA headers to build on Linux) and has no device in CI; the spike of 20.5 decides, and a missing device must never stop Grid4D | Phase 20 |
 
 ---
 
@@ -2388,4 +2503,13 @@ random coverage of the phase's commands.
 Step 19.9 adds the [illustrated Guardian walkthrough](manual.md#1117-sculpt-and-paint-a-creature),
 the end-to-end acceptance tests and [native viewport timing](performance.md#sculpting).
 Grid4D 1.5.0 freezes the v8 archive on 2026-12-16. The next phase is
-[characters and animation](#phase-20--characters-and-animation-2-v16--outline).
+[animation and movies](#phase-20--animation-and-movies-v16).
+
+Phase 20 was replanned on 2026-12-22 as
+[animation and movies](#phase-20--animation-and-movies-v16); characters moved
+to Phase 22 and GPU rendering forward to Phase 21. It was finished on
+2026-12-23: movies (MP4, MOV), the Dope Sheet, Along Path, sound, glTF
+animation, starter scenes and render presets, a
+[walkthrough of a ten-second title](manual.md#108-a-ten-second-title-step-by-step)
+and an acceptance test that makes the same title. Grid4D 1.6.0 freezes the v9
+archive. The next phase is [GPU rendering](#phase-21--gpu-rendering-v17--outline).

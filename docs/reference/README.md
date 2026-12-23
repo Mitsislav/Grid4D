@@ -62,7 +62,7 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 4.4–4.6 | [`modeling-tools.md`](modeling-tools.md) — Extrude, Inset (4.4); Delete, Melt, Dissolve, Connect, Loop/Path Cut, Line Cut, chords (4.5); Bevel, Bridge, Weld, Optimize (4.6) | draft 2026-10-20 |
 | 4.7 | [`generator-subdivision-surface.md`](generator-subdivision-surface.md) — generator framework, Catmull-Clark, levels, boundaries | implemented 2026-10-20 |
 | 4.8 | [`modeling-snapping.md`](modeling-snapping.md) — snap targets, 2D/3D, radius, Shift+S | implemented 2026-10-20 |
-| 5.1–5.2 | [`interchange-gltf.md`](interchange-gltf.md) — glTF 2.0 import and export, File ▸ Merge / Export, drag and drop | implemented 2026-10-20 |
+| 5.1–5.2 | [`interchange-gltf.md`](interchange-gltf.md) — glTF 2.0 import and export, File ▸ Merge / Export, drag and drop; object animation (20.6) | implemented 2026-10-20, 2026-12-22 |
 | 5.3 | [`interchange-obj.md`](interchange-obj.md) — Wavefront OBJ import and export | implemented 2026-10-20 |
 | 6.1 | [`tag-basics.md`](tag-basics.md) — tags: Phong, Protection, Target | implemented 2026-10-20 |
 | 6.2 | [`animation-keys.md`](animation-keys.md) — tracks, curves, keys, evaluation | implemented 2026-10-20 |
@@ -146,3 +146,9 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 19.6 | [Normal and displacement baking](sculpt-bake.md) | implemented 2026-12-14 |
 | 19.7 | [Vertex Colour tags, painting, materials and exchange](paint-vertex-colour.md) | implemented 2026-12-15 |
 | 19.8 | [Painting stored Vertex Maps](paint-weights.md) | implemented 2026-12-15 |
+| 20.1 | [File format v9 and the v8 upgrade](app-format-v9.md) | frozen with Grid4D 1.6 on 2026-12-23 |
+| 20.2 | [Rendering movies: MP4 and MOV](render-movie.md) | implemented 2026-12-22 |
+| 20.3 | [The Dope Sheet](animation-dope-sheet.md) | implemented 2026-12-22 |
+| 20.4 | [Along Path tag](tag-along-path.md) | implemented 2026-12-22 |
+| 20.5 | [Sound](animation-sound.md) | implemented 2026-12-22 |
+| 20.7 | [Starter scenes and render presets](app-starter-scenes.md) | implemented 2026-12-23 |

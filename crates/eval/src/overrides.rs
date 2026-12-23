@@ -10,8 +10,9 @@ use glam::{Mat4, Quat};
 /// straight, rotation along the shorter arc.
 #[must_use]
 pub fn interpolate(a: Mat4, b: Mat4, t: f32) -> Mat4 {
-    let (s0, r0, p0) = a.to_scale_rotation_translation();
-    let (s1, r1, p1) = b.to_scale_rotation_translation();
+    let (s0, r0, p0) = grid4d_geom::effector::placement_parts(a);
+    let (s1, r1, p1) = grid4d_geom::effector::placement_parts(b);
+    let (r0, r1) = (r0.or(r1).unwrap_or_default(), r1.or(r0).unwrap_or_default());
     let r1 = if r0.dot(r1) < 0.0 { -r1 } else { r1 };
     Mat4::from_scale_rotation_translation(s0.lerp(s1, t), Quat::slerp(r0, r1, t), p0.lerp(p1, t))
 }

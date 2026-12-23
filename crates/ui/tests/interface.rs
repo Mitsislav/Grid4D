@@ -269,6 +269,42 @@ fn a_menu_command_creates_an_object() {
     assert_eq!(shell.editor.history.undo_label(), Some("Create Object"));
 }
 
+#[test]
+fn an_example_opens_from_the_file_menu_and_takes_a_render_preset() {
+    let mut harness = harness();
+    // The menu bar's File (another manager has a menu of that name too).
+    let file = harness
+        .get_all_by_role_and_label(Role::Button, "File")
+        .map(|node| node.rect())
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap();
+    click_at(&mut harness, file.center(), Modifiers::NONE, 1);
+    harness.run_steps(2);
+    let menu = harness.get_by_label_contains("New from Example").rect();
+    harness.hover_at(menu.center());
+    harness.run_steps(2);
+    harness.get_by_label("Looping Grid").click();
+    harness.run_steps(3);
+    let shell = harness.state();
+    assert_eq!(shell.doc.name, "Looping Grid");
+    assert!(shell.editor.view_camera.is_some(), "seen through its camera");
+    assert!(!shell.editor.history.can_undo(), "a new document");
+    let size = |shell: &Shell| [shell.doc.render.width, shell.doc.render.height];
+    assert_eq!(size(shell), [720, 720]);
+
+    // Render Settings ▸ Presets.
+    harness.state_mut().editor.show_render_settings = true;
+    harness.run_steps(3);
+    harness.get_by_label_contains("Presets").click();
+    harness.run_steps(2);
+    let preset = grid4d_scene::RenderPreset::Vertical;
+    harness.get_by_label(preset.label()).click();
+    harness.run_steps(3);
+    assert_eq!(size(harness.state()), [1080, 1920]);
+    undo(&mut harness);
+    assert_eq!(size(harness.state()), [720, 720], "one step");
+}
+
 /// The middle of polygon `face`'s UVs on the active object `id`, on screen.
 fn uv_polygon_middle(shell: &Shell, id: NodeId, face: usize) -> Pos2 {
     let ObjectKind::Polygon { mesh, .. } = &shell.doc.scene.get(id).unwrap().data.kind else {
@@ -432,4 +468,114 @@ fn sculpt_layout_changes_brush_and_recalls_a_preset_without_editing_the_document
     assert_eq!(h.state().editor.sculpt.strength, 0.37);
     assert_eq!(h.state().editor.preferences.brush_presets.len(), 1);
     assert_eq!(grid4d_io::to_bytes(&h.state().doc).unwrap(), before);
+}
+
+#[test]
+fn an_along_path_tag_is_set_in_the_attribute_manager() {
+    use grid4d_scene::{Key as Keyframe, Param, Tag, TagKind};
+    let mut h = harness();
+    let cube = id_of(h.state(), "Cube");
+    let path = h
+        .state_mut()
+        .doc
+        .scene
+        .insert(grid4d_scene::Node::new("Path", ObjectKindTag::Circle.default_kind()));
+    h.state_mut()
+        .editor
+        .commands
+        .push(EditorCommand::AddTag(TagKind::AlongPath.default_tag()));
+    h.run_steps(3);
+    let tag = |h: &Harness<'_, Shell>, frame| {
+        let shell = h.state();
+        shell.doc.scene.get(cube).unwrap().data.along_path_at(frame).unwrap()
+    };
+    assert_eq!(tag(&h, 0.0).spline, None);
+
+    // Position, typed in percent: one step.
+    let steps = h.state().editor.history.undo_len();
+    let field = h.get_by_role_and_label(Role::SpinButton, "Position");
+    field.click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_role(Role::TextInput).type_text("25");
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!((tag(&h, 0.0).position - 0.25).abs() < 1e-6);
+    assert_eq!(h.state().editor.history.undo_len(), steps + 1);
+    undo(&mut h);
+    assert_eq!(tag(&h, 0.0).position, 0.0);
+
+    // With keys the page shows the current frame's place.
+    let shell = h.state_mut();
+    let data = &mut shell.doc.scene.get_mut(cube).unwrap().data;
+    for t in &mut data.tags {
+        if let Tag::AlongPath(along) = t {
+            along.spline = Some(path);
+        }
+    }
+    data.insert_key(Param::PathPosition, Keyframe::new(0.0, 0.0));
+    data.insert_key(Param::PathPosition, Keyframe::new(20.0, 1.0));
+    shell.doc.time.set_frame(20);
+    h.run_steps(3);
+    let shown = h.get_by_role_and_label(Role::SpinButton, "Position").value();
+    assert!(shown.as_deref().is_some_and(|v| v.contains("100")), "{shown:?}");
+}
+
+#[test]
+fn the_sound_is_set_on_the_project_page_and_turned_off_beside_the_loop_button() {
+    use grid4d_scene::{Sound, TextureSource};
+    let mut h = harness();
+    h.state_mut().editor.selection.clear();
+    h.run_steps(2);
+    assert!(h.state().doc.sound.is_none());
+    h.get_by_role_and_label(Role::Button, "Add Sound…");
+
+    // A file that is not there is said, and everything stays editable.
+    let missing = std::path::PathBuf::from("no such folder/beat.wav");
+    h.state_mut()
+        .editor
+        .commands
+        .push(EditorCommand::SetSoundFile(missing.clone()));
+    h.run_steps(2);
+    let sound = Sound::new(TextureSource::Linked(missing));
+    assert_eq!(h.state().doc.sound.as_ref(), Some(&sound));
+    let started = std::time::Instant::now();
+    while h.query_by_label("The file is missing").is_none() {
+        assert!(started.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.run_steps(1);
+    }
+
+    // Typing the volume is one step.
+    let steps = h.state().editor.history.undo_len();
+    // The page is longer than the pane here.
+    h.get_by_role_and_label(Role::SpinButton, "Sound Volume").scroll_to_me();
+    h.run_steps(20);
+    h.get_by_role_and_label(Role::SpinButton, "Sound Volume").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_role_and_label(Role::SpinButton, "Sound Volume")
+        .type_text("40");
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().doc.sound.as_ref().unwrap().volume, 40);
+    assert_eq!(h.state().editor.history.undo_len(), steps + 1);
+    undo(&mut h);
+    assert_eq!(h.state().doc.sound.as_ref(), Some(&sound));
+
+    // The speaker is the session's: the document stays as it is.
+    let revision = h.state().editor.history.state_id();
+    h.get_by_label("Play Sound: the document's sound with the animation")
+        .click();
+    h.run_steps(3);
+    assert!(!h.state().editor.sound.on);
+    assert_eq!(h.state().editor.history.state_id(), revision);
+
+    h.get_by_role_and_label(Role::Button, "Remove").scroll_to_me();
+    h.run_steps(20);
+    h.get_by_role_and_label(Role::Button, "Remove").click();
+    h.run_steps(3);
+    assert!(h.state().doc.sound.is_none());
 }

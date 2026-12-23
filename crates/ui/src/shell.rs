@@ -64,6 +64,10 @@ impl Shell {
         } else {
             self.last_tick = None;
         }
+        // The sound keeps to the timeline; dragging the playhead lets a
+        // moment of each frame be heard.
+        let dragged = ctx.input(|i| i.pointer.any_down());
+        self.editor.sound.follow(&self.doc, dragged);
     }
 
     /// One frame of the interface: shortcuts, the bars, the workspace, the

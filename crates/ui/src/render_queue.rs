@@ -348,10 +348,12 @@ impl RenderQueue {
                             changed = true;
                         }
                         if ended {
-                            job.status = if picture.state == RenderState::Finished {
-                                JobStatus::Finished
-                            } else {
-                                JobStatus::Stopped
+                            job.status = match picture.state {
+                                // A movie that cannot be written, rather
+                                // than a job to go on with.
+                                _ if picture.failed => JobStatus::Error,
+                                RenderState::Finished => JobStatus::Finished,
+                                _ => JobStatus::Stopped,
                             };
                             job.message = message(saved, job.total, &note, &missing);
                         }
@@ -396,7 +398,8 @@ impl RenderQueue {
             return;
         };
         // A stopped job goes on from its first missing frame; a Ready one
-        // renders them all (over files from an earlier run).
+        // renders them all (over files from an earlier run), as does one
+        // writing a movie (a complete movie takes no more frames).
         let continuing = job.status == JobStatus::Stopped;
         job.status = JobStatus::Rendering;
         job.message = key("Reading the document…").to_owned();
@@ -517,6 +520,7 @@ fn prepare(job: &QueueJob, continuing: bool) -> Result<Loaded, String> {
         SaveTarget::File(output) => output,
         SaveTarget::Nowhere(why) => return Err(crate::i18n::tr(why).to_owned()),
     };
+    let continuing = continuing && !output.format().is_movie();
     // Frames whose file exists are done (a stopped job goes on from there).
     let frames: Vec<i32> = range
         .iter()
@@ -716,6 +720,98 @@ mod tests {
         // The second job's one frame is named alone (not numbered).
         assert_eq!(jobs[1].status, JobStatus::Finished, "{}", jobs[1].message);
         assert!(dir.join("out").join("f.png").exists());
+    }
+
+    #[test]
+    fn movies_finish_before_the_next_job_and_a_stopped_one_starts_over() {
+        let dir = folder("movies");
+        let save = |name: &str, format, height| {
+            let mut doc = small(&format!("out/{name}"), 3);
+            doc.render.width = 32;
+            doc.render.height = height;
+            doc.render.format = format;
+            let path = dir.join(format!("{name}.g4d"));
+            grid4d_io::save(&doc, &path).unwrap();
+            path
+        };
+        let mut editor = EditorState::default();
+        // Stopped before: its short movie is no reason to leave frames out.
+        let mut stopped = QueueJob::new(save("first", grid4d_scene::ImageFormat::Mp4, 18), JobTake::RenderTake);
+        stopped.status = JobStatus::Stopped;
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        std::fs::write(dir.join("out").join("first.mp4"), b"short").unwrap();
+        editor.render_queue.jobs.push(stopped);
+        // Too low for a movie: an error, and the queue goes on.
+        for (name, height) in [("low", 8), ("last", 18)] {
+            let path = save(name, grid4d_scene::ImageFormat::Mov, height);
+            editor.render_queue.jobs.push(QueueJob::new(path, JobTake::RenderTake));
+        }
+        editor.render_queue.start();
+        run(&mut Document::new("other"), &mut editor);
+        let jobs = &editor.render_queue.jobs;
+        assert_eq!(
+            jobs.iter().map(|job| job.status).collect::<Vec<_>>(),
+            [JobStatus::Finished, JobStatus::Error, JobStatus::Finished],
+            "{:?}",
+            jobs.iter().map(|job| &job.message).collect::<Vec<_>>()
+        );
+        assert_eq!((jobs[0].done, jobs[0].total), (3, 3));
+        assert!(jobs[1].message.contains("Not saved"), "{}", jobs[1].message);
+        let movie = std::fs::read(dir.join("out").join("first.mp4")).unwrap();
+        assert_eq!(&movie[4..8], b"ftyp");
+        assert!(dir.join("out").join("last.mov").exists());
+        assert!(!dir.join("out").join("low.mov").exists());
+    }
+
+    #[test]
+    fn a_movie_carries_the_sound_and_one_that_cannot_be_read_stops_it() {
+        let dir = folder("sound");
+        let mut editor = EditorState::default();
+        let mut add = |name: &str, format, sound: Option<grid4d_scene::Sound>| {
+            let mut doc = small(&format!("out/{name}"), 3);
+            (doc.render.width, doc.render.height) = (32, 18);
+            doc.render.format = format;
+            doc.sound = sound;
+            let path = dir.join(format!("{name}.g4d"));
+            grid4d_io::save(&doc, &path).unwrap();
+            editor.render_queue.jobs.push(QueueJob::new(path, JobTake::RenderTake));
+        };
+        let heard = crate::sound::tests::embedded(1.0);
+        let quiet = grid4d_scene::Sound {
+            volume: 0,
+            ..heard.clone()
+        };
+        let gone = grid4d_scene::Sound::new(grid4d_scene::TextureSource::Linked(dir.join("gone.wav")));
+        let (mp4, mov) = (grid4d_scene::ImageFormat::Mp4, grid4d_scene::ImageFormat::Mov);
+        add("heard", mp4, Some(heard.clone()));
+        add("mov", mov, Some(heard));
+        add("quiet", mp4, Some(quiet));
+        add("gone", mp4, Some(gone.clone()));
+        // Pictures do not need it.
+        add("still", grid4d_scene::ImageFormat::Png, Some(gone));
+        editor.render_queue.start();
+        run(&mut Document::new("other"), &mut editor);
+        let jobs = &editor.render_queue.jobs;
+        assert_eq!(
+            jobs.iter().map(|job| job.status).collect::<Vec<_>>(),
+            [
+                JobStatus::Finished,
+                JobStatus::Finished,
+                JobStatus::Finished,
+                JobStatus::Error,
+                JobStatus::Finished
+            ],
+            "{:?}",
+            jobs.iter().map(|job| &job.message).collect::<Vec<_>>()
+        );
+        assert!(jobs[3].message.contains("gone.wav"), "{}", jobs[3].message);
+        assert!(!dir.join("out").join("gone.mp4").exists());
+        let tracks = |name: &str| {
+            let movie = std::fs::read(dir.join("out").join(name)).unwrap();
+            movie.windows(4).filter(|w| *w == b"trak").count()
+        };
+        assert_eq!((tracks("heard.mp4"), tracks("mov.mov"), tracks("quiet.mp4")), (2, 2, 1));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
