@@ -1,0 +1,27 @@
+[package]
+name = "grid4d-raytrace-gpu"
+description = "Grid4D final renderer on the graphics card: grid4d-raytrace's path tracer as a wgpu compute shader. No UI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+grid4d-raytrace.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+
+[dev-dependencies]
+grid4d-eval.workspace = true
+grid4d-geom.workspace = true
+grid4d-scene.workspace = true
+glam.workspace = true
+naga.workspace = true
+png.workspace = true
+# In Grid4D the backends come from eframe; alone, this crate asks for them.
+wgpu = { workspace = true, features = ["dx12", "metal", "vulkan"] }
+
+[lints]
+workspace = true

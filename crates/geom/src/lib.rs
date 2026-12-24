@@ -61,7 +61,7 @@ pub mod uv;
 mod shapes;
 
 pub use bitset::BitSet;
-pub use bvh::{Bvh, BvhSplit, RayHit};
+pub use bvh::{Bvh, BvhNode, BvhSplit, RayHit};
 pub use mesh::{MeshError, PolyMesh};
 pub use normals::{Smoothing, split_hard_edges};
 pub use selection::{Component, ComponentSet};

@@ -20,6 +20,7 @@ mod denoise;
 mod environment;
 mod image;
 mod lights;
+pub mod pack;
 mod passes;
 mod picture;
 mod sample;

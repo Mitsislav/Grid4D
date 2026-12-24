@@ -2214,6 +2214,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "grid4d-raytrace-gpu"
+version = "1.6.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.34.2",
+ "grid4d-eval",
+ "grid4d-geom",
+ "grid4d-raytrace",
+ "grid4d-scene",
+ "naga",
+ "png",
+ "pollster 1.0.1",
+ "wgpu",
+]
+
+[[package]]
 name = "grid4d-render"
 version = "1.6.0"
 dependencies = [

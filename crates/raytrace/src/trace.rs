@@ -1326,7 +1326,7 @@ fn power_heuristic(own: f32, other: f32) -> f32 {
 
 /// The light a scene without lights is lit by: from over the camera's
 /// shoulder, without shadows (like the viewport's default light).
-fn automatic_light(camera: &RenderCamera) -> Light {
+pub(crate) fn automatic_light(camera: &RenderCamera) -> Light {
     let (_, right, up, forward) = camera.frame();
     let towards = (-forward * 0.6 + up * 0.7 - right * 0.4).normalize_or(Vec3::Y);
     Light {

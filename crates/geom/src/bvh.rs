@@ -37,14 +37,15 @@ pub enum BvhSplit {
     SurfaceArea,
 }
 
+/// A node of a [`Bvh`]: a box with either triangles or two more nodes in it.
 #[derive(Clone, Copy, Debug, Default)]
-struct Node {
-    min: Vec3,
-    max: Vec3,
+pub struct BvhNode {
+    pub min: Vec3,
+    pub max: Vec3,
     /// A leaf's first triangle, or an inner node's first child (the second follows it).
-    first: u32,
+    pub first: u32,
     /// Triangles in a leaf; `0` marks an inner node.
-    count: u32,
+    pub count: u32,
 }
 
 /// A triangle while the hierarchy is built: its box and its index.
@@ -70,7 +71,7 @@ impl Item {
 /// [`raycast`](Self::raycast).
 #[derive(Clone, Debug, Default)]
 pub struct Bvh {
-    nodes: Vec<Node>,
+    nodes: Vec<BvhNode>,
     /// Point indices of each triangle, in leaf order.
     triangles: Vec<[u32; 3]>,
     /// The polygon each triangle (in leaf order) came from.
@@ -245,7 +246,7 @@ impl Bvh {
         let mut nodes = Vec::new();
         if !items.is_empty() {
             nodes.reserve(2 * items.len() / LEAF_SIZE + 1);
-            nodes.push(Node::default());
+            nodes.push(BvhNode::default());
         }
         let mut pending = vec![(0usize, 0usize, items.len(), 0usize)];
         while let Some((node, start, end, depth)) = pending.pop() {
@@ -287,8 +288,8 @@ impl Bvh {
                 half
             });
             let left = nodes.len();
-            nodes.push(Node::default());
-            nodes.push(Node::default());
+            nodes.push(BvhNode::default());
+            nodes.push(BvhNode::default());
             nodes[node].first = u32_index(left);
             pending.push((left, start, start + half, depth + 1));
             pending.push((left + 1, start + half, end, depth + 1));
@@ -298,6 +299,19 @@ impl Bvh {
             triangles: items.iter().map(|item| triangles[us(item.triangle)]).collect(),
             faces: items.iter().map(|item| faces[us(item.triangle)]).collect(),
         }
+    }
+
+    /// The nodes, the root first (none without triangles): for copying the
+    /// hierarchy to where rays are cast without this type (a graphics card).
+    #[must_use]
+    pub fn nodes(&self) -> &[BvhNode] {
+        &self.nodes
+    }
+
+    /// The polygon of each triangle, in the order the leaves count them.
+    #[must_use]
+    pub fn leaf_faces(&self) -> &[u32] {
+        &self.faces
     }
 
     /// Number of triangles in the hierarchy.

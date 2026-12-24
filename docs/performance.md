@@ -638,6 +638,46 @@ Bend on 99 906 points 3.74 ms, weighted 6.76 ms. As in 18.9 or faster.
 **On battery** the same laptop holds the graphics card to about 20 W, and the
 10 000 objects take 22 – 27 ms. Measure plugged in.
 
+## Rendering on the graphics card (Grid4D 1.7, step 21.1)
+
+Measured on 2026-12-24 on the same machine, plugged in: the four scenes of
+[Render time](#render-time-grid4d-12-step-161-before-phase-16) at 1280 × 720
+and 16 samples, by the processor (16 threads) and by the
+[prototype on the card](reference/render-gpu.md).
+
+```text
+cargo run --release -p grid4d-raytrace-gpu --example compare -- [scene …] [option …]
+```
+
+| Scene | Processor | NVIDIA RTX 3050 Laptop | | AMD Radeon (built into the processor) | |
+|-------|-----------|------------------------|-|---------------------------------------|-|
+| demo | 0.22 s | 0.02 – 0.03 s | 7 – 14 × | 0.06 s | 4 × |
+| studio | 3.7 s | 0.47 s | 8 × | 2.8 s | 1.3 × |
+| interior | 4.0 s | 0.22 s | 18 × | 1.3 s | 3 × |
+| dense | 1.7 s | 0.75 s | 2.2 × | 1.3 s | 1.3 × |
+
+The best of the runs in which no other program used the NVIDIA card: a game
+editor was open, and runs it took part in were up to three times slower
+(`nvidia-smi pmon` before, during and after each run tells them apart). Both
+devices of this laptop share its power and cooling.
+
+What the numbers show:
+
+- **interior** gains most: many bounces between a few large triangles.
+  **dense** gains least: a million triangles are read from the card's memory
+  in no order. It is the one to watch.
+- **The order of the work matters more than its amount.** Crossing boxes
+  first and testing triangles after was 1.4 – 3.1 times as fast as testing
+  them in between. Many samples over a narrow band took less than half the
+  time of one sample over the whole picture in interior.
+- **The pictures** differ from the processor's in at most 0.02 % of the
+  pixels (by more than 2 levels of 255), on both cards, through Vulkan and
+  DirectX 12.
+- **Building the shader** takes 1 – 3 s the first time through Vulkan, then
+  the driver keeps it (about 10 ms). Through DirectX 12 it takes 15 s (demo)
+  to 49 s (studio), each time the program starts.
+- **Packing** the scene takes 1 ms, 0.1 s for the million triangles of dense.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

@@ -12,11 +12,11 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 20 — Animation and movies (v1.6), from 2026-12-22 |
+| Current phase | 21 — GPU rendering (v1.7), from 2026-12-24 |
 | Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
-| Current step | 20.8 — manual, acceptance and Grid4D 1.6: Phase 20 is complete. R12 and R13 remain open |
-| Next implementation | Phase 21 — GPU rendering (v1.7) |
-| Tests | 1313 workspace tests passed, 44 ignored. Of the ignored checks, the viewport timings and the title's picture ran for 20.8. Clippy, rustfmt and `cargo deny` clean. |
+| Current step | 21.1 — GPU rendering planned, specified and measured with a prototype. R12 and R13 remain open |
+| Next implementation | 21.2 — the graphics card in the program: progress, Adaptive, the denoiser's passes, Render With, the card's self-test |
+| Tests | 1322 workspace tests passed, 51 ignored. Of the ignored checks, the seven that compare the graphics card with the processor ran for 21.1 on two cards, each through Vulkan and DirectX 12. Clippy, rustfmt and `cargo deny` clean. |
 
 ---
 
@@ -4347,6 +4347,56 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   right.
 - **Not checked:** the glTF file in another program, the macOS and Linux
   packages on real machines, and listening to the movie by ear.
+
+## Phase 21 — GPU rendering (v1.7) (from 2026-12-24)
+
+**21.1 — The prototype, the plan and the spec (2026-12-24)**
+
+- **Built:** `grid4d-raytrace` packs a scene into plain tables (`pack.rs`), and
+  a new crate, `grid4d-raytrace-gpu`, follows the processor's paths in a compute
+  shader (`path.wgsl`) with the same random numbers. Meshes, clones, metal,
+  glass, coat, cut-outs, every light, linking, both projections and the render
+  region work. The rest is refused by name. The program does not use it yet, so
+  nothing changes for the user, and the manual is unchanged.
+- **Measured** ([21.1](performance.md#rendering-on-the-graphics-card-grid4d-17-step-211)):
+  2 – 18 times as fast as the processor on an entry-level laptop card, with at
+  most 0.02 % of the pixels different.
+- **Planned:** Phase 21 in seven steps, decisions D66 – D71, risks R18 – R20,
+  the spec [render-gpu.md](reference/render-gpu.md).
+- **Glass shadows without their tint, on AMD only.** The picture was 0.37 %
+  too bright, and stayed so from 4 to 256 samples, so it was no noise. The
+  difference picture showed the glass ball's shadow. The function that looks for
+  what is in the way answered correctly. AMD's Vulkan driver of 2022 built the
+  line that read its answer wrong. Written as two plain questions it is right.
+- **The first test limits would have missed it** (5 % of the pixels, 0.5 % of
+  the brightness; the fault was at 3.1 % and 0.37 %). They are 0.2 % and 0.05 %
+  now, and the old shader was run against them to see them fail.
+- **Windows' software card swaps colours** (blue shows red's value) and leaves
+  some scenes black, without an error. Software cards are never chosen, and a
+  card will have to prove itself on a small scene first (D70).
+- **DirectX 12 needs up to 49 s to build the shader**, Vulkan 1 – 3 s: Vulkan
+  comes first on Windows (D69).
+- **Slower than hoped at first** (1.5 – 5 times). Visiting the boxes first and
+  the triangles after made it 1.4 – 3.1 times faster. A leaf then has to fit its
+  triangle count in 3 bits, but triangles on top of each other share a leaf of
+  any size: such leaves are split while packing, with a test of up to 1 000.
+- **The pace of the work got stuck** at one sample a dispatch: the first one
+  finds the card asleep, and the next size was rounded down to the same. It now
+  counts the work done, and prefers many samples over a narrow band. A test
+  walks it through both cases.
+- **"Vulkan could not be loaded"**, now and then: two threads opened a card at
+  once. Four runs of four failed with a test made for it, none of four since cards are
+  opened one at a time.
+- **Wrong timings:** a game editor in the background took up to 97 % of the
+  card. The first figures were thrown away, and only runs without another
+  program on the card count.
+- **A stack with a ceiling** (found on reading the code again): scenes deeper
+  than 96 boxes would have lost geometry without a word. The shader now gets as
+  much room as the scene asks for.
+- **Out of memory while building** the tests with 16 jobs beside the game
+  editor: four jobs were enough.
+- **Not checked:** macOS (Metal), Linux, Intel cards; a scene larger than the
+  card's memory; a card that is lost half-way.
 
 ---
 

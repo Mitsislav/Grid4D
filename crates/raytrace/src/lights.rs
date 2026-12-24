@@ -354,6 +354,11 @@ impl LightTable {
         self.entries.is_empty()
     }
 
+    /// Every entry with the running sum of the chances up to it.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (Entry, f32)> {
+        self.entries.iter().copied().zip(self.cumulative.iter().copied())
+    }
+
     /// The entry `u` (in [0, 1)) falls on.
     pub(crate) fn choose(&self, u: f32) -> Option<Entry> {
         let last = self.cumulative.len().checked_sub(1)?;

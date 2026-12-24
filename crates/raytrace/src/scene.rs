@@ -14,6 +14,7 @@ use crate::{
     RenderCamera,
     channels::Channels,
     lights::{AreaLight, Entry, LightTable, SurfacePoint},
+    pack::Unsupported,
     picture::Pictures,
 };
 
@@ -899,6 +900,60 @@ impl Build {
             }
         }
         Some(index)
+    }
+}
+
+/// What [`RenderScene::packed`] reads.
+impl RenderScene {
+    pub(crate) const fn bvh(&self) -> &Bvh {
+        &self.bvh
+    }
+
+    /// `triangle`'s corners and smoothed normals (standing still) and its
+    /// object.
+    pub(crate) fn still_triangle(&self, triangle: usize) -> Option<([Vec3; 3], [Vec3; 3], u32)> {
+        let first = triangle * 3;
+        let points = self.triangles.points().get(first..first + 3)?;
+        let normals = self.normals.get(first..first + 3)?;
+        let object = *self.object_of.get(triangle)?;
+        Some((
+            [points[0], points[1], points[2]],
+            [normals[0], normals[1], normals[2]],
+            object,
+        ))
+    }
+
+    /// Per object, the surface that shows all over it (`None`: cut out) and
+    /// the linked lights that do not light it; an error where the surface
+    /// differs from point to point.
+    pub(crate) fn object_surfaces(&self) -> Result<Vec<(Option<Surface>, u64)>, Unsupported> {
+        self.objects
+            .iter()
+            .map(|object| {
+                let layers = self.layers.get(object.layers.0..object.layers.1).unwrap_or(&[]);
+                let mut surface = layers.is_empty().then_some(object.plain);
+                // From the top layer down, the first one that is there.
+                for layer in layers.iter().rev() {
+                    let Some(channels) = self.materials.get(layer.material) else {
+                        continue;
+                    };
+                    if channels.has_pictures() {
+                        return Err(Unsupported::Pictures);
+                    }
+                    if channels.is_solid(None) {
+                        if layer.colours.is_some() {
+                            return Err(Unsupported::VertexColours);
+                        }
+                        surface = Some(channels.surface(None));
+                        break;
+                    }
+                }
+                if surface.is_some_and(|s| s.subsurface > 0.0) {
+                    return Err(Unsupported::Subsurface);
+                }
+                Ok((surface, object.unlit))
+            })
+            .collect()
     }
 }
 

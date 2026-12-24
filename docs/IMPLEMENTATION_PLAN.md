@@ -2257,17 +2257,80 @@ A user makes a ten-second title:
 an animated GIF, H.264 / HEVC / ProRes, movies with transparency, mixing
 several sounds, sound-driven fields, video textures.
 
-## Phase 21 — GPU rendering (v1.7) — outline
+## Phase 21 — GPU rendering (v1.7)
 
-**Goal:** final renders an order of magnitude faster.
+**Goal:** the same final picture, several times sooner. Render, and the
+graphics card does the work; on a machine without one that can, the
+processor does, and the picture is the same.
 
-* The path tracer on wgpu compute (BVH on the GPU, wavefront kernels),
-  matching the CPU tracer's reference images within noise (D28); the CPU
-  tracer stays the reference and the fallback.
-* A real-time preview mode in the viewport (image-based lighting,
-  screen-space reflections, the Phase 15 materials) for look development.
-* Risks: compute portability across Vulkan / Metal / DX12 (R7); a GPU memory
-  budget for big scenes.
+### Where things stand (2026-12-24, Grid4D 1.6)
+
+* **The path tracer** runs on the processor alone
+  ([render-engine.md](reference/render-engine.md)): the ten-second title of
+  1.6 took 20 minutes at 4 samples a pixel.
+* **wgpu 30** offers compute shaders on Vulkan, Metal and DirectX 12. Its
+  hardware ray tracing is experimental and asks for `unsafe`, which we do not
+  allow, so the shader crosses our own hierarchy.
+* **The prototype of 21.1** renders the four scenes of the render budget
+  2 – 18 times as fast on an entry-level laptop card
+  ([measurements](performance.md#rendering-on-the-graphics-card-grid4d-17-step-211)),
+  with at most 0.02 % of the pixels different from the processor's.
+
+### Design
+
+* **A new crate, `grid4d-raytrace-gpu`** (D66), on `grid4d-raytrace` and
+  wgpu, without the interface. `grid4d-raytrace` stays free of graphics cards:
+  it only packs a scene into plain tables.
+* **The processor's renderer is the reference and the fallback** (D28). The
+  card follows the same paths with the same random numbers (D67), so tests
+  compare pixels, not noise, and an animation can change device unseen.
+* **One shader with the boxes first, then the triangles** (D68). Queues by
+  kind of work (a wavefront) come only if the measurements of 21.3 ask for
+  them: pictures and layers make the shader longer.
+* **Vulkan or Metal, else DirectX 12; never software** (D69).
+* **The card proves itself** (D70) on a small scene before its first use with
+  a driver. Two of the five combinations tried in 21.1 were wrong in silence.
+* **Render With** (D71) is a preference: Automatic, Graphics Card, Processor.
+  The document stores nothing about it, so `.g4d` version 9 stays current
+  unless a step needs data.
+* **Whole or not at all:** a scene with something the card cannot do yet goes
+  to the processor, and the Picture Viewer says which rendered it.
+* **Looking at materials** while working: the interactive Render View on the
+  card. The outline's rasterised preview (reflections of the surroundings in
+  the viewport) is built only if the Render View stays too slow for it: its
+  first picture should come within 100 ms of a change at 1280 × 720.
+* **Rules kept**: specs first; no `unsafe`; Greek for every text; the
+  viewport's frame stays allocation-free, and the window never waits for a
+  render.
+
+### Steps
+
+| Step | Size | Work |
+|------|------|------|
+| 21.1 | L | The prototype: the scene packed (`pack.rs`), the shader, dispatches kept short, tests against the processor on two cards through Vulkan and DirectX 12, the measurements; this plan and the spec [render-gpu.md](reference/render-gpu.md) |
+| 21.2 | L | **In the program**: passes over time like the processor's (progress, stopping, Adaptive, region), the denoiser's passes, frames of an animation, Render With, the card's self-test, falling back, what rendered the picture; a CI job with a software Vulkan if it renders correctly |
+| 21.3 | L | **Materials**: pictures with their filtering and projections, layers and cut-outs, normal and bump maps, displacement (already in the triangles), vertex colours; the shader measured again (D68) |
+| 21.4 | M | **Surroundings and the camera**: Sky, Environment, depth of field, motion blur |
+| 21.5 | M | **The rest**: subsurface scattering, all render passes, light groups and IDs. Every scene renders on the card |
+| 21.6 | M | **The Render View on the card**, changed materials and lights without packing the whole scene again; the decision about a rasterised preview |
+| 21.7 | S | The manual's chapter, an acceptance test, the budget re-measured; release v1.7 |
+
+### Acceptance
+
+1. An artist opens the *Title* example and renders its movie: on the reference
+   laptop in at most a third of the processor's time, the pictures the same
+   within the spec's limits.
+2. Every reference picture of `crates/raytrace/tests` comes out the same on
+   the card, within the same limits.
+3. With *Render With* on Processor nothing changes from 1.6: same pictures,
+   same times.
+4. A card that fails half-way leaves a finished render, and a message.
+5. The interface answers while the card renders: the viewport stays above 30
+   frames a second with the 10 000-object scene.
+
+**Not in Phase 21:** hardware ray tracing, several cards at once, rendering
+on another computer, vendor interfaces (CUDA, OptiX, HIP, Metal ray tracing),
+the denoiser itself on the card.
 
 ## Phase 22 — Characters (v1.8) — outline
 
@@ -2434,6 +2497,12 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D63 | Sound | One sound per document, linked or embedded like textures; the libraries chosen by a spike: `symphonia` reads files (pure Rust; MPL-2.0, used unmodified like `smartstring`), `cpal` plays them through the system's own interface (Apache-2.0); movies hold FLAC (MP4) or plain samples (MOV) | Phase 20 |
 | D64 | glTF animation | Position, rotation and scale only; whatever has no equal in glTF is sampled per frame | Phase 20 |
 | D65 | Starter scenes | Our own documents, built into the program and opened as untitled copies; no downloads | Phase 20 |
+| D66 | Where GPU rendering lives | A crate of its own, `grid4d-raytrace-gpu`, on `grid4d-raytrace` and wgpu; the renderer itself only packs its scene into plain tables. Its own device, apart from the viewport's | Phase 21 |
+| D67 | The same paths | The shader draws the processor's random numbers in the same order: pictures equal but for rounding, tests with narrow limits, a change of device unseen. Our own hierarchy in the shader: wgpu's hardware ray tracing needs `unsafe` | Phase 21 |
+| D68 | One shader, no queues | A path is followed in one shader, boxes first and then triangles (1.4 – 3.1 times as fast as mixed). A wavefront only if pictures and layers (21.3) slow it down by more than a quarter | Phase 21 |
+| D69 | Which interface | Vulkan or Metal first, DirectX 12 only without them (its shader compiler takes 15 – 50 s), never a card played by software | Phase 21 |
+| D70 | The card proves itself | A small scene rendered by both devices before the first use with a driver; one that differs is not used | Phase 21 |
+| D71 | Render With | A preference of the machine (Automatic, Graphics Card, Processor), not document data | Phase 21 |
 | R5 | Scope against capacity | The suites Grid4D is compared with have large teams. Ship one phase per minor release in the order above; a phase may be cut, never the rules (undo, tests, docs, the frame budget) | ongoing |
 | R6 | Robust mesh booleans | Coplanar and degenerate cases break naive booleans; Phase 17 starts with a spike on exact predicates and a fuzzed test corpus before any interface. 17.2: the plane-based method passes the corpus, property tests and a fuzz target; its speed is 17.3's work (the product shell 29 – 38 ms against a target of 8 ms) | Phase 17 |
 | R7 | GPU compute portability | Shader behaviour differs between Vulkan, Metal and DX12; CI renders the reference scenes on every backend it has and compares with the CPU tracer | Phase 21 |
@@ -2447,6 +2516,9 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R15 | AV1 playback | Older systems cannot play AV1 (Safari before its hardware support, Windows without the free extension); MOV and numbered pictures stay beside it, and the manual says which to choose | Phase 20 |
 | R16 | Encoding speed | Without assembly the encoder is slower: 230 ms for a 1280 × 720 frame on 16 threads (2026-12-22), small beside a path-traced frame; tiles keep it parallel. Watch it when Phase 21 makes frames fast | Phase 20 |
 | R17 | Sound on three systems | Output needs system interfaces (ALSA headers to build on Linux) and has no device in CI; the spike of 20.5 decides, and a missing device must never stop Grid4D | Phase 20 |
+| R18 | Faulty shader compilers | Drivers build a shader wrong without an error (found in 21.1: AMD's Vulkan of 2022, Windows' software card). The self-test (D70), narrow limits and the processor as fallback; every fault noted in [render-gpu.md](reference/render-gpu.md#known-compiler-faults) | Phase 21 |
+| R19 | Memory on the card | The whole scene must fit, pictures included; a scene that does not goes to the processor. Watch pictures (21.3), the largest part | Phase 21 |
+| R20 | One computer to measure on | Only an NVIDIA and an AMD card under Windows here: Metal, Linux and Intel cards are untried until someone runs `compare` on them | Phase 21 |
 
 ---
 
@@ -2512,4 +2584,9 @@ to Phase 22 and GPU rendering forward to Phase 21. It was finished on
 animation, starter scenes and render presets, a
 [walkthrough of a ten-second title](manual.md#108-a-ten-second-title-step-by-step)
 and an acceptance test that makes the same title. Grid4D 1.6.0 freezes the v9
-archive. The next phase is [GPU rendering](#phase-21--gpu-rendering-v17--outline).
+archive. The next phase is [GPU rendering](#phase-21--gpu-rendering-v17).
+
+Phase 21 (GPU rendering, v1.7) started on 2026-12-24. Step 21.1 measured a
+prototype against the processor and wrote the plan and its
+[spec](reference/render-gpu.md). **Next action:** 21.2, the card in the
+program.
