@@ -462,89 +462,6 @@ fn render_picture(level: &grid4d_io::Level, color_space: ColorSpace) -> Option<A
     Picture::new(level.width, level.height, texels).map(Arc::new)
 }
 
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, reason = "test code")]
-
-    use super::*;
-
-    /// A fresh folder under the system's temp folder for one test.
-    fn folder(test: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("grid4d-ui-textures-{}-{test}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    /// A `width × 1` PNG.
-    pub(crate) fn png(width: u32) -> Vec<u8> {
-        let pixels = vec![200u8; usize::try_from(width).unwrap() * 4];
-        grid4d_io::png_bytes(width, 1, grid4d_io::Channels::Rgba, &pixels).unwrap()
-    }
-
-    #[test]
-    fn pictures_load_in_the_background_and_missing_files_are_told() {
-        let dir = folder("load");
-        let path = dir.join("wood.png");
-        std::fs::write(&path, png(4)).unwrap();
-        let mut textures = Textures::default();
-        let wood = textures.insert(Texture::linked(path));
-        let gone = textures.insert(Texture::linked(dir.join("gone.png")));
-        let broken = textures.insert(Texture::linked(dir.join("broken.png")));
-        std::fs::write(dir.join("broken.png"), b"not a picture").unwrap();
-        let logo = textures.insert(Texture {
-            name: "Logo".to_owned(),
-            source: TextureSource::Embedded {
-                file_name: "logo.png".to_owned(),
-                bytes: png(2).into(),
-            },
-            color_space: ColorSpace::Srgb,
-        });
-
-        let mut cache = TextureCache::default();
-        let status = |cache: &TextureCache, textures: &Textures, id| {
-            let texture = textures.get(id).unwrap();
-            match cache.status(id, texture) {
-                Status::Ready { image, .. } => format!("ready {}", image.size().0),
-                Status::Loading => "loading".to_owned(),
-                Status::Missing => "missing".to_owned(),
-                Status::Failed(_) => "failed".to_owned(),
-            }
-        };
-        cache.wait(&textures);
-        assert_eq!(status(&cache, &textures, wood), "ready 4");
-        let stamp = cache.stamp(wood, textures.get(wood).unwrap()).unwrap();
-        assert_eq!(stamp.width, 4);
-        assert!(Arc::ptr_eq(
-            &stamp,
-            &cache.stamp(wood, textures.get(wood).unwrap()).unwrap()
-        ));
-        assert!(cache.stamp(gone, textures.get(gone).unwrap()).is_none());
-        assert_eq!(status(&cache, &textures, gone), "missing");
-        assert_eq!(status(&cache, &textures, broken), "failed");
-        assert_eq!(status(&cache, &textures, logo), "ready 2");
-        assert_eq!(cache.missing(&textures), 1);
-        assert!(!cache.update(&textures), "nothing left to load");
-
-        // The missing file appears: seen at the next check.
-        std::fs::write(dir.join("gone.png"), png(8)).unwrap();
-        cache.entries.get_mut(&gone).unwrap().checked -= CHECK_EVERY;
-        assert!(cache.update(&textures), "loading again");
-        cache.wait(&textures);
-        assert_eq!(status(&cache, &textures, gone), "ready 8");
-
-        // Relinked: the new file is loaded; removed: forgotten.
-        textures.get_mut(wood).unwrap().source = TextureSource::Linked(dir.join("gone.png"));
-        cache.wait(&textures);
-        assert_eq!(status(&cache, &textures, wood), "ready 8");
-        assert_eq!(cache.stamp(wood, textures.get(wood).unwrap()).unwrap().width, 8);
-        textures.remove(logo);
-        cache.update(&textures);
-        assert!(!cache.entries.contains_key(&logo));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
 /// The widest grey picture handed to evaluation (a Displace's picture is
 /// read per point, so a smaller level suffices).
 const GREY_WIDTH: u32 = 1024;
@@ -686,5 +603,88 @@ impl GreyPictures {
     #[must_use]
     pub const fn pictures(&self) -> &grid4d_eval::Pictures {
         &self.current
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "test code")]
+
+    use super::*;
+
+    /// A fresh folder under the system's temp folder for one test.
+    fn folder(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("grid4d-ui-textures-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A `width × 1` PNG.
+    pub(crate) fn png(width: u32) -> Vec<u8> {
+        let pixels = vec![200u8; usize::try_from(width).unwrap() * 4];
+        grid4d_io::png_bytes(width, 1, grid4d_io::Channels::Rgba, &pixels).unwrap()
+    }
+
+    #[test]
+    fn pictures_load_in_the_background_and_missing_files_are_told() {
+        let dir = folder("load");
+        let path = dir.join("wood.png");
+        std::fs::write(&path, png(4)).unwrap();
+        let mut textures = Textures::default();
+        let wood = textures.insert(Texture::linked(path));
+        let gone = textures.insert(Texture::linked(dir.join("gone.png")));
+        let broken = textures.insert(Texture::linked(dir.join("broken.png")));
+        std::fs::write(dir.join("broken.png"), b"not a picture").unwrap();
+        let logo = textures.insert(Texture {
+            name: "Logo".to_owned(),
+            source: TextureSource::Embedded {
+                file_name: "logo.png".to_owned(),
+                bytes: png(2).into(),
+            },
+            color_space: ColorSpace::Srgb,
+        });
+
+        let mut cache = TextureCache::default();
+        let status = |cache: &TextureCache, textures: &Textures, id| {
+            let texture = textures.get(id).unwrap();
+            match cache.status(id, texture) {
+                Status::Ready { image, .. } => format!("ready {}", image.size().0),
+                Status::Loading => "loading".to_owned(),
+                Status::Missing => "missing".to_owned(),
+                Status::Failed(_) => "failed".to_owned(),
+            }
+        };
+        cache.wait(&textures);
+        assert_eq!(status(&cache, &textures, wood), "ready 4");
+        let stamp = cache.stamp(wood, textures.get(wood).unwrap()).unwrap();
+        assert_eq!(stamp.width, 4);
+        assert!(Arc::ptr_eq(
+            &stamp,
+            &cache.stamp(wood, textures.get(wood).unwrap()).unwrap()
+        ));
+        assert!(cache.stamp(gone, textures.get(gone).unwrap()).is_none());
+        assert_eq!(status(&cache, &textures, gone), "missing");
+        assert_eq!(status(&cache, &textures, broken), "failed");
+        assert_eq!(status(&cache, &textures, logo), "ready 2");
+        assert_eq!(cache.missing(&textures), 1);
+        assert!(!cache.update(&textures), "nothing left to load");
+
+        // The missing file appears: seen at the next check.
+        std::fs::write(dir.join("gone.png"), png(8)).unwrap();
+        cache.entries.get_mut(&gone).unwrap().checked -= CHECK_EVERY;
+        assert!(cache.update(&textures), "loading again");
+        cache.wait(&textures);
+        assert_eq!(status(&cache, &textures, gone), "ready 8");
+
+        // Relinked: the new file is loaded; removed: forgotten.
+        textures.get_mut(wood).unwrap().source = TextureSource::Linked(dir.join("gone.png"));
+        cache.wait(&textures);
+        assert_eq!(status(&cache, &textures, wood), "ready 8");
+        assert_eq!(cache.stamp(wood, textures.get(wood).unwrap()).unwrap().width, 8);
+        textures.remove(logo);
+        cache.update(&textures);
+        assert!(!cache.entries.contains_key(&logo));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

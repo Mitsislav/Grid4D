@@ -205,7 +205,7 @@ pub fn line_cut(
         } else {
             alpha >= -1e-6 && beta >= -1e-6 && alpha + beta > 0.0
         };
-        (reached && visible(x)).then(|| beta / (alpha + beta))
+        (reached && visible(x)).then_some(beta / (alpha + beta))
     };
     cut_by_plane(mesh, topology, cut.eye, normal, along, cut.connect, None)
 }

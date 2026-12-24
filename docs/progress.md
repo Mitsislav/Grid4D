@@ -4395,6 +4395,12 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   much room as the scene asks for.
 - **Out of memory while building** the tests with 16 jobs beside the game
   editor: four jobs were enough.
+- **The checks on GitHub failed after the push**, on all three systems: Rust
+  1.101 had come out 40 minutes earlier, and its Clippy is stricter about two
+  old places (a closure in the Line Cut, a test module in the middle of
+  `textures.rs`). Both are changed, without a change in what they do. GitHub
+  always takes the newest stable Rust, so a red check on untouched code can
+  mean a new release: update the local one first.
 - **Not checked:** macOS (Metal), Linux, Intel cards; a scene larger than the
   card's memory; a card that is lost half-way.
 
