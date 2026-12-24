@@ -145,7 +145,9 @@ impl Editor {
         self.refresh();
         let picture = self.editor.renders.picture(number).unwrap();
         assert!(!picture.failed, "{}", picture.note);
-        (picture.state, picture.frames_done)
+        // `frames_done` is what the editor had heard of when it stopped; the
+        // worker may have added one more frame by then.
+        (picture.state, picture.saved)
     }
 }
 

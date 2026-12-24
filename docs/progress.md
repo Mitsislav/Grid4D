@@ -4340,6 +4340,11 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
 - **The release program** started, opened the title, drew it on the graphics
   card and closed cleanly. In a low Timeline there is no room for the waveform,
   so the manual says to drag its edge up.
+- **Found by CI on macOS:** the acceptance test failed when Stop came just as a
+  frame ended. The movie then holds that frame too (151), and the picture's
+  saved count says so, but the test compared the file with the frames the editor
+  had heard of before Stop (150). It now reads the saved count. The program was
+  right.
 - **Not checked:** the glTF file in another program, the macOS and Linux
   packages on real machines, and listening to the movie by ear.
 
