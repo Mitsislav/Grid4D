@@ -13,7 +13,7 @@ solved them. Newest steps at the bottom of each phase.
 | | |
 |-|-|
 | Current phase | 20 — Animation and movies (v1.6), from 2026-12-22 |
-| Last release | 1.5.1, tag `v1.5.1` (2026-12-16), a library security update for 1.5.0. 1.6.0 is prepared, not tagged yet |
+| Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
 | Current step | 20.8 — manual, acceptance and Grid4D 1.6: Phase 20 is complete. R12 and R13 remain open |
 | Next implementation | Phase 21 — GPU rendering (v1.7) |
 | Tests | 1313 workspace tests passed, 44 ignored. Of the ignored checks, the viewport timings and the title's picture ran for 20.8. Clippy, rustfmt and `cargo deny` clean. |
