@@ -1518,6 +1518,52 @@ fn render_region_picture() {
 /// shot finished and rendering, a file that could not be read):
 ///
 /// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored render_queue_picture`
+/// Preferences ▸ Render ▸ Render With and a render of the graphics card in
+/// the Picture Viewer, which names it.
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics card"]
+fn render_with_picture() {
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (language, name) in [(Language::English, "render-with"), (Language::Greek, "render-with-el")] {
+        let mut harness = harness(language, ColorTheme::Dark);
+        grid4d_ui::i18n::set_language(language);
+        let shell = harness.state_mut();
+        shell.editor.renders.use_graphics_cards();
+        (shell.doc.render.width, shell.doc.render.height) = (960, 540);
+        shell.doc.render.samples = 128;
+        shell.editor.show_preferences = true;
+        shell
+            .editor
+            .commands
+            .push(grid4d_ui::EditorCommand::RenderToPictureViewer);
+        harness.run_steps(2);
+        save(&mut harness, &dir, &format!("{name}-preparing"));
+        while harness.state().editor.renders.is_rendering() {
+            harness.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        harness.run_steps(3);
+        // The two windows side by side, each moved by its title bar.
+        for (title, to) in [("Picture Viewer", [730.0, 110.0]), ("Preferences", [1127.0, 110.0])] {
+            let title = grid4d_ui::i18n::tr(title);
+            let windows = harness.query_all_by_label(title).map(|node| node.rect());
+            let window = windows.max_by(|a, b| a.area().total_cmp(&b.area())).unwrap();
+            let from = window.right_top() + egui::vec2(-80.0, 17.0);
+            harness.drag_at(from);
+            harness.run_steps(2);
+            harness.hover_at(to.into());
+            harness.run_steps(2);
+            harness.drop_at(to.into());
+            harness.run_steps(2);
+        }
+        save(&mut harness, &dir, name);
+        let editor = &harness.state().editor;
+        println!("{:?}", editor.renders.shown_picture().map(|p| (&p.by, p.elapsed)));
+    }
+}
+
 #[test]
 #[ignore = "renders a picture for the manual; needs a graphics adapter"]
 fn render_queue_picture() {

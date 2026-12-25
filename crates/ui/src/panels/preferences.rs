@@ -1,16 +1,18 @@
 //! Edit ▸ Preferences…: the user's settings, written at once (they are not
 //! document data, so not undoable). Spec: `docs/reference/workspace-preferences.md`.
 
-use egui::{ComboBox, DragValue, Grid, Id, Ui, Window};
+use egui::{ComboBox, DragValue, Grid, Id, RichText, Ui, Window};
+use grid4d_raytrace_gpu::GpuError;
 use grid4d_render::ShadingMode;
 
-use crate::i18n::{key, tr};
+use crate::i18n::{key, tr, trf};
 use crate::{
     EditorCommand, EditorState,
     i18n::Language,
     panels::viewport::shading_label,
     preferences::{Preferences, Units},
-    theme::ColorTheme,
+    render_card::{RenderWith, reason},
+    theme::{ColorTheme, palette as p},
     widgets::{attr_label, section_heading},
 };
 
@@ -32,7 +34,8 @@ pub fn show(ctx: &egui::Context, editor: &mut EditorState) {
         .default_pos(ctx.content_rect().center() - egui::vec2(WINDOW_WIDTH * 0.5, 200.0))
         .show(ctx, |ui| {
             ui.set_width(WINDOW_WIDTH);
-            apply_views = contents(ui, &mut editor.preferences);
+            let card = editor.renders.cards().status(editor.preferences.render_with);
+            apply_views = contents(ui, &mut editor.preferences, card);
             ui.collapsing(tr("Brush Presets"), |ui| {
                 egui::ScrollArea::vertical()
                     .max_height(160.)
@@ -45,8 +48,9 @@ pub fn show(ctx: &egui::Context, editor: &mut EditorState) {
     editor.show_preferences = open;
 }
 
-/// The settings; returns whether Apply to Views was clicked.
-fn contents(ui: &mut Ui, prefs: &mut Preferences) -> bool {
+/// The settings; returns whether Apply to Views was clicked. `card`: the
+/// graphics card final renders use, or why none, once one was looked for.
+fn contents(ui: &mut Ui, prefs: &mut Preferences, card: Option<Result<(String, String), GpuError>>) -> bool {
     section_heading(ui, "Interface");
     Grid::new("grid4d.preferences.interface").num_columns(2).show(ui, |ui| {
         attr_label(ui, "Theme", LABEL_WIDTH);
@@ -118,6 +122,35 @@ fn contents(ui: &mut Ui, prefs: &mut Preferences) -> bool {
         );
         ui.end_row();
     });
+
+    section_heading(ui, "Render");
+    Grid::new("grid4d.preferences.rendering").num_columns(2).show(ui, |ui| {
+        attr_label(ui, "Render With", LABEL_WIDTH);
+        let combo = ComboBox::from_id_salt("grid4d.preferences.render_with")
+            .selected_text(tr(prefs.render_with.label()))
+            .width(180.0)
+            .show_ui(ui, |ui| {
+                for with in RenderWith::ALL {
+                    ui.selectable_value(&mut prefs.render_with, with, tr(with.label()));
+                }
+            })
+            .response;
+        ui.ctx()
+            .accesskit_node_builder(combo.id, |node| node.set_label(tr("Render With")));
+        combo.on_hover_text(tr(
+                "What final renders use. Automatic: the graphics card when it can render the scene, else the processor. The picture is the same",
+            ));
+        ui.end_row();
+    });
+    let status = match (prefs.render_with, card) {
+        (RenderWith::Processor, _) => None,
+        (_, None) => Some(tr("The graphics card is tried by the first render.").to_owned()),
+        (_, Some(Ok((name, backend)))) => Some(format!("{name} ({backend})")),
+        (_, Some(Err(error))) => Some(trf("Processor: {0}", &[&reason(&error)])),
+    };
+    if let Some(status) = status {
+        ui.label(RichText::new(status).size(11.0).color(p().text_dim));
+    }
 
     section_heading(ui, "Views");
     let views = &mut prefs.views;

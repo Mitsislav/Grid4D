@@ -36,6 +36,9 @@ saved.
 - **Progressive**: the first picture appears after one sample per pixel and
   sharpens as more arrive; a bar shows the progress, the information line the
   samples and the time.
+- **What rendered it** (21.2): the information line ends with the graphics
+  card's name or Processor; pointing at it says why it was not the card
+  ([render-gpu.md](render-gpu.md)).
 - **In the background**: the application stays usable; editing the scene does
   not change a render that runs (it renders the scene as it was when it
   started).

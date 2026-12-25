@@ -2307,6 +2307,7 @@ dependencies = [
  "grid4d-plugin-scatter",
  "grid4d-plugin-wave",
  "grid4d-raytrace",
+ "grid4d-raytrace-gpu",
  "grid4d-render",
  "grid4d-scene",
  "grid4d-script",

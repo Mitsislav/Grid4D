@@ -546,6 +546,11 @@ pub fn apply_pending(doc: &mut Document, editor: &mut EditorState, viewport: &mu
     for (path, why) in editor.renders.take_failed_movies() {
         file::movie_failed(editor, &path, &why);
     }
+    editor.renders.with = editor.preferences.render_with;
+    if let Some(error) = editor.renders.cards().take_news() {
+        editor.file.alert = Some(crate::render_card::alert(&error));
+        changed = true;
+    }
     // The Render Queue moves on once its render's frames are saved.
     changed |= editor.render_queue.update(&mut editor.renders);
     if editor.commands.is_empty() {

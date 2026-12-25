@@ -46,6 +46,7 @@ grid4d-plugin-scatter = { path = "plugins/scatter" }
 grid4d-eval = { path = "crates/eval" }
 grid4d-render = { path = "crates/render" }
 grid4d-raytrace = { path = "crates/raytrace" }
+grid4d-raytrace-gpu = { path = "crates/raytrace-gpu" }
 grid4d-sim = { path = "crates/sim" }
 grid4d-io = { path = "crates/io" }
 grid4d-ui = { path = "crates/ui" }

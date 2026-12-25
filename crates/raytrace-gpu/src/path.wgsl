@@ -50,13 +50,17 @@ struct Globals {
     entries: u32,
     triangles: u32,
     unused: u32,
-    // This dispatch: its first pixel, first sample and samples per pixel.
-    first: vec2<u32>,
+    // This dispatch: the pixels of the list from `first` on, how many, and
+    // the first and the number of their samples.
+    first: u32,
+    count: u32,
     first_sample: u32,
     samples: u32,
-    // One past its last pixel.
-    end: vec2<u32>,
-    unused2: vec2<u32>,
+    // Where the parts of `pixels` start (NONE: not asked for).
+    halves: u32,
+    firsts: u32,
+    list: u32,
+    unused2: u32,
 }
 
 // Two boxes of the hierarchy and where they lead.
@@ -156,8 +160,11 @@ struct Entry {
 @group(0) @binding(5) var<storage, read> lights: array<Light>;
 @group(0) @binding(6) var<storage, read> areas: array<Area>;
 @group(0) @binding(7) var<storage, read> entries: array<Entry>;
-// Per pixel: the sum of its samples' colours, and how many met a surface.
-@group(0) @binding(8) var<storage, read_write> sums: array<vec4<f32>>;
+// Per pixel, one part after the other: the sum of its samples' colours, and
+// how many met a surface; the same of its odd-numbered samples (`halves`);
+// what its samples met first, two rows each (`firsts`: depth and normal,
+// colour and how many). Then the numbers of the pixels to sample (`list`).
+@group(0) @binding(8) var<storage, read_write> pixels: array<vec4<u32>>;
 
 // ── Small things ────────────────────────────────────────────────────────────
 
@@ -1067,6 +1074,11 @@ struct At {
     entering: bool,
 }
 
+// What the sample's path met first, for passes and the denoiser: its depth
+// and normal, its colour and 1 if there was anything.
+var<private> first_place: vec4<f32>;
+var<private> first_color: vec4<f32>;
+
 const ENDED: u32 = 0u;
 const GOES_ON: u32 = 1u;
 // The camera's ray met nothing.
@@ -1270,6 +1282,10 @@ fn step(path: ptr<function, Path>) -> u32 {
     if dot(at.n, v) <= 0.0 {
         at.n = at.geometric;
     }
+    if depth == 0u {
+        first_place = vec4<f32>(dot(hit.position - g.eye, g.forward), at.n);
+        first_color = vec4<f32>(object.color, 1.0);
+    }
     if largest(object.emission) > 0.0 {
         var weight = 1.0;
         if (*path).density >= 0.0 {
@@ -1351,22 +1367,47 @@ fn begin(pixel: vec2<u32>, index: u32) -> Path {
 // Each invocation follows its pixel's samples one after another, each to its
 // end. (Beginning the next sample inside the same loop, so that a path that
 // ends makes room at once, was measured and is no faster.)
-@compute @workgroup_size(8, 8)
+@compute @workgroup_size(64)
 fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
-    let pixel = g.first + id.xy;
-    if any(pixel >= g.end) {
+    if id.x >= g.count {
         return;
     }
+    let entry = g.first + id.x;
+    let index = pixels[g.list + (entry >> 2u)][entry & 3u];
+    let pixel = vec2<u32>(index % g.width, index / g.width);
     var sum = vec4<f32>(0.0);
+    var half = vec4<f32>(0.0);
+    var place = vec4<f32>(0.0);
+    var color = vec4<f32>(0.0);
     for (var i = 0u; i < g.samples; i++) {
-        var path = begin(pixel, g.first_sample + i);
+        let sample = g.first_sample + i;
+        var path = begin(pixel, sample);
+        first_place = vec4<f32>(0.0);
+        first_color = vec4<f32>(0.0);
         var state = GOES_ON;
         while state == GOES_ON {
             state = step(&path);
         }
         if state == ENDED {
-            sum += vec4<f32>(path.radiance, 1.0);
+            let one = vec4<f32>(path.radiance, 1.0);
+            sum += one;
+            if (sample & 1u) == 1u {
+                half += one;
+            }
         }
+        place += first_place;
+        color += first_color;
     }
-    sums[pixel.y * g.width + pixel.x] += sum;
+    add(index, sum);
+    if g.halves != NONE {
+        add(g.halves + index, half);
+    }
+    if g.firsts != NONE {
+        add(g.firsts + index * 2u, place);
+        add(g.firsts + index * 2u + 1u, color);
+    }
+}
+
+fn add(row: u32, value: vec4<f32>) {
+    pixels[row] = bitcast<vec4<u32>>(bitcast<vec4<f32>>(pixels[row]) + value);
 }

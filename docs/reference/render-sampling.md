@@ -54,7 +54,10 @@ documents start with both on (our choice; the template's settings).
   Samples.
 - Deterministic: the passes and which pixels continue depend only on the
   scene, the settings and the seed, never on threads (rows still run in
-  parallel; decisions are taken between passes).
+  parallel; decisions are taken between passes) nor on how the samples are
+  cut into passes: the sample counts at which decisions are taken are fixed
+  from the minimum on (corrected in 21.2: a pass that ended between two
+  decisions used to put the next one off).
 - The Picture Viewer's information line shows the average samples per pixel
   and how many pixels reached the maximum; a **Samples per Pixel** entry
   (a heat map, dark blue to yellow) can be shown in its Pass menu; it is

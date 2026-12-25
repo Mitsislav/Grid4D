@@ -7,6 +7,24 @@ may grow in a minor version and change only in a major one.
 
 ## [Unreleased]
 
+### Added
+
+- Final renders use the graphics card when it can render the scene, often
+  several times sooner than the processor, with the same picture. Preferences ▸
+  Render ▸ Render With chooses: Automatic, Graphics Card or Processor. The
+  Picture Viewer names what rendered each picture. Scenes with pictures on
+  materials, a Sky, an Environment, depth of field, motion blur or
+  subsurface scattering still go to the processor.
+
+### Fixed
+
+- Adaptive sampling took more samples than it needed: after the minimum,
+  final renders hardly ever checked again which pixels were clean. They now
+  check at every step as intended and finish sooner, at the noise the
+  threshold asks for.
+- The Picture Viewer's window no longer grows by itself when the line at its
+  bottom needs a second row, as with a long file name.
+
 ## [1.6.0] - 2026-12-23
 
 Animation and movies: open a starter scene, time it to a sound, move things

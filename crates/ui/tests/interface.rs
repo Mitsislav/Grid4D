@@ -9,7 +9,9 @@ use egui::{Key, Modifiers, PointerButton, Pos2, accesskit::Role};
 use egui_kittest::{Harness, kittest::Queryable};
 use glam::Vec3;
 use grid4d_scene::{Document, NodeId, ObjectKind, ObjectKindTag};
-use grid4d_ui::{EditorCommand, EditorState, ViewportPanel, shell::Shell, workspace::Workspace};
+use grid4d_ui::{
+    EditorCommand, EditorState, ViewportPanel, render_card::RenderWith, shell::Shell, workspace::Workspace,
+};
 
 /// The interface with the demo scene, the first object active, as Grid4D
 /// starts (without a GPU: the viewport takes input but draws no picture).
@@ -578,4 +580,45 @@ fn the_sound_is_set_on_the_project_page_and_turned_off_beside_the_loop_button() 
     h.get_by_role_and_label(Role::Button, "Remove").click();
     h.run_steps(3);
     assert!(h.state().doc.sound.is_none());
+}
+
+#[test]
+fn render_with_is_chosen_in_the_preferences_and_the_viewer_names_what_rendered() {
+    let mut harness = harness();
+    harness.state_mut().editor.show_preferences = true;
+    harness.run_steps(3);
+    // Nothing rendered yet: no card was looked for.
+    harness.get_by_label("The graphics card is tried by the first render.");
+    let choose = |harness: &mut Harness<'_, Shell>, from: RenderWith, to: RenderWith| {
+        let combo = harness.get_by_role_and_label(Role::ComboBox, "Render With").rect();
+        assert_eq!(harness.state().editor.preferences.render_with, from);
+        click_at(harness, combo.center(), Modifiers::NONE, 1);
+        let choice = harness.get_by_role_and_label(Role::Button, to.label()).rect();
+        click_at(harness, choice.center(), Modifiers::NONE, 1);
+        assert_eq!(harness.state().editor.preferences.render_with, to);
+    };
+    choose(&mut harness, RenderWith::Automatic, RenderWith::Processor);
+    assert!(
+        harness
+            .query_by_label("The graphics card is tried by the first render.")
+            .is_none()
+    );
+    choose(&mut harness, RenderWith::Processor, RenderWith::GraphicsCard);
+
+    // The tests have no cards: the processor renders, and the viewer says why.
+    let render = &mut harness.state_mut().doc.render;
+    (render.width, render.height, render.samples) = (24, 14, 2);
+    harness
+        .state_mut()
+        .editor
+        .commands
+        .push(EditorCommand::RenderToPictureViewer);
+    harness.run_steps(2);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while harness.state().editor.renders.is_rendering() {
+        assert!(std::time::Instant::now() < until, "the render did not end");
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+    harness.get_by_label_contains("Processor (no graphics card can be used)");
 }

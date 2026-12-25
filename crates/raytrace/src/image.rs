@@ -1,5 +1,10 @@
 //! A rendered picture.
 
+use rayon::prelude::*;
+
+/// Pixels a thread converts at least: fewer are not worth sharing.
+const ROW: usize = 4096;
+
 /// A picture in linear RGB with premultiplied alpha (alpha: how much of the pixel
 /// objects cover), rows from the top.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,17 +67,18 @@ impl Image {
     /// straight (not premultiplied), four bytes per pixel.
     #[must_use]
     pub fn to_rgba8(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.pixels.len() * 4);
-        for &[r, g, b, a] in &self.pixels {
+        let mut bytes = vec![0; self.pixels.len() * 4];
+        let pixels = bytes.as_chunks_mut::<4>().0.par_iter_mut().zip(&self.pixels);
+        pixels.with_min_len(ROW).for_each(|(out, &[r, g, b, a])| {
             let alpha = a.clamp(0.0, 1.0);
             let straight = |c: f32| if alpha > 0.0 { c / alpha } else { 0.0 };
-            bytes.extend([
+            *out = [
                 to_byte(linear_to_srgb(straight(r))),
                 to_byte(linear_to_srgb(straight(g))),
                 to_byte(linear_to_srgb(straight(b))),
                 to_byte(alpha),
-            ]);
-        }
+            ];
+        });
         bytes
     }
 
@@ -80,11 +86,12 @@ impl Image {
     /// sRGB-encoded (clamped), three bytes per pixel.
     #[must_use]
     pub fn to_rgb8(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.pixels.len() * 3);
-        for &[r, g, b, _] in &self.pixels {
+        let mut bytes = vec![0; self.pixels.len() * 3];
+        let pixels = bytes.as_chunks_mut::<3>().0.par_iter_mut().zip(&self.pixels);
+        pixels.with_min_len(ROW).for_each(|(out, &[r, g, b, _])| {
             // Premultiplied colour is already the colour over black.
-            bytes.extend([r, g, b].map(|c| to_byte(linear_to_srgb(c))));
-        }
+            *out = [r, g, b].map(|c| to_byte(linear_to_srgb(c)));
+        });
         bytes
     }
 }

@@ -155,6 +155,8 @@ pub struct Preferences {
     pub theme: crate::theme::ColorTheme,
     /// The interface's language (English by default).
     pub language: crate::i18n::Language,
+    /// What final renders render with.
+    pub render_with: crate::render_card::RenderWith,
 }
 
 impl Default for Preferences {
@@ -168,6 +170,7 @@ impl Default for Preferences {
             views: ViewDefaults::default(),
             theme: crate::theme::ColorTheme::default(),
             language: crate::i18n::Language::default(),
+            render_with: crate::render_card::RenderWith::default(),
         }
     }
 }
@@ -294,6 +297,7 @@ mod tests {
             },
             theme: crate::theme::ColorTheme::Light,
             language: crate::i18n::Language::Greek,
+            render_with: crate::render_card::RenderWith::GraphicsCard,
         };
         let text = serde_json::to_string(&preferences).unwrap();
         assert_eq!(serde_json::from_str::<Preferences>(&text).unwrap(), preferences);

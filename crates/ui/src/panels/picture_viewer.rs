@@ -13,6 +13,7 @@ use egui::{
 use crate::i18n::{tr, trf};
 use crate::{
     EditorCommand, EditorState,
+    render_card::{RenderWith, RenderedBy, reason},
     rendering::{Picture, RenderState, Renders},
     theme::palette as p,
 };
@@ -79,13 +80,19 @@ impl PictureViewerPanel {
         let pixels_per_point = ui.ctx().pixels_per_point();
         self.toolbar(ui, editor, pixels_per_point);
         ui.separator();
-        let size = vec2(ui.available_width(), (ui.available_height() - STATUS_HEIGHT).max(120.0));
+        let status = Status::of(&editor.renders).map(|status| status.laid_out(ui));
+        // As much room as the line below takes: with less, a line that wraps
+        // would push the window's edge down in every frame.
+        let below = status.as_ref().map_or(STATUS_HEIGHT, Laid::height);
+        let size = vec2(ui.available_width(), (ui.available_height() - below).max(120.0));
         ui.horizontal_top(|ui| {
             let area = vec2((size.x - HISTORY_WIDTH - 8.0).max(120.0), size.y);
             self.picture_area(ui, &editor.renders, area, pixels_per_point);
             history(ui, &mut editor.renders, size.y);
         });
-        status_line(ui, &editor.renders);
+        if let Some(status) = status {
+            status.show(ui);
+        }
     }
 
     fn toolbar(&mut self, ui: &mut Ui, editor: &mut EditorState, pixels_per_point: f32) {
@@ -191,7 +198,11 @@ impl PictureViewerPanel {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                tr("Preparing the scene…"),
+                if picture.preparing_card {
+                    tr("Preparing the graphics card…")
+                } else {
+                    tr("Preparing the scene…")
+                },
                 egui::FontId::proportional(13.0),
                 p().text_dim,
             );
@@ -344,10 +355,73 @@ fn history(ui: &mut Ui, renders: &mut Renders, height: f32) {
 }
 
 /// Progress of the shown render, or what happened to it.
-fn status_line(ui: &mut Ui, renders: &Renders) {
-    let Some(picture) = renders.shown_picture() else {
-        return;
-    };
+struct Status {
+    text: String,
+    /// How far it is (0 – 1), while it renders.
+    progress: Option<f32>,
+    /// Why the graphics card did not render it.
+    why: Option<String>,
+}
+
+/// A [`Status`] as wide as the window.
+struct Laid {
+    text: std::sync::Arc<egui::Galley>,
+    status: Status,
+}
+
+impl Status {
+    fn laid_out(self, ui: &Ui) -> Laid {
+        let text = egui::WidgetText::from(RichText::new(&self.text).size(11.5).color(p().text_dim));
+        let wrap = Some(egui::TextWrapMode::Wrap);
+        Laid {
+            text: text.into_galley(ui, wrap, ui.available_width(), egui::TextStyle::Body),
+            status: self,
+        }
+    }
+
+    fn of(renders: &Renders) -> Option<Self> {
+        let picture = renders.shown_picture()?;
+        let (summary, why) = summary(renders, picture);
+        let progress = renders.progress().filter(|&(number, _)| number == picture.number);
+        let text = if progress.is_some() {
+            trf("Rendering · {0}", &[&summary])
+        } else if picture.note.is_empty() {
+            summary
+        } else {
+            format!("{summary} · {}", picture.note)
+        };
+        Some(Self {
+            text,
+            progress: progress.map(|(_, fraction)| fraction),
+            why,
+        })
+    }
+}
+
+impl Laid {
+    /// The room it takes, with the space above it.
+    fn height(&self) -> f32 {
+        if self.status.progress.is_some() {
+            STATUS_HEIGHT
+        } else {
+            (self.text.size().y + 8.0).max(STATUS_HEIGHT)
+        }
+    }
+
+    fn show(self, ui: &mut Ui) {
+        let Status { text, progress, why } = self.status;
+        let response = match progress {
+            Some(fraction) => ui.add(ProgressBar::new(fraction).desired_height(16.0).text(text)),
+            None => ui.label(self.text),
+        };
+        if let Some(why) = why {
+            response.on_hover_text(trf("Rendered by the processor: {0}", &[&why]));
+        }
+    }
+}
+
+/// `picture` in a line, and why the graphics card did not render it.
+fn summary(renders: &Renders, picture: &Picture) -> (String, Option<String>) {
     let frames = if picture.frames > 1 {
         trf(
             " · frame {0} ({1} of {2} done)",
@@ -376,22 +450,27 @@ fn status_line(ui: &mut Ui, renders: &Renders) {
         ),
         None => summary,
     };
-    match renders.progress().filter(|&(number, _)| number == picture.number) {
-        Some((_, fraction)) => {
-            ui.add(
-                ProgressBar::new(fraction)
-                    .desired_height(16.0)
-                    .text(trf("Rendering · {0}", &[&summary])),
-            );
+    match &picture.by {
+        None => (summary, None),
+        Some(by) => {
+            let (name, why) = rendered_by(by);
+            let mut summary = format!("{summary} · {name}");
+            if let Some(why) = &why
+                && renders.with == RenderWith::GraphicsCard
+            {
+                summary = format!("{summary} ({why})");
+            }
+            (summary, why)
         }
-        None => {
-            let text = if picture.note.is_empty() {
-                summary
-            } else {
-                format!("{summary} · {}", picture.note)
-            };
-            ui.label(RichText::new(text).size(11.5).color(p().text_dim));
-        }
+    }
+}
+
+/// What rendered a frame: the card's name or Processor, and why it was not
+/// the card.
+fn rendered_by(by: &RenderedBy) -> (String, Option<String>) {
+    match by {
+        RenderedBy::Card(name) => (name.clone(), None),
+        RenderedBy::Processor(error) => (tr("Processor").to_owned(), error.as_ref().map(reason)),
     }
 }
 
@@ -445,6 +524,37 @@ mod tests {
         };
         ctx.run_ui(input, |ui| panel.show(ui.ctx(), editor))
             .drop_without_applying_deltas();
+    }
+
+    /// A line that wraps (a card's name, a long path) has its room: the
+    /// window does not grow a little in every frame.
+    #[test]
+    fn a_long_status_line_leaves_the_window_its_size() {
+        let mut doc = Document::with_demo_scene();
+        crate::rendering::tests::small(&mut doc, 1);
+        let mut editor = EditorState::default();
+        let camera = grid4d_render::OrbitCamera::default();
+        let pictures = grid4d_raytrace::Pictures::new();
+        editor.renders.start(&doc, pictures, &camera, None, None, None);
+        crate::rendering::tests::wait(&mut editor.renders);
+        editor.renders.viewer_open = true;
+        let number = editor.renders.shown_picture().unwrap().number;
+        editor
+            .renders
+            .set_note(number, "Saved to a folder with a long name. ".repeat(9));
+
+        let ctx = egui::Context::default();
+        let mut panel = PictureViewerPanel::default();
+        let mut height = |frames: usize| {
+            for _ in 0..frames {
+                frame(&ctx, &mut panel, &mut editor, Vec::new());
+            }
+            let window = Id::unique("grid4d.picture_viewer");
+            ctx.memory(|memory| memory.area_rect(window)).unwrap().height()
+        };
+        let before = height(3);
+        let after = height(40);
+        assert!((after - before).abs() < 0.5, "{before} grew to {after}");
     }
 
     #[test]

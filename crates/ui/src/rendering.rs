@@ -22,6 +22,7 @@ use std::{
 use crate::{
     i18n::{key, tr, trf},
     movies::{LIMIT, Movie, MovieOrder, Outcome, Recording},
+    render_card::{Cards, Device, RenderWith, RenderedBy, Shot},
 };
 use grid4d_eval::EvaluatedScene;
 use grid4d_raytrace::{
@@ -39,6 +40,9 @@ pub const HISTORY_BYTES: usize = 512 << 20;
 /// Samples per pixel a pass adds at most: later passes take longer, so the
 /// picture is still refreshed every so often.
 const MAX_PASS: u32 = 32;
+/// While the graphics card takes less than this for a pass, the next one may
+/// be twice as large: making pictures to look at must not hold it up.
+const QUICK: Duration = Duration::from_millis(250);
 
 /// Where a render is, or how it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +168,10 @@ pub struct Picture {
     /// With adaptive sampling: the samples a pixel got on average, and the
     /// share of pixels (0…1) that got every sample.
     pub sampling: Option<(f32, f32)>,
+    /// What renders (or rendered) the frame shown; `None` until it starts.
+    pub by: Option<RenderedBy>,
+    /// The graphics card is being looked for and tried, before the first frame.
+    pub preparing_card: bool,
 }
 
 impl Picture {
@@ -208,6 +216,10 @@ impl Picture {
 
 /// What the worker tells the editor.
 enum Update {
+    /// The graphics card is looked for and tried (once in a session).
+    PreparingCard,
+    /// What renders the frame that starts (again).
+    By(RenderedBy),
     /// A pass of `frame` is done: the picture so far.
     Pass {
         rgba: Vec<u8>,
@@ -343,7 +355,8 @@ impl Drop for Job {
 
 impl Job {
     /// Starts a worker rendering `scene` at each of `frames`; `None` if no
-    /// thread could start. `movie`: written frame by frame, if asked for.
+    /// thread could start. `movie`: written frame by frame, if asked for;
+    /// `device`: what it renders with.
     fn spawn(
         number: u32,
         scene: Scene,
@@ -351,7 +364,7 @@ impl Job {
         frames: Vec<i32>,
         eye: Eye,
         look: Look,
-        movie: Option<MovieOrder>,
+        (movie, device): (Option<MovieOrder>, Device),
     ) -> Option<Self> {
         let Look {
             options,
@@ -392,8 +405,8 @@ impl Job {
                     (segments, passes, denoising),
                     replay,
                     recording,
-                    &worker_control,
-                    &sender,
+                    device,
+                    (&worker_control, &sender),
                 );
             });
         if let Err(err) = spawned {
@@ -457,6 +470,15 @@ fn drain(
                 }
             };
             match update {
+                Update::PreparingCard => {
+                    picture.preparing_card = true;
+                    changed = true;
+                }
+                Update::By(by) => {
+                    picture.preparing_card = false;
+                    changed |= picture.by.as_ref() != Some(&by);
+                    picture.by = Some(by);
+                }
                 Update::Pass {
                     rgba,
                     rgb,
@@ -581,6 +603,11 @@ pub struct Renders {
     movies: Vec<(u32, PathBuf, Arc<Movie>)>,
     /// Movies that could not be written and why, to be told once.
     failed_movies: Vec<(PathBuf, String)>,
+    /// The graphics cards final renders may use: none until
+    /// [`Self::use_graphics_cards`].
+    cards: Cards,
+    /// Preferences ▸ Render ▸ Render With, for the renders that start.
+    pub with: RenderWith,
 }
 
 impl std::fmt::Debug for Renders {
@@ -595,6 +622,18 @@ impl std::fmt::Debug for Renders {
 }
 
 impl Renders {
+    /// Lets final renders use this machine's graphics cards: the first one
+    /// that wants a card looks for it.
+    pub fn use_graphics_cards(&mut self) {
+        self.cards = Cards::of_this_machine();
+    }
+
+    /// The graphics cards final renders may use.
+    #[must_use]
+    pub fn cards(&self) -> &Cards {
+        &self.cards
+    }
+
     /// The session's pictures, oldest first.
     #[must_use]
     pub fn history(&self) -> &[Picture] {
@@ -700,6 +739,8 @@ impl Renders {
             pass: None,
             sampling: None,
             builds: 0,
+            by: None,
+            preparing_card: false,
         };
         self.view = Some(ViewRender { key, picture, job });
     }
@@ -825,6 +866,8 @@ impl Renders {
             pass: None,
             sampling: None,
             builds: 0,
+            by: None,
+            preparing_card: false,
         });
         self.shown = None;
 
@@ -862,7 +905,7 @@ impl Renders {
                 fps: doc.time.fps(),
                 start: doc.time.start(),
             },
-            movie,
+            (movie, Device::new(self.cards.clone(), self.with)),
         );
         if job.is_none() {
             self.end(number, true);
@@ -1240,8 +1283,8 @@ fn work(
     (segments, passes, denoising): (Option<u32>, Passes, Denoising),
     mut replay: Option<Replay>,
     mut movie: Option<Recording>,
-    control: &RenderControl,
-    sender: &Sender<Update>,
+    mut device: Device,
+    (control, sender): (&RenderControl, &Sender<Update>),
 ) {
     let &Input {
         scene,
@@ -1265,14 +1308,54 @@ fn work(
             options,
             (segments, replay.as_mut()),
         );
-        let mut progressive = Progressive::with_passes(options, passes, &render_scene);
-        if denoising != Denoising::Off {
-            progressive = progressive.with_denoising();
+        let begin = || {
+            let empty = Progressive::with_passes(options, passes, &render_scene);
+            if denoising == Denoising::Off {
+                empty
+            } else {
+                empty.with_denoising()
+            }
+        };
+        let shot = Shot {
+            scene: &render_scene,
+            camera: &camera,
+            options,
+        };
+        let mut progressive = begin();
+        let before = control.progress();
+        if device.is_preparing() {
+            let _ = sender.send(Update::PreparingCard);
         }
+        let (mut card, by) = device.frame(shot, &progressive);
+        if sender.send(Update::By(by)).is_err() {
+            return;
+        }
+        let mut most = MAX_PASS;
         while !progressive.is_complete(options) {
             // 1, 1, 2, 4, … samples: a first picture at once, then fewer updates.
-            let pass = progressive.samples().clamp(1, MAX_PASS);
-            if !progressive.add_samples(&render_scene, &camera, options, pass, control) {
+            let pass = progressive.samples().clamp(1, most);
+            let started = Instant::now();
+            let added = match &mut card {
+                Some(frame) => match frame.add_samples(shot, &mut progressive, pass, control) {
+                    Ok(added) => {
+                        if pass == most && started.elapsed() < QUICK {
+                            most = most.saturating_mul(2);
+                        }
+                        added
+                    }
+                    Err(error) => {
+                        // The frame again, from its first sample.
+                        (card, most, progressive) = (None, MAX_PASS, begin());
+                        control.rewind(before);
+                        if sender.send(Update::By(device.fail(error))).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                },
+                None => progressive.add_samples(&render_scene, &camera, options, pass, control),
+            };
+            if !added {
                 let _ = sender.send(Update::Done { stopped: true });
                 return;
             }
@@ -1709,7 +1792,11 @@ fn sampling_of(image: &Image, total: u32) -> Option<(f32, f32)> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use grid4d_raytrace::pack::Unsupported;
+    use grid4d_raytrace_gpu::GpuError;
+
     use super::*;
+    use crate::render_card::tests::{played, working};
 
     /// Polls until the running render ends (at most a few seconds); returns
     /// the frames it finished, in order.
@@ -1738,6 +1825,130 @@ pub(crate) mod tests {
         doc.render.width = 24;
         doc.render.height = 14;
         doc.render.samples = samples;
+    }
+
+    /// The demo scene's frames 0 – 2, rendered with `cards`:
+    /// the pictures, and the render's state once it has ended.
+    fn rendered_by(cards: Cards, passes: Passes) -> (Vec<Image>, Renders) {
+        let mut doc = Document::with_demo_scene();
+        small(&mut doc, 8);
+        doc.render.passes = passes;
+        doc.render.frames = grid4d_scene::FrameRange::Manual { from: 0, to: 2 };
+        document_by(cards, &doc)
+    }
+
+    fn document_by(cards: Cards, doc: &Document) -> (Vec<Image>, Renders) {
+        let mut renders = Renders {
+            cards,
+            ..Renders::default()
+        };
+        renders.start(doc, Pictures::new(), &OrbitCamera::default(), None, None, None);
+        let job = renders.job.as_ref().unwrap();
+        let (control, total) = (Arc::clone(&job.control), job.total);
+        let finished = wait(&mut renders);
+        assert_eq!(control.progress(), total, "every sample counted once");
+        (finished.into_iter().map(|f| f.image).collect(), renders)
+    }
+
+    /// The card renders a render's frames; one that fails on the way costs
+    /// time and nothing else: the frame is rendered again by the processor,
+    /// and the rest of them.
+    #[test]
+    fn a_card_that_fails_on_the_way_changes_no_picture() {
+        let (expected, renders) = rendered_by(Cards::default(), Passes::NONE);
+        assert_eq!(expected.len(), 3);
+        let by = |renders: &Renders| renders.history()[0].by.clone().unwrap();
+        assert!(matches!(
+            by(&renders),
+            RenderedBy::Processor(Some(GpuError::NoDevice(_)))
+        ));
+
+        let (got, renders) = rendered_by(played(|_| Ok(working(1000))), Passes::NONE);
+        assert!(got == expected, "the played card renders as the processor does");
+        assert_eq!(by(&renders), RenderedBy::Card("Played Card".to_owned()));
+        assert_eq!(renders.cards().take_news(), None);
+
+        // The first frame's 8 samples and 3 of the second's.
+        let (got, renders) = rendered_by(played(|_| Ok(working(11))), Passes::NONE);
+        assert!(got == expected, "no picture has samples of the failed try");
+        let failed = GpuError::Failed("unplugged".to_owned());
+        assert_eq!(by(&renders), RenderedBy::Processor(Some(failed.clone())));
+        assert_eq!(renders.cards().take_news(), Some(failed));
+        assert_eq!(renders.history()[0].state, RenderState::Finished);
+    }
+
+    /// This machine's own card, through everything a render goes through: an
+    /// animation with adaptive sampling, the denoiser, passes and a region.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_real_card_renders_an_animation_as_the_processor_does() {
+        let mut doc = Document::with_demo_scene();
+        small(&mut doc, 64);
+        (doc.render.width, doc.render.height) = (320, 180);
+        doc.render.adaptive = true;
+        doc.render.min_samples = 16;
+        doc.render.denoise = Denoise::Final;
+        doc.render.region = grid4d_scene::RenderRegion::from_fractions([0.1, 0.05], [0.9, 0.95]);
+        doc.render.region_final = true;
+        doc.render.frames = grid4d_scene::FrameRange::Manual { from: 0, to: 2 };
+        for pass in [Pass::Alpha, Pass::Depth, Pass::Normal] {
+            doc.render.passes.set(pass, true);
+        }
+        let (expected, _) = document_by(Cards::default(), &doc);
+        let (got, renders) = document_by(Cards::of_this_machine(), &doc);
+        let by = &renders.history()[0].by;
+        assert!(matches!(by, Some(RenderedBy::Card(_))), "{by:?}");
+        assert_eq!((got.len(), expected.len()), (3, 3));
+        for (got, expected) in got.iter().zip(&expected) {
+            let apart = grid4d_raytrace::proof::Apart::of(got, expected);
+            println!("{by:?}: {apart:?}");
+            assert!(got.passes.len() >= 3 && apart.is_rounding(), "{apart:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_real_card_is_free_soon_after_stop() {
+        let mut doc = Document::with_demo_scene();
+        small(&mut doc, 4096);
+        (doc.render.width, doc.render.height) = (3840, 2160);
+        let mut renders = Renders::default();
+        renders.use_graphics_cards();
+        renders.start(&doc, Pictures::new(), &OrbitCamera::default(), None, None, None);
+        // Some of the picture is there, so the card is at work.
+        while !renders.history()[0].has_pixels() {
+            renders.poll();
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(matches!(renders.history()[0].by, Some(RenderedBy::Card(_))));
+        let control = Arc::clone(&renders.job.as_ref().unwrap().control);
+        let asked = Instant::now();
+        renders.stop();
+        // The worker holds the other one until it has ended.
+        while Arc::strong_count(&control) > 1 {
+            thread::sleep(Duration::from_millis(2));
+        }
+        println!("stopped after {:?}", asked.elapsed());
+        assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+        assert_eq!(renders.history()[0].state, RenderState::Stopped);
+    }
+
+    #[test]
+    fn what_the_card_cannot_render_goes_to_the_processor() {
+        let mut passes = Passes::NONE;
+        passes.set(Pass::ObjectId, true);
+        let (_, renders) = rendered_by(played(|_| Ok(working(1000))), passes);
+        let unsupported = GpuError::Unsupported(Unsupported::Passes);
+        assert_eq!(renders.history()[0].by, Some(RenderedBy::Processor(Some(unsupported))));
+        assert_eq!(renders.cards().take_news(), None, "nothing is wrong with the card");
+        // Those the card can gather, it does.
+        passes = Passes::NONE;
+        passes.set(Pass::Normal, true);
+        let (_, renders) = rendered_by(played(|_| Ok(working(1000))), passes);
+        assert_eq!(
+            renders.history()[0].by,
+            Some(RenderedBy::Card("Played Card".to_owned()))
+        );
     }
 
     #[test]
@@ -2015,6 +2226,8 @@ pub(crate) mod tests {
                 pass: None,
                 sampling: None,
                 builds: 0,
+                by: None,
+                preparing_card: false,
             });
         }
         renders.shown = Some(1);

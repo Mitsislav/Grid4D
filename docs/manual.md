@@ -179,6 +179,10 @@ Changes take effect at once; close the window with its **×**.
   `3 in`. Your documents do not change — only how their lengths read.
 - **Undo ▸ Undo Depth** — how many steps **Undo** can go back (1 – 10 000,
   100 at first). Lowering it forgets the oldest steps at once.
+- **Render ▸ Render With** — what renders your final pictures: **Automatic**
+  (your graphics card when it can, else the processor), **Graphics Card** or
+  **Processor**. The picture is the same either way; the card is usually
+  several times faster. More in [§20.7](#207-rendering-with-the-graphics-card).
 - **Autosave** — while a document has unsaved changes, Grid4D keeps a recovery
   copy of it, renewed **Every** few minutes (5 at first). It never touches your
   own file, and it is deleted when you save or when Grid4D closes normally.
@@ -3763,6 +3767,7 @@ the **Render View** renders the view you work in, in place.
 | A look at part of the picture | the **Render Region** | [§20.4](#204-the-render-region) |
 | The final look while you work | the **Render View** (interactive) | [§20.3](#203-the-render-view) |
 | A movie file to play or to edit | the **MP4** and **MOV** formats | [§20.6](#206-rendering-a-movie) |
+| Renders several times sooner | your **graphics card** | [§20.7](#207-rendering-with-the-graphics-card) |
 | Several shots or takes rendered unattended | the **Render Queue** | [§20.5](#205-the-render-queue) |
 
 **Materials in renders.** Renders read every channel of a material
@@ -3942,7 +3947,9 @@ The picture appears after a moment and **sharpens** as more samples arrive; the
 bar at the bottom shows how far it is. You can keep working meanwhile. **Stop**
 ends the render and keeps the picture so far (marked *stopped*). Starting a new
 render while one runs stops the old one. Closing the window does not stop a
-render; **Window ▸ Picture Viewer** opens it again.
+render; **Window ▸ Picture Viewer** opens it again. The line at the bottom also
+names what renders the picture: your graphics card or the processor
+([§20.7](#207-rendering-with-the-graphics-card)).
 
 **When a render finishes** it is saved where Render Settings ▸ Save says (its
 folder is made if needed), as PNG or OpenEXR, with transparency if Alpha Channel
@@ -4121,6 +4128,45 @@ before its first frame and says so. For a silent movie set Sound Volume to 0 %.
 A movie has no transparency (the background is black), and its pictures are at least 16 × 16 pixels. For compositing, or to continue an
 interrupted render where it stopped, save numbered PNG or OpenEXR pictures
 instead.
+
+### 20.7 Rendering with the graphics card
+
+Your graphics card can render the final picture, often several times sooner
+than the processor. You do not have to do anything: Grid4D uses it when it can.
+The picture is the same, so you can move a document between computers, or
+render part of an animation on another one.
+
+**What renders** is set in **Edit ▸ Preferences… ▸ Render ▸ Render With**:
+
+| Choice | Effect |
+|--------|--------|
+| **Automatic** | The graphics card when it can render the scene, else the processor |
+| **Graphics Card** | The same, and the Picture Viewer writes why when it could not. On Windows it also tries DirectX 12, whose first render can take up to a minute to start |
+| **Processor** | Always the processor. Choose it to keep the card free for another program |
+
+![A render in the Picture Viewer, whose last line names the graphics card, beside the Preferences with Render With on Automatic](images/manual/render-with.png)
+
+The line at the bottom of the Picture Viewer names what rendered the picture:
+the card, or **Processor**. Point at it to read why it was not the card.
+
+**The first render of a session** starts a moment later ("Preparing the
+graphics card…"): Grid4D has the card render a small test scene and compares it
+with the processor's. A card that gets it wrong is not used, and Grid4D tells
+you. A newer driver often helps.
+
+**These scenes go to the processor for now:**
+
+- materials with pictures, or with subsurface scattering, and vertex colours;
+- a Sky or an Environment;
+- depth of field and motion blur;
+- render passes other than Alpha, Depth, Normal and Albedo;
+- scenes or pictures too large for the card's memory.
+
+The Render View is rendered by the processor too.
+
+If the card stops working during a render (it runs out of memory, or its driver
+starts again), the processor renders that frame again and goes on with the
+rest. The render finishes, and a message tells you.
 
 ## 21. Plugins
 

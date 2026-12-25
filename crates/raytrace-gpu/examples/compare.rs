@@ -86,7 +86,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         GpuRenderer::new(choice, backends)?
     };
-    println!("{}, {} × {}, {samples} samples\n", card.name(), size.0, size.1);
+    println!(
+        "{} ({}), {} × {}, {samples} samples\n",
+        card.name(),
+        card.backend(),
+        size.0,
+        size.1
+    );
     println!(
         "| Scene | Processor | Card | Faster | Apart | Off | Brighter | Pack | Shader | Upload | Dispatches (longest) |"
     );

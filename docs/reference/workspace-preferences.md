@@ -50,6 +50,10 @@ look. They are the same for every document and survive a restart.
   - **Discard** deletes the copies.
   Older copies are removed either way; **Esc** closes the question and keeps
   the copy for the next start.
+- **Render.** *Render With* (21.2): Automatic (default), Graphics Card or
+  Processor, what final renders use from the next one on. The line under it
+  names the card, or says why there is none, once a render has looked for one.
+  What each choice does: [render-gpu.md](render-gpu.md).
 - **Views.** Defaults for the views: *Shading* (any of the Display menu's
   shading modes), *Grid*, *World Axis* and *HUD*. They apply to every view
   when Grid4D starts; **Apply to Views** applies them now.
@@ -75,6 +79,7 @@ empty list. A stamp refers to a document texture by name and occurrence.
 | The Preferences window; the Recover dialog | `ui::panels::{preferences, recovery}` |
 | `EditorCommand::{ApplyViewDefaults, Recover}`; `ViewportPanel::apply_defaults` | `ui::commands`, `ui::panels::viewport` |
 | Saved by the binary in eframe storage; the recovery folder next to it | `src/app.rs` |
+| `Preferences::render_with` (`render_card::RenderWith`), handed to `Renders::with` by `commands::apply_pending`; the status line from `Cards::status` | `ui::render_card`, `ui::panels::preferences` |
 | `theme::{Palette, ColorTheme}` (`Palette::{DARK, DARKER, LIGHT}`), `theme::palette()` (the theme in use, kept in an atomic), `theme::view_palette()` (over the 3D view), `theme::{apply, follow}` (egui's style per theme); `Preferences::theme` | `ui::theme`, `ui::preferences` |
 
 ## Decisions (2026-10-30)

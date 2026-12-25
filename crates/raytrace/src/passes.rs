@@ -49,6 +49,10 @@ pub(crate) struct First {
     pub material: u32,
 }
 
+/// Sums over a pixel's samples of what each met first: its depth, normal
+/// (x, y, z) and surface colour (r, g, b), and how many met a surface.
+pub type FirstHits = [f32; 8];
+
 /// One sample's light by part and by light group, and its first surface.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Split {
@@ -240,6 +244,30 @@ impl Layout {
             material,
             stride,
         })
+    }
+
+    /// Whether every pass can be had from [`FirstHits`] (and the picture).
+    pub(crate) fn needs_firsts_only(&self) -> bool {
+        self.parts.iter().all(Option::is_none)
+            && self.groups.is_none()
+            && self.position.is_none()
+            && self.object.is_none()
+            && self.material.is_none()
+    }
+
+    /// Puts sums gathered elsewhere into a pixel's `slots`.
+    pub(crate) fn set_firsts(&self, slots: &mut [f32], first: &FirstHits) {
+        let [depth, nx, ny, nz, r, g, b, hits] = *first;
+        for (at, values) in [
+            (self.depth, &[depth][..]),
+            (self.normal, &[nx, ny, nz]),
+            (self.albedo, &[r, g, b]),
+            (self.hits, &[hits]),
+        ] {
+            if let Some(slots) = at.and_then(|at| slots.get_mut(at..at + values.len())) {
+                slots.copy_from_slice(values);
+            }
+        }
     }
 
     /// Adds one sample to a pixel's `slots`.

@@ -58,6 +58,29 @@ jobs:
       # Unit tests + offline WGSL validation; no GPU is needed.
       - run: cargo test --workspace --locked
 
+  graphics-card:
+    name: the card's renderer on a software Vulkan
+    runs-on: ubuntu-latest
+    # On trial (21.2): whether this driver builds the shader right is what the
+    # job finds out. It shall count once it has been seen to.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Mesa's software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The pictures compared with the processor's. Not the million triangles
+      # nor how soon a render stops: those need a real card.
+      - run: >-
+          cargo test --release --locked -p grid4d-raytrace-gpu --test same_picture --
+          --ignored --nocapture --test-threads 1
+          every_kind_of_light adaptive_sampling the_demo_scene glass_metal a_parallel_camera
+        env:
+          GRID4D_GPU: vulkan software
+
   benches:
     name: benchmarks build
     runs-on: ubuntu-latest

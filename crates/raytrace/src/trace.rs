@@ -2,7 +2,9 @@
 //! the lights' light at every surface they meet.
 
 use std::{
+    convert::Infallible,
     f32::consts::PI,
+    ops::Range,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -14,7 +16,7 @@ use crate::{
     Image, RenderCamera, RenderScene,
     environment::EnvironmentLight,
     lights::{Entry, LightTable},
-    passes::{First, Layout, Part, Split},
+    passes::{First, FirstHits, Layout, Part, Split},
     sample::{Rng, cosine_hemisphere},
     scene::{Hit, Light},
     shade::{Lobe, Material},
@@ -183,6 +185,16 @@ impl RenderControl {
     #[must_use]
     pub fn progress(&self) -> u64 {
         self.progress.load(Ordering::Relaxed)
+    }
+
+    /// Counts `work` more as done (see [`Self::progress`]).
+    pub fn advance(&self, work: u64) {
+        self.progress.fetch_add(work, Ordering::Relaxed);
+    }
+
+    /// Goes back to `progress`, as it was when work now dropped began.
+    pub fn rewind(&self, progress: u64) {
+        self.progress.store(progress, Ordering::Relaxed);
     }
 }
 
@@ -367,12 +379,12 @@ impl Progressive {
             return total;
         };
         let even = |n: u32| n.saturating_add(n % 2);
-        let min = even(adaptive.min_samples.clamp(2, MAX_SAMPLES));
-        let next = if self.samples < min {
-            min
-        } else {
-            even(self.samples + (self.samples / 2).max(4))
-        };
+        // Counted from the minimum on, not from the samples there are: a pass
+        // that ends between two decisions must not put the next one off.
+        let mut next = even(adaptive.min_samples.clamp(2, MAX_SAMPLES));
+        while next <= self.samples {
+            next = even(next + (next / 2).max(4));
+        }
         next.min(total)
     }
 
@@ -387,8 +399,6 @@ impl Progressive {
         count: u32,
         control: &RenderControl,
     ) -> bool {
-        let total = options.samples.clamp(1, MAX_SAMPLES);
-        let goal = self.samples.saturating_add(count).min(total);
         let automatic = [automatic_light(camera)];
         // Auto Light only for a scene with no light at all: a Sky or an
         // Environment lights it too.
@@ -413,22 +423,143 @@ impl Progressive {
             moving: scene.is_moving() || camera.end.is_some(),
             layout: layout.as_ref(),
         };
+        let Ok(added) = self.add_ranges(options, count, control, |picture, range| {
+            Ok::<_, Infallible>(picture.add_range(&job, range, control))
+        });
+        added
+    }
+
+    /// The samples up to `count` more, cut where adaptive sampling decides:
+    /// each range added by `add`, which returns `false` if it was cancelled.
+    fn add_ranges<E>(
+        &mut self,
+        options: &RenderOptions,
+        count: u32,
+        control: &RenderControl,
+        mut add: impl FnMut(&mut Self, Range<u32>) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        let total = options.samples.clamp(1, MAX_SAMPLES);
+        let goal = self.samples.saturating_add(count).min(total);
         while self.samples < goal && self.active > 0 {
             let decision = self.next_decision(total);
             let stop = decision.min(goal);
-            if !self.add_range(&job, self.samples..stop, control) {
-                return false;
+            if !add(self, self.samples..stop)? {
+                return Ok(false);
             }
             self.samples = stop;
             if self.adaptive.is_some() && stop == decision {
                 self.decide(total, control);
             }
         }
-        !control.is_cancelled()
+        Ok(!control.is_cancelled())
+    }
+
+    /// Like [`Self::add_samples`], the samples taken elsewhere (the graphics
+    /// card): `add` gives the pixels of [`Self::sampled`] the samples of a
+    /// range, hands their sums over ([`Self::set_sums`], [`Self::set_halves`],
+    /// [`Self::set_firsts`]: of all samples so far, not of the range) and
+    /// counts its progress; `false` if it was cancelled before the range was
+    /// done.
+    ///
+    /// # Errors
+    ///
+    /// Those of `add`. The picture then lacks samples and must be dropped.
+    pub fn add_samples_elsewhere<E>(
+        &mut self,
+        options: &RenderOptions,
+        count: u32,
+        control: &RenderControl,
+        mut add: impl FnMut(&mut Self, Range<u32>) -> Result<bool, E>,
+    ) -> Result<bool, E> {
+        self.add_ranges(options, count, control, |picture, range| {
+            let end = range.end;
+            let added = add(picture, range)?;
+            if added && picture.per_pixel() {
+                let states = picture.states.par_iter_mut().filter(|state| state.active);
+                states.for_each(|state| state.count = end);
+            }
+            Ok(added)
+        })
+    }
+
+    /// How many pixels are still sampled.
+    #[must_use]
+    pub fn sampled_count(&self) -> usize {
+        self.active
+    }
+
+    /// The pixels still sampled (rows from the top, one after another),
+    /// 8 × 8 of them at a time: neighbours in the picture stay together.
+    #[must_use]
+    pub fn sampled(&self) -> Vec<u32> {
+        const TILE: usize = 8;
+        let [x0, y0, x1, y1] = self.region;
+        let adaptive = self.adaptive.is_some();
+        let mut pixels = Vec::with_capacity(self.active);
+        for top in (y0..y1).step_by(TILE) {
+            for left in (x0..x1).step_by(TILE) {
+                for y in (top..y1).take(TILE) {
+                    let row = y * self.width;
+                    let tile = (left..x1).take(TILE).map(|x| row + x);
+                    if adaptive {
+                        let active =
+                            |&i: &u32| usize::try_from(i).is_ok_and(|i| self.states.get(i).is_some_and(|s| s.active));
+                        pixels.extend(tile.filter(active));
+                    } else {
+                        pixels.extend(tile);
+                    }
+                }
+            }
+        }
+        pixels
+    }
+
+    /// Whether [`Self::set_halves`] is needed: adaptive sampling and the
+    /// denoiser compare the odd-numbered samples with all of them.
+    #[must_use]
+    pub fn wants_halves(&self) -> bool {
+        self.per_pixel()
+    }
+
+    /// Whether [`Self::set_firsts`] is needed, for passes or the denoiser.
+    #[must_use]
+    pub fn wants_firsts(&self) -> bool {
+        self.layout.as_ref().is_some_and(|layout| layout.stride > 0)
+    }
+
+    /// Whether the passes asked for need nothing but the light in all and
+    /// [`FirstHits`]: those of [`Self::add_samples_elsewhere`].
+    #[must_use]
+    pub fn needs_firsts_only(&self) -> bool {
+        self.layout.as_ref().is_none_or(Layout::needs_firsts_only)
+    }
+
+    /// Takes over every pixel's sum: the samples' colours, and how many met
+    /// a surface.
+    pub fn set_sums(&mut self, sums: &[[f32; 4]]) {
+        self.sums.par_iter_mut().zip(sums).for_each(|(to, from)| *to = *from);
+    }
+
+    /// Takes over every pixel's sum of its odd-numbered samples.
+    pub fn set_halves(&mut self, halves: &[[f32; 4]]) {
+        if self.per_pixel() {
+            let states = self.states.par_iter_mut().zip(halves);
+            states.for_each(|(state, half)| state.half = *half);
+        }
+    }
+
+    /// Takes over what every pixel's samples met first.
+    pub fn set_firsts(&mut self, firsts: &[FirstHits]) {
+        if let Some(layout) = &self.layout
+            && layout.stride > 0
+        {
+            let slots = self.extra.par_chunks_mut(layout.stride).zip(firsts);
+            slots.for_each(|(slots, first)| layout.set_firsts(slots, first));
+        }
     }
 
     /// Adds samples `range` to every pixel still sampled.
-    fn add_range(&mut self, job: &Job<'_>, range: std::ops::Range<u32>, control: &RenderControl) -> bool {
+    fn add_range(&mut self, job: &Job<'_>, range: Range<u32>, control: &RenderControl) -> bool {
         let row_length = usize::try_from(self.width).unwrap_or(1);
         let stride = self.layout.as_ref().map_or(0, |layout| layout.stride);
         let extra_row = (row_length * stride).max(1);
@@ -698,7 +829,7 @@ impl Job<'_> {
         &self,
         x: u32,
         y: u32,
-        samples: std::ops::Range<u32>,
+        samples: Range<u32>,
         sum: &mut [f32; 4],
         slots: &mut [f32],
         mut half: Option<&mut [f32; 4]>,
@@ -1968,6 +2099,36 @@ mod tests {
             .unwrap()
             .install(|| render(&scene, &top_camera(), &options));
         assert_eq!(single, whole, "one thread or many");
+    }
+
+    /// Passes shorter than the way from one decision to the next, as the
+    /// Picture Viewer's are, put off none of them.
+    #[test]
+    fn short_passes_put_off_no_adaptive_decision() {
+        let (scene, camera, options) = crate::proof::scene();
+        let options = RenderOptions {
+            width: 80,
+            height: 45,
+            samples: 64,
+            adaptive: Some(Adaptive {
+                min_samples: 8,
+                threshold: 0.05,
+            }),
+            ..options
+        };
+        let whole = render(&scene, &camera, &options);
+        let between = whole.sample_counts.iter().filter(|&&n| n > 8 && n < 64).count();
+        assert!(between > 200, "{between} pixels stopped after a later decision");
+        for step in [2, 5, 16] {
+            let (mut progressive, control) = (Progressive::new(&options), RenderControl::default());
+            while !progressive.is_complete(&options) {
+                assert!(progressive.add_samples(&scene, &camera, &options, step, &control));
+            }
+            let image = progressive.image();
+            assert!(image.sample_counts == whole.sample_counts, "passes of {step}");
+            assert!(image == whole, "passes of {step}");
+            assert_eq!(control.progress(), 80 * 45 * 64, "passes of {step}");
+        }
     }
 
     #[test]

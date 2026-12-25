@@ -79,6 +79,8 @@ impl Grid4DApp {
 
         // The document's sound is heard on the system's device.
         editor.sound.use_speakers();
+        // Final renders may use the graphics card.
+        editor.renders.use_graphics_cards();
 
         let mut doc = Document::with_demo_scene();
         doc.render = grid4d_scene::RenderSettings::for_new_documents();

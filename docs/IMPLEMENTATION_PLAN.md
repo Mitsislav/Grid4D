@@ -2588,5 +2588,7 @@ archive. The next phase is [GPU rendering](#phase-21--gpu-rendering-v17).
 
 Phase 21 (GPU rendering, v1.7) started on 2026-12-24. Step 21.1 measured a
 prototype against the processor and wrote the plan and its
-[spec](reference/render-gpu.md). **Next action:** 21.2, the card in the
-program.
+[spec](reference/render-gpu.md). Step 21.2 (2026-12-25) brought the card into
+the program: final renders use it when it can render the scene, after it has
+rendered a trial scene right, and go on with the processor if it fails.
+**Next action:** 21.3, materials with pictures on the card.

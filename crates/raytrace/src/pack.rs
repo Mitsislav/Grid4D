@@ -39,6 +39,8 @@ pub enum Unsupported {
     MotionBlur,
     /// A lens with an aperture.
     DepthOfField,
+    /// Render passes that split the light, or name objects and materials.
+    Passes,
 }
 
 /// A scene, a camera and a render's settings as plain numbers.

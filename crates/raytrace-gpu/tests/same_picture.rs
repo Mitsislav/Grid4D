@@ -11,23 +11,28 @@
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
 use glam::Vec3;
 use grid4d_eval::EvaluatedScene;
 use grid4d_raytrace::{
-    CameraProjection, Image, Pictures, RenderCamera, RenderControl, RenderOptions, RenderScene, Texturing, ThinLens,
-    pack::Unsupported, render,
+    Adaptive, CameraProjection, Image, Pictures, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene,
+    Texturing, ThinLens, denoise,
+    pack::Unsupported,
+    proof::{self, Apart},
+    render,
 };
 use grid4d_raytrace_gpu::{Choice, GpuError, GpuRenderer};
-use grid4d_scene::{
-    AreaShape, Document, LightDetails, LightShadow, LightType, LinkMode, Linking, Material, MaterialTag, Node, NodeId,
-    ObjectKind, Sky, Tag, Transform,
-};
+use grid4d_scene::{Document, Material, MaterialTag, Node, NodeId, ObjectKind, Pass, Passes, Sky, Tag};
 
 #[path = "../../raytrace/examples/shared/scenes.rs"]
 #[allow(dead_code, reason = "shared with the examples")]
 mod scenes;
 
-fn card() -> GpuRenderer {
+fn card() -> Arc<GpuRenderer> {
     let wanted = std::env::var("GRID4D_GPU").unwrap_or_default();
     let has = |word: &str| wanted.split_whitespace().any(|w| w == word);
     let backends = if has("vulkan") {
@@ -51,52 +56,57 @@ fn card() -> GpuRenderer {
         None => GpuRenderer::find(choice),
     }
     .unwrap();
-    println!("{}", card.name());
+    println!("{} ({})", card.name(), card.backend());
     card
 }
 
-/// The average of the pictures' linear values.
-fn mean(image: &Image) -> f64 {
-    let values = image.pixels.iter().flat_map(|p| p.iter().take(3));
-    values.map(|&v| f64::from(v)).sum::<f64>() / (image.pixels.len() * 3) as f64
-}
+/// The processor's picture and the card's, gathering `passes` (and what the
+/// denoiser needs), the card's taking `step` samples at a time.
+fn both(
+    scene: &RenderScene,
+    camera: &RenderCamera,
+    options: &RenderOptions,
+    passes: Passes,
+    denoised: bool,
+    step: u32,
+) -> (Image, Image) {
+    let empty = || {
+        let picture = Progressive::with_passes(options, passes, scene);
+        if denoised { picture.with_denoising() } else { picture }
+    };
+    let mut expected = empty();
+    expected.add_samples(scene, camera, options, u32::MAX, &RenderControl::default());
 
-/// At most this share of the pixels (percent) more than 2 levels of 255
-/// apart: 20 times what was measured, a fifteenth of what a glass shadow
-/// without its tint gave.
-const OFF: f64 = 0.2;
-/// At most this much brighter or darker on average (a share).
-const BRIGHTER: f64 = 0.0005;
+    let card = card();
+    let (mut got, control) = (empty(), RenderControl::default());
+    let mut frame = card.frame(scene, camera, options, &got).unwrap();
+    while !got.is_complete(options) {
+        assert!(frame.add_samples(&mut got, options, step, &control).unwrap());
+    }
+    let work = options.pixel_count() * u64::from(options.samples);
+    assert_eq!(control.progress(), work, "every pixel's samples count, taken or saved");
+    (got.image(), expected.image())
+}
 
 /// Both pictures of `scene`, compared.
 fn assert_same(scene: &RenderScene, camera: &RenderCamera, options: &RenderOptions, name: &str) {
-    let expected = render(scene, camera, options);
-    let card = card();
-    let got = card
-        .render(scene, camera, options, &RenderControl::default())
-        .unwrap()
-        .image;
-    let (a, b) = (got.to_rgb8(), expected.to_rgb8());
-    let apart = a
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(b.as_chunks::<3>().0)
-        .filter(|(x, y)| x.iter().zip(*y).any(|(x, y)| x.abs_diff(*y) > 2))
-        .count() as f64
-        / expected.pixels.len() as f64
-        * 100.0;
-    let brighter = mean(&got) / mean(&expected) - 1.0;
+    let (got, expected) = both(scene, camera, options, Passes::NONE, false, u32::MAX);
+    assert_apart(&got, &expected, name);
+}
+
+fn assert_apart(got: &Image, expected: &Image, name: &str) {
+    let apart = Apart::of(got, expected);
     println!(
-        "{name}: {apart:.2} % off, {:+.3} % brighter, {:.3} apart",
-        brighter * 100.0,
-        scenes::rmse(&got, &expected)
+        "{name}: {:.2} % off, {:+.3} % brighter, {:.2} % of a pass, {:.3} apart",
+        apart.off * 100.0,
+        apart.brighter * 100.0,
+        apart.passes * 100.0,
+        scenes::rmse(got, expected)
     );
-    assert!(apart <= OFF, "{name}: {apart:.2} % of the pixels differ");
-    assert!(brighter.abs() < BRIGHTER, "{name}: {:+.3} % brighter", brighter * 100.0);
+    assert!(apart.is_rounding(), "{name}: {apart:?}");
     // Coverage too: which samples met a surface.
     let covered = |image: &Image| image.pixels.iter().map(|p| f64::from(p[3])).sum::<f64>();
-    assert!((covered(&got) - covered(&expected)).abs() < 1.0, "{name}: coverage");
+    assert!((covered(got) - covered(expected)).abs() < 1.0, "{name}: coverage");
 }
 
 fn budget_scene(make: fn() -> scenes::Scene) {
@@ -161,129 +171,16 @@ fn sphere(radius: f32) -> ObjectKind {
     ObjectKind::Sphere { radius, segments: 32 }
 }
 
-/// Every kind of light with every shape and shadow, one of them not lighting
-/// an object, over a floor, glass, coated plastic and a cut-out ball.
+/// The scene a card is tried with, larger and with every sample.
 fn every_light() -> (RenderScene, RenderCamera, RenderOptions) {
-    let mut doc = Document::new("lights");
-    let floor = ObjectKind::Plane {
-        width: 900.0,
-        depth: 900.0,
-        width_segments: 1,
-        depth_segments: 1,
-    };
-    add(&mut doc, floor, Vec3::ZERO, |_| {});
-    let red = add(&mut doc, sphere(45.0), Vec3::new(-110.0, 45.0, 20.0), |m| {
-        m.color = [0.7, 0.1, 0.08];
-        m.clearcoat = 0.8;
-    });
-    add(&mut doc, sphere(40.0), Vec3::new(0.0, 40.0, 60.0), |m| {
-        m.color = [0.85, 0.95, 0.9];
-        m.roughness = 0.1;
-        m.transmission = 0.9;
-    });
-    add(&mut doc, sphere(50.0), Vec3::new(110.0, 50.0, 0.0), |m| {
-        m.color = [0.9, 0.7, 0.35];
-        m.roughness = 0.25;
-        m.metallic = 1.0;
-    });
-    // In front of everything, but not there.
-    add(&mut doc, sphere(60.0), Vec3::new(40.0, 60.0, 150.0), |m| {
-        m.opacity = 0.0
-    });
-    let mut light = |light_type, details: LightDetails, shadow, intensity, linking, transform| {
-        let kind = ObjectKind::Light {
-            color: [1.0, 0.95, 0.9],
-            intensity,
-            light_type,
-            details,
-            shadow,
-            linking,
-            group: String::new(),
-        };
-        doc.scene.insert(Node::new("Light", kind).with_transform(transform));
-    };
-    let at = |x: f32, y: f32, z: f32| Transform::from_position(Vec3::new(x, y, z));
-    let plain = LightDetails::default();
-    let area = |shape, size, visible, two_sided| LightDetails {
-        area_shape: shape,
-        area_size: size,
-        area_visible: visible,
-        two_sided,
-        ..plain
-    };
-    let open = Linking::default;
-    light(
-        LightType::Omni,
-        plain,
-        LightShadow::ShadowMaps,
-        0.15,
-        open(),
-        at(-200.0, 300.0, 200.0),
-    );
-    light(
-        LightType::Spot,
-        plain,
-        LightShadow::Raytraced,
-        0.3,
-        Linking {
-            mode: LinkMode::Exclude,
-            objects: vec![red],
-        },
-        at(0.0, 400.0, 100.0).with_rotation_deg(Vec3::new(0.0, -75.0, 0.0)),
-    );
-    light(
-        LightType::Infinite,
-        plain,
-        LightShadow::Area,
-        0.15,
-        open(),
-        at(0.0, 0.0, 0.0).with_rotation_deg(Vec3::new(40.0, -50.0, 0.0)),
-    );
-    let turned = at(-300.0, 150.0, 0.0).with_rotation_deg(Vec3::new(-90.0, 0.0, 0.0));
-    light(
-        LightType::Area,
-        area(AreaShape::Rectangle, [160.0, 100.0], true, true),
-        LightShadow::Area,
-        0.2,
-        open(),
-        turned,
-    );
-    light(
-        LightType::Area,
-        area(AreaShape::Disc, [90.0, 90.0], false, false),
-        LightShadow::Area,
-        0.2,
-        open(),
-        at(150.0, 350.0, 0.0).with_rotation_deg(Vec3::new(0.0, -90.0, 0.0)),
-    );
-    light(
-        LightType::Area,
-        area(AreaShape::Sphere, [30.0, 30.0], true, false),
-        LightShadow::Area,
-        0.05,
-        Linking {
-            mode: LinkMode::Exclude,
-            objects: vec![red],
-        },
-        at(210.0, 60.0, -120.0),
-    );
-    light(
-        LightType::Area,
-        area(AreaShape::Tube, [8.0, 160.0], true, false),
-        LightShadow::None,
-        0.05,
-        open(),
-        at(0.0, 15.0, -160.0).with_rotation_deg(Vec3::new(90.0, 0.0, 0.0)),
-    );
-    let camera = RenderCamera::framing(Vec3::new(-200.0, 0.0, -160.0), Vec3::new(220.0, 110.0, 120.0), 0.75);
+    let (scene, camera, options) = proof::scene();
     let options = RenderOptions {
         width: 320,
         height: 180,
-        samples: 16,
-        bounces: 3,
-        ..RenderOptions::default()
+        adaptive: None,
+        ..options
     };
-    (build(&doc, camera), camera, options)
+    (scene, camera, options)
 }
 
 #[test]
@@ -316,6 +213,111 @@ fn a_parallel_camera_a_region_and_no_scene() {
         image.pixels.iter().all(|p| *p == [0.0; 4]),
         "an empty scene is transparent"
     );
+}
+
+fn data_passes() -> Passes {
+    let mut passes = Passes::NONE;
+    for pass in [Pass::Alpha, Pass::Depth, Pass::Normal, Pass::Albedo] {
+        passes.set(pass, true);
+    }
+    passes
+}
+
+/// Adaptive sampling stops the same pixels, and what the denoiser needs is
+/// the same, however the samples are cut into passes.
+#[test]
+#[ignore = "needs a graphics card"]
+fn adaptive_sampling_passes_and_the_denoisers_data() {
+    let (scene, camera, options) = every_light();
+    let options = RenderOptions {
+        samples: 64,
+        adaptive: Some(Adaptive {
+            min_samples: 16,
+            threshold: 0.03,
+        }),
+        region: Some([10, 7, 301, 160]),
+        ..options
+    };
+    let (mut got, mut expected) = both(&scene, &camera, &options, data_passes(), true, 7);
+    assert_eq!(got.passes.len(), 4, "Alpha and the three");
+    assert_apart(&got, &expected, "adaptive");
+    let fewer = expected.sample_counts.iter().filter(|&&n| n > 0 && n < 64).count();
+    assert!(fewer > 10_000, "{fewer} pixels stopped early");
+    let differ = got.sample_counts.iter().zip(&expected.sample_counts);
+    let differ = differ.filter(|(a, b)| a != b).count();
+    println!("{fewer} pixels stopped early, {differ} at another count");
+    assert!(differ < 58, "{differ} pixels stopped at another count");
+    assert!(denoise(&mut got, 1.0) && denoise(&mut expected, 1.0));
+    assert_apart(&got, &expected, "denoised");
+}
+
+/// A render that is stopped ends within a dispatch, and the next one is not
+/// disturbed by it.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_stopped_render() {
+    let (scene, camera, options) = every_light();
+    let options = RenderOptions {
+        width: 1920,
+        height: 1080,
+        samples: 4096,
+        ..options
+    };
+    let card = card();
+    let control = Arc::new(RenderControl::default());
+    let stopper = std::thread::spawn({
+        let control = Arc::clone(&control);
+        move || {
+            while control.progress() == 0 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            control.cancel();
+            Instant::now()
+        }
+    });
+    let mut picture = Progressive::new(&options);
+    let mut frame = card.frame(&scene, &camera, &options, &picture).unwrap();
+    assert!(!frame.add_samples(&mut picture, &options, u32::MAX, &control).unwrap());
+    let waited = stopper.join().unwrap().elapsed();
+    assert!(waited < Duration::from_millis(500), "{waited:?}");
+    drop(frame);
+    let small = RenderOptions {
+        width: 160,
+        height: 90,
+        samples: 4,
+        ..options
+    };
+    let got = card.render(&scene, &camera, &small, &RenderControl::default()).unwrap();
+    assert_apart(
+        &got.image,
+        &render(&scene, &camera, &small),
+        "after one that was stopped",
+    );
+}
+
+/// A picture too large for the card says so, and the card goes on.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_picture_the_card_has_no_room_for() {
+    let (scene, camera, options) = every_light();
+    let card = card();
+    let huge = RenderOptions {
+        width: 16_384,
+        height: 16_384,
+        ..options
+    };
+    // 268 million pixels of 16 bytes: more than any card binds at once. (The
+    // sums on the processor are not made: only the size counts here.)
+    let small = Progressive::new(&options);
+    let refused = card.frame(&scene, &camera, &huge, &small).unwrap_err();
+    assert!(
+        matches!(refused, GpuError::TooLarge { .. } | GpuError::OutOfMemory),
+        "{refused}"
+    );
+    let got = card
+        .render(&scene, &camera, &options, &RenderControl::default())
+        .unwrap();
+    assert_apart(&got.image, &render(&scene, &camera, &options), "after one too large");
 }
 
 /// Opening a card loads its driver, which is not safe to do twice at once.

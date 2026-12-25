@@ -19,15 +19,29 @@
 The same final picture, sooner: the path tracer runs on the graphics card
 when there is one that can, and on the processor otherwise.
 
-## What the user chooses (Preferences ▸ Rendering, step 21.2)
+## What the user chooses (Preferences ▸ Render, step 21.2)
 
 | Name | Type / range | Default | Effect |
 |------|--------------|---------|--------|
-| Render With | Automatic, Graphics Card, Processor | Automatic | Automatic: the card when it can render the scene, else the processor. Graphics Card: the same, and says why when it could not. Processor: never the card |
+| Render With | Automatic, Graphics Card, Processor | Automatic | Automatic: the card when it can render the scene, else the processor. Graphics Card: the same, and the Picture Viewer says why when it could not; DirectX 12 is tried too. Processor: never the card |
 
 It is a setting of the machine, not of the document: a file renders the same
-picture everywhere, so it stores nothing about it. The Picture Viewer's
-information line names what rendered the picture.
+picture everywhere, so it stores nothing about it. A change counts from the
+next render on. Under it the preferences name the card once one was looked
+for, or say why there is none.
+
+It holds for final renders: Render to Picture Viewer and the Render Queue.
+The Render View stays with the processor until 21.6.
+
+## What the user sees
+
+- The Picture Viewer's line names what rendered the frame: the card's name,
+  or Processor. Pointing at it says why it was not the card.
+- With *Render With* on Graphics Card, the reason stands in the line itself.
+- "Preparing the graphics card…" instead of "Preparing the scene…" while the
+  card is looked for and tried, the first time in a session.
+- A card that is not used because it failed its trial, or that failed during a
+  render, is told once in a message. The render goes on.
 
 ## The same picture
 
@@ -54,7 +68,7 @@ the reason, and the list shrinks by step:
 | Needs | From |
 |-------|------|
 | Meshes and clones; colours, metal, glass, coat, emission, cut-outs without pictures; every light, linking; both projections; a region | 21.1 |
-| Adaptive sampling, the denoiser's passes, stopping, frames of an animation | 21.2 |
+| Adaptive sampling, stopping, frames of an animation; the denoiser's data and the passes Alpha, Depth, Normal and Albedo | 21.2 |
 | Pictures in materials, layers, bump and normal maps, vertex colours | 21.3 |
 | Sky, Environment, depth of field, motion blur | 21.4 |
 | Subsurface scattering, the remaining passes | 21.5 |
@@ -64,17 +78,24 @@ the reason, and the list shrinks by step:
 - **Its own device**, apart from the viewport's: a long render never holds up
   the window's queue.
 - **The fastest card** the system offers, through **Vulkan** or **Metal**.
-  DirectX 12 is tried only when there is neither: Windows' built-in shader
-  compiler takes 15 – 50 seconds for a shader the others build in 1 – 3.
+- **DirectX 12** is tried only with Graphics Card, when there is neither of
+  the two or the card failed its trial there: Windows' built-in shader compiler
+  takes 15 – 50 seconds for a shader the others build in 1 – 3, too long for
+  somebody who chose nothing.
 - **Never a card played by software.** It is slower than the renderer written
   for the processor, and the one in Windows gets colours wrong.
-- **The card proves itself** (21.2): before its first render with a driver,
-  a small built-in scene is rendered by both and compared by the limits above.
-  A card that fails is not used, and the reason is told once. Two of the five
-  combinations of card and driver tried in 21.1 built the shader wrong without
-  reporting anything (see below).
+- **The card proves itself** (21.2): each shader that was built renders a small
+  built-in scene (glass, metal, clear coat, a glowing surface, every type of
+  light) before anything else, and the processor renders it too. The two are
+  compared by the limits above. A card that fails is not used again until
+  Grid4D starts anew. Two of the five combinations of card and driver tried in
+  21.1 built the shader wrong without reporting anything (see below).
+- **The scene decides per frame.** A frame with something the card cannot
+  render goes to the processor, the next one may go to the card again.
 - **Failing on the way** (memory, a reset, an unplugged card): the frame is
-  rendered again by the processor, and the render goes on.
+  rendered again by the processor from its first sample, and so are the rest
+  of that render's frames. The next render looks for a card again; after a
+  second failure the card is left alone until Grid4D starts anew.
 
 ## Behaviour of a render
 
@@ -83,6 +104,15 @@ the reason, and the list shrinks by step:
   seconds). How much fits is learnt as the render goes: up to 16 samples per
   pixel at once, over as many rows as there is time for.
 - Stopping takes effect after the current dispatch.
+- **Passes over time**: the picture sharpens as on the processor. A fast card
+  takes more samples between two pictures (about four pictures a second), so
+  making pictures to look at does not take longer than rendering them. How a
+  render is cut into passes never changes the result.
+- **Adaptive** decides on the processor, with the same rule and at the same
+  sample counts. The card is told which pixels go on.
+- **The denoiser** and the passes work on the processor, from the card's sums.
+- **Progress** counts pixels × samples as on the processor. A frame that starts
+  again takes back what it had counted.
 - The scene must fit in the card's memory, each table in the largest buffer
   the card allows. One that does not is rendered by the processor.
 
@@ -92,10 +122,19 @@ the reason, and the list shrinks by step:
 tables (`pack.rs`): the hierarchy's boxes in pairs, triangles in the order of
 its leaves, normals, objects, lights. It knows nothing about graphics cards.
 `grid4d-raytrace-gpu` uploads them, runs `path.wgsl` and reads the sums back
-as the same `Image`.
+into the processor's own `Progressive`, which takes the adaptive decisions and
+makes the `Image`, its passes and the denoiser's data.
 
 - **Bindings:** one uniform block and 8 storage buffers, the number every
   card is sure to allow.
+- **Per pixel**, in one buffer: the sum of the samples, of every other sample
+  (Adaptive, the denoiser), what the first surface is (denoiser, passes), and
+  the list of the pixels still sampled. Parts not needed take no room.
+- **The list** goes 8 × 8 pixels at a time, so pixels side by side in the
+  picture are followed together. A render region and Adaptive are both just a
+  shorter list: no work is spent on pixels that are done.
+- **The shader is built once** per depth of hierarchy (in steps of 16) and kept
+  for the session.
 - **Traversal:** all the boxes a ray needs until it reaches a leaf, then that
   leaf's triangles, so neighbouring rays do the same work at the same time.
   1.4 – 3.1 times as fast as testing triangles between boxes.
@@ -114,6 +153,8 @@ as the same `Image`.
   (a leaf of any size) render as on the processor.
 - Two programs or threads opening Vulkan at once can make its loader fail.
   Cards are opened one at a time.
+- A card built into a weak processor can be slower than the processor itself:
+  that is what *Processor* is for.
 
 ## Known compiler faults
 
@@ -128,8 +169,19 @@ as the same `Image`.
   leaves' sizes; empty and tiny scenes; the automatic light.
 - `crates/raytrace-gpu/src/lib.rs`: the shader is valid WGSL, its structs are
   as long as the packed rows, dispatches settle at the time wanted.
+- `crates/raytrace/src/proof.rs`: the trial scene can be packed, and pictures
+  a little too dark, with specks or with "not a number" do not pass.
 - `crates/raytrace-gpu/tests/same_picture.rs` (ignored: needs a card): the
-  render budget's four scenes and a scene of every light, compared with the
-  processor. `GRID4D_GPU` chooses the card.
+  render budget's four scenes and the trial scene, compared with the
+  processor; Adaptive, the passes and the denoiser's data, cut into passes at
+  odd places; a render that is stopped; a picture too large for the card.
+  `GRID4D_GPU` chooses the card. On GitHub part of it runs on a software
+  Vulkan (Mesa), on trial: its result does not count yet.
+- `crates/ui/src/render_card.rs` and `rendering.rs`, with a card played by the
+  processor: one that fails its trial, one that fails on the way (the pictures
+  are the processor's, the progress adds up), what the card cannot render, a
+  machine without a card.
+- `crates/ui/tests/interface.rs`: Render With in the preferences, and the
+  Picture Viewer's line.
 - `cargo run --release -p grid4d-raytrace-gpu --example compare` times both
   ([performance](../performance.md#rendering-on-the-graphics-card-grid4d-17-step-211)).

@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 21 — GPU rendering (v1.7), from 2026-12-24 |
 | Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
-| Current step | 21.1 — GPU rendering planned, specified and measured with a prototype. R12 and R13 remain open |
-| Next implementation | 21.2 — the graphics card in the program: progress, Adaptive, the denoiser's passes, Render With, the card's self-test |
-| Tests | 1322 workspace tests passed, 51 ignored. Of the ignored checks, the seven that compare the graphics card with the processor ran for 21.1 on two cards, each through Vulkan and DirectX 12. Clippy, rustfmt and `cargo deny` clean. |
+| Current step | 21.2 — final renders use the graphics card when it can render the scene. R12 and R13 remain open |
+| Next implementation | 21.3 — materials on the card: pictures, projections, layers, cut-outs, normal and bump maps, vertex colours |
+| Tests | 1331 workspace tests passed, 57 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.2 on two cards through Vulkan, and two of them through DirectX 12. Clippy, rustfmt and `cargo deny` clean. |
 
 ---
 
@@ -4403,6 +4403,58 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   mean a new release: update the local one first.
 - **Not checked:** macOS (Metal), Linux, Intel cards; a scene larger than the
   card's memory; a card that is lost half-way.
+
+**21.2 — The graphics card in the program (2026-12-25)**
+
+- **Built:** final renders use the graphics card when it can render the scene,
+  else the processor, with the same picture. The processor's own `Progressive`
+  stays in charge: it says which pixels go on (region, Adaptive), and the card
+  hands it the sums it needs for the picture, the denoiser and the passes
+  Alpha, Depth, Normal and Albedo. Stopping, progress, animations, the Render
+  Queue and movies work as before.
+- **For the user:** Preferences ▸ Render ▸ Render With (Automatic, Graphics
+  Card, Processor); the Picture Viewer names what rendered each picture and
+  says why it was not the card; messages when a card fails; a chapter in the
+  manual.
+- **The card proves itself** before its first render: a small scene with every
+  type of light, glass, metal and clear coat, compared with the processor's
+  picture by the limits of 21.1.
+- **A card that fails half-way** costs time and nothing else: the processor
+  renders that frame again from its first sample, and the rest of the render.
+  The tests play such a card, since a real one does not fail when asked.
+- **An old fault in adaptive sampling, found by the comparison.** With
+  Adaptive 0.27 % of the pixels were off, over the limit of 0.2 %. Every one
+  of them had more samples on the card than on the processor, so it was no
+  rounding. The card was right. The processor's renderer placed the next check
+  half as many samples on from the samples *taken so far*, so a pass that ended
+  between two checks put the next one off. The Picture Viewer renders in
+  passes of at most 32, so since 16.7 its renders hardly checked again after
+  Minimum Samples: clean pictures, but more samples than needed. The checks
+  now have fixed places. The old test had missed it, because in its scene a
+  pixel stops at once or never; the new one fails on the old code. Adaptive
+  renders now finish sooner than in 1.2 – 1.6, at the noise the threshold asks
+  for.
+- **The Picture Viewer grew by itself** when its last line needed two rows,
+  which the card's name made common in Greek. It happened before with long
+  file names. The line now gets its room before the picture does (a test
+  watches the window's height: 520 grew to 820 without the fix).
+- **A crash on reading back nothing:** a part of the sums that was not asked for
+  is an empty piece of memory, which lies nowhere in particular, and the
+  conversion to numbers insists on a proper address. Empty parts are answered
+  for themselves now.
+- **Out of memory while building** again, beside the game editor, now with six
+  jobs: three or four for the interface's tests.
+- **Checked:** eleven comparisons on an NVIDIA and an AMD card through Vulkan,
+  two through DirectX 12: at most 0.01 % of the pixels off, and with Adaptive
+  no pixel stopped at another count. An animation with Adaptive, the denoiser,
+  passes and a region came out the same through the program. A 4K render lets
+  go of the card 12 ms after Stop. Windows' software card failed the trial, as
+  it should (56 % of the pixels off). The interface was looked at in English
+  and Greek with the real card.
+- **Not checked:** speed (a game editor kept the card busy at 97 %, so 21.1's
+  figures stand); a real card that is lost during a render; macOS, Linux and
+  Intel cards. The new job on GitHub that runs the comparison on Linux with a
+  software Vulkan has not run yet, so its result does not count for now.
 
 ---
 
