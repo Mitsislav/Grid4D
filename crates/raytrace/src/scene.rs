@@ -269,8 +269,8 @@ pub(crate) struct Object {
     /// The linked lights that do not light it (bits by their `link`).
     pub unlit: u64,
     /// Render passes: its object ID and its top material's ID (0: none).
-    object_id: u32,
-    material_id: u32,
+    pub object_id: u32,
+    pub material_id: u32,
 }
 
 /// Everything a render needs from the scene, built once per render.

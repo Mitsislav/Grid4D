@@ -16,7 +16,7 @@ use crate::{
     Image, RenderCamera, RenderScene,
     environment::EnvironmentLight,
     lights::{Entry, LightTable},
-    passes::{First, FirstHits, Layout, Part, Split},
+    passes::{First, Layout, Part, PassSums, Split},
     sample::{Rng, cosine_hemisphere},
     scene::{Hit, Light},
     shade::{Lobe, Material},
@@ -457,7 +457,7 @@ impl Progressive {
     /// Like [`Self::add_samples`], the samples taken elsewhere (the graphics
     /// card): `add` gives the pixels of [`Self::sampled`] the samples of a
     /// range, hands their sums over ([`Self::set_sums`], [`Self::set_halves`],
-    /// [`Self::set_firsts`]: of all samples so far, not of the range) and
+    /// [`Self::set_passes`]: of all samples so far, not of the range) and
     /// counts its progress; `false` if it was cancelled before the range was
     /// done.
     ///
@@ -521,17 +521,12 @@ impl Progressive {
         self.per_pixel()
     }
 
-    /// Whether [`Self::set_firsts`] is needed, for passes or the denoiser.
+    /// What [`Self::set_passes`] needs, for passes or the denoiser; `None`:
+    /// nothing beside the light in all.
     #[must_use]
-    pub fn wants_firsts(&self) -> bool {
-        self.layout.as_ref().is_some_and(|layout| layout.stride > 0)
-    }
-
-    /// Whether the passes asked for need nothing but the light in all and
-    /// [`FirstHits`]: those of [`Self::add_samples_elsewhere`].
-    #[must_use]
-    pub fn needs_firsts_only(&self) -> bool {
-        self.layout.as_ref().is_none_or(Layout::needs_firsts_only)
+    pub fn pass_sums(&self) -> Option<PassSums> {
+        let layout = self.layout.as_ref().filter(|layout| layout.stride > 0);
+        layout.map(Layout::pack)
     }
 
     /// Takes over every pixel's sum: the samples' colours, and how many met
@@ -548,13 +543,19 @@ impl Progressive {
         }
     }
 
-    /// Takes over what every pixel's samples met first.
-    pub fn set_firsts(&mut self, firsts: &[FirstHits]) {
+    /// Takes over every pixel's sums for the passes, as [`Self::pass_sums`]
+    /// lays them out: so many rows for each pixel.
+    pub fn set_passes(&mut self, sums: &[[f32; 4]]) {
         if let Some(layout) = &self.layout
             && layout.stride > 0
         {
-            let slots = self.extra.par_chunks_mut(layout.stride).zip(firsts);
-            slots.for_each(|(slots, first)| layout.set_firsts(slots, first));
+            let slots = self.extra.par_chunks_mut(layout.stride);
+            let rows = sums.par_chunks_exact(layout.stride.div_ceil(4));
+            slots.zip(rows).for_each(|(slots, rows)| {
+                for (slot, sum) in slots.iter_mut().zip(rows.as_flattened()) {
+                    *slot = *sum;
+                }
+            });
         }
     }
 
@@ -1577,6 +1578,42 @@ mod tests {
         let py = ((z / 300.0 + 1.0) * 30.0).floor();
         let index = |v: f32| (0..60u32).find(|&i| f32::from(u16::try_from(i).unwrap()) >= v).unwrap();
         image.pixel(index(px), index(py)).unwrap()
+    }
+
+    /// Sums added up elsewhere, in whole rows, make the same passes.
+    #[test]
+    fn passes_from_elsewhere_are_the_same() {
+        let (scene, camera, options) = crate::proof::waxen();
+        let options = RenderOptions {
+            width: 32,
+            height: 18,
+            samples: 4,
+            ..options
+        };
+        let passes = grid4d_scene::Pass::ALL.into_iter().collect();
+        let empty = Progressive::with_passes(&options, passes, &scene);
+        let mut own = empty.clone();
+        own.add_samples(&scene, &camera, &options, u32::MAX, &RenderControl::default());
+        let sums = own.pass_sums().unwrap();
+        let mut rows = Vec::new();
+        for slots in own.extra.chunks(own.layout.as_ref().unwrap().stride) {
+            let mut padded = slots.to_vec();
+            padded.resize(sums.rows * 4, 77.0);
+            rows.extend_from_slice(padded.as_chunks::<4>().0);
+        }
+        let mut other = empty;
+        other.set_sums(&own.sums);
+        other.set_passes(&rows);
+        assert_eq!(other.extra, own.extra);
+        assert_eq!(other.sums, own.sums);
+        // The light by group adds up to the picture's.
+        let image = own.image();
+        let groups = image.passes.iter().filter(|pass| pass.name.starts_with("Group."));
+        let sum: f32 = groups.flat_map(|pass| &pass.values).sum();
+        let light: f32 = image.pixels.iter().flat_map(|p| &p[..3]).sum();
+        assert!((sum / light - 1.0).abs() < 1e-4, "{sum} of {light}");
+        // Without passes there is nothing to take over.
+        assert_eq!(Progressive::new(&options).pass_sums(), None);
     }
 
     #[test]

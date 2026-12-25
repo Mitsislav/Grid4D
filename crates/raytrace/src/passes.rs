@@ -8,6 +8,8 @@
 use glam::Vec3;
 use grid4d_scene::{Pass, Passes};
 
+use crate::pack::{NONE, Row, count};
+
 /// Light groups a render keeps apart: Default and 16 named ones (a light
 /// in a later group counts as Default).
 pub(crate) const GROUPS: usize = 17;
@@ -48,10 +50,6 @@ pub(crate) struct First {
     pub object: u32,
     pub material: u32,
 }
-
-/// Sums over a pixel's samples of what each met first: its depth, normal
-/// (x, y, z) and surface colour (r, g, b), and how many met a surface.
-pub type FirstHits = [f32; 8];
 
 /// One sample's light by part and by light group, and its first surface.
 #[derive(Clone, Copy, Debug)]
@@ -189,6 +187,23 @@ impl PassLayer {
     }
 }
 
+/// What a pixel's sums for the passes are, for a renderer that adds them up
+/// elsewhere (the graphics card).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassSums {
+    /// Rows of four floats per pixel.
+    pub rows: usize,
+    /// Which float of a pixel each sum starts at ([`NONE`]: it is not wanted).
+    /// Three floats each: the light of the seven parts, in [`Part`]'s order,
+    /// and of the light groups one after another. How many groups there are. Then
+    /// what the first surface is: depth, normal (3), position (3), albedo (3),
+    /// how many samples met one. Last the votes for its object's and its
+    /// material's ID: the one in the lead, and by how much.
+    pub slots: [Row; 4],
+    /// The light is wanted by part or by group.
+    pub splits_light: bool,
+}
+
 /// Where each chosen pass's sums sit among a pixel's floats.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Layout {
@@ -246,27 +261,20 @@ impl Layout {
         })
     }
 
-    /// Whether every pass can be had from [`FirstHits`] (and the picture).
-    pub(crate) fn needs_firsts_only(&self) -> bool {
-        self.parts.iter().all(Option::is_none)
-            && self.groups.is_none()
-            && self.position.is_none()
-            && self.object.is_none()
-            && self.material.is_none()
-    }
-
-    /// Puts sums gathered elsewhere into a pixel's `slots`.
-    pub(crate) fn set_firsts(&self, slots: &mut [f32], first: &FirstHits) {
-        let [depth, nx, ny, nz, r, g, b, hits] = *first;
-        for (at, values) in [
-            (self.depth, &[depth][..]),
-            (self.normal, &[nx, ny, nz]),
-            (self.albedo, &[r, g, b]),
-            (self.hits, &[hits]),
-        ] {
-            if let Some(slots) = at.and_then(|at| slots.get_mut(at..at + values.len())) {
-                slots.copy_from_slice(values);
-            }
+    /// The same for a renderer that adds the sums up elsewhere.
+    pub(crate) fn pack(&self) -> PassSums {
+        let at = |slot: Option<usize>| slot.map_or(NONE, count);
+        let [a, b, c, d, e, f, g] = self.parts.map(at);
+        let (groups, how_many) = self.groups.map_or((None, 0), |(at, count)| (Some(at), count));
+        PassSums {
+            rows: self.stride.div_ceil(4),
+            slots: [
+                [a, b, c, d],
+                [e, f, g, at(groups)],
+                [count(how_many), at(self.depth), at(self.normal), at(self.position)],
+                [at(self.albedo), at(self.hits), at(self.object), at(self.material)],
+            ],
+            splits_light: self.groups.is_some() || self.parts.iter().any(Option::is_some),
         }
     }
 
@@ -469,6 +477,60 @@ fn vote(slots: &mut [f32], id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A renderer elsewhere finds each sum where this one puts it.
+    #[test]
+    fn the_packed_places_are_the_sums_own() {
+        let passes = [
+            Pass::SpecularDirect,
+            Pass::LightGroups,
+            Pass::Position,
+            Pass::MaterialId,
+        ];
+        let passes: Passes = passes.into_iter().collect();
+        let layout = Layout::new(passes, 1).unwrap();
+        let sums = layout.pack();
+        assert!(sums.splits_light);
+        assert_eq!(sums.rows * 4, layout.stride.next_multiple_of(4));
+        let [
+            [a, b, c, d],
+            [direct, e, f, groups],
+            [how_many, depth, normal, position],
+            [albedo, hits, object, material],
+        ] = sums.slots;
+        assert_eq!([a, b, c, d, e, f, depth, normal, albedo, object], [NONE; 10]);
+        assert_eq!(how_many, 2, "no group, and the one with a name");
+        let mut split = Split::default();
+        split.parts[4] = Vec3::splat(1.0);
+        split.groups[1] = Vec3::splat(2.0);
+        split.first = Some(First {
+            depth: 9.0,
+            normal: Vec3::splat(9.0),
+            position: Vec3::splat(3.0),
+            albedo: Vec3::splat(9.0),
+            object: 9,
+            material: 4,
+        });
+        let mut slots = vec![0.0; layout.stride];
+        layout.add(&mut slots, &split);
+        let mut expected = vec![0.0; layout.stride];
+        for (at, floats, value) in [
+            (direct, 3, 1.0),
+            (groups + 3, 3, 2.0),
+            (position, 3, 3.0),
+            (hits, 1, 1.0),
+            (material, 1, 4.0),
+            (material + 1, 1, 1.0),
+        ] {
+            let at = usize::try_from(at).unwrap();
+            expected[at..at + floats].fill(value);
+        }
+        assert_eq!(slots, expected);
+
+        // Data and IDs alone do not split the light.
+        let data: Passes = [Pass::Depth, Pass::ObjectId].into_iter().collect();
+        assert!(!Layout::new(data, 3).unwrap().pack().splits_light);
+    }
 
     #[test]
     fn only_the_chosen_passes_take_room() {

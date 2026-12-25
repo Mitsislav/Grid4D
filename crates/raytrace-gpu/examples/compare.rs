@@ -7,8 +7,9 @@
 //! ```
 //!
 //! Scenes: `demo`, `studio`, `interior`, `dense`, `pictures`, `daylight`,
-//! `motion` (all when none is named). Options: `--samples <n>` (16), `--size <w>x<h>` (1280x720),
-//! `--plain` (materials without their pictures), `--vulkan`, `--dx12`,
+//! `motion`, `wax` (all when none is named). Options: `--samples <n>` (16),
+//! `--size <w>x<h>` (1280x720), `--plain` (materials without their pictures),
+//! `--passes` (every render pass beside the picture), `--vulkan`, `--dx12`,
 //! `--metal` (what Grid4D would choose when none is given), `--economical`
 //! (the card that saves power), `--software` (the system's rasteriser),
 //! `--pictures <folder>`.
@@ -21,13 +22,14 @@
 
 use std::{error::Error, path::PathBuf, time::Instant};
 
-use grid4d_raytrace::{Image, Pictures, RenderControl, render};
-use grid4d_raytrace_gpu::{Choice, GpuRenderer, Rendered};
+use grid4d_raytrace::{Image, Pictures, Progressive, RenderControl};
+use grid4d_raytrace_gpu::{Choice, GpuError, GpuRenderer, Timing};
+use grid4d_scene::{Pass, Passes};
 
 #[path = "../../raytrace/examples/shared/scenes.rs"]
 mod scenes;
 
-use scenes::{build, daylight, demo, dense, interior, motion, ms, options, pictured, rmse, save, studio};
+use scenes::{build, daylight, demo, dense, interior, motion, ms, options, pictured, rmse, save, studio, wax};
 
 /// The share of pixels whose 8-bit values are more than 2 apart, in percent.
 fn off(a: &Image, b: &Image) -> f64 {
@@ -62,6 +64,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut size = (1280, 720);
     let mut pictures: Option<PathBuf> = None;
     let mut plain = false;
+    let mut passes = Passes::NONE;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -71,6 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--economical" => choice = Choice::Economical,
             "--software" => choice = Choice::Software,
             "--plain" => plain = true,
+            "--passes" => passes = Pass::ALL.into_iter().collect(),
             "--samples" => samples = args.next().unwrap_or_default().parse()?,
             "--size" => {
                 let text = args.next().unwrap_or_default();
@@ -110,6 +114,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("pictures", pictured),
         ("daylight", daylight),
         ("motion", motion),
+        ("wax", wax),
     ] {
         if !names.is_empty() && !names.iter().any(|n| n == name) {
             continue;
@@ -120,13 +125,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         let built = build(&scene, 16.0 / 9.0);
         let options = options(&scene, size.0, size.1, samples, 0);
+        let control = RenderControl::default();
         let started = Instant::now();
-        let reference = render(&built, &scene.camera, &options);
+        let mut picture = Progressive::with_passes(&options, passes, &built);
+        picture.add_samples(&built, &scene.camera, &options, u32::MAX, &control);
+        let reference = picture.image();
         let processor = started.elapsed();
         // The second run: the driver keeps the shader it built for the first.
-        let run = || card.render(&built, &scene.camera, &options, &RenderControl::default());
-        let first = run()?.timing;
-        let Rendered { image, timing } = run()?;
+        let run = || -> Result<(Image, Timing), GpuError> {
+            let mut picture = Progressive::with_passes(&options, passes, &built);
+            let mut frame = card.frame(&built, &scene.camera, &options, &picture)?;
+            frame.add_samples(&mut picture, &options, u32::MAX, &control)?;
+            Ok((picture.image(), frame.timing()))
+        };
+        let (_, first) = run()?;
+        let (image, timing) = run()?;
         if let Some(folder) = &pictures {
             save(&reference, &folder.join(format!("{}-processor.png", scene.name)))?;
             save(&image, &folder.join(format!("{}-card.png", scene.name)))?;

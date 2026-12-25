@@ -8,7 +8,7 @@
 //! ```
 //!
 //! Scenes: `demo`, `studio`, `interior`, `dense`, `pictures`, `daylight`,
-//! `motion` (all when none is named).
+//! `motion`, `wax` (all when none is named).
 //! With `--pictures`, each scene's reference, 16- and 64-sample pictures and
 //! the 64-sample one denoised are saved there as PNG, to look at.
 //!
@@ -29,7 +29,7 @@ use grid4d_raytrace::{Adaptive, Progressive, RenderControl, RenderOptions, denoi
 #[path = "shared/scenes.rs"]
 mod scenes;
 
-use scenes::{build, daylight, demo, dense, interior, motion, ms, options, pictured, rmse, save, studio};
+use scenes::{build, daylight, demo, dense, interior, motion, ms, options, pictured, rmse, save, studio, wax};
 
 /// The best of `runs` timings of `f`, and its last result.
 fn timed<T>(runs: u32, mut f: impl FnMut() -> T) -> (Duration, T) {
@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(folder) = &pictures {
         std::fs::create_dir_all(folder)?;
     }
-    let scenes = [demo, studio, interior, dense, pictured, daylight, motion];
+    let scenes = [demo, studio, interior, dense, pictured, daylight, motion, wax];
     println!(
         "| Scene | Triangles | Build | 1280 × 720, 16 samples | 16 samples | 64 | 256 | Adaptive 0.02 | Adaptive 0.01 | 16 + denoiser | 64 + denoiser | 128 + denoiser | Adaptive 0.02 + denoiser | 4096 (reference) |"
     );

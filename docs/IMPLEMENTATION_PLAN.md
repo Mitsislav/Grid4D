@@ -2518,7 +2518,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R16 | Encoding speed | Without assembly the encoder is slower: 230 ms for a 1280 × 720 frame on 16 threads (2026-12-22), small beside a path-traced frame; tiles keep it parallel. Watch it when Phase 21 makes frames fast | Phase 20 |
 | R17 | Sound on three systems | Output needs system interfaces (ALSA headers to build on Linux) and has no device in CI; the spike of 20.5 decides, and a missing device must never stop Grid4D | Phase 20 |
 | R18 | Faulty shader compilers | Drivers build a shader wrong without an error (found in 21.1: AMD's Vulkan of 2022, Windows' software card). The self-test (D70), narrow limits and the processor as fallback; every fault noted in [render-gpu.md](reference/render-gpu.md#known-compiler-faults) | Phase 21 |
-| R19 | Memory on the card | The whole scene must fit, pictures included; a scene that does not goes to the processor. Watch pictures (21.3), the largest part: each is there once, only while a render lasts, and counts against the card's largest buffer in one table | Phase 21 |
+| R19 | Memory on the card | The whole scene must fit, pictures included; a scene that does not goes to the processor. Watch pictures (21.3), the largest part: each is there once, only while a render lasts, and counts against the card's largest buffer in one table. Render passes come next (21.5): all of them take about 210 bytes a pixel | Phase 21 |
 | R20 | One computer to measure on | Only an NVIDIA and an AMD card under Windows here: Metal, Linux and Intel cards are untried until someone runs `compare` on them | Phase 21 |
 
 ---
@@ -2594,6 +2594,7 @@ the program: final renders use it when it can render the scene, after it has
 rendered a trial scene right, and go on with the processor if it fails. Step
 21.3 (2026-12-25) taught it materials: pictures, layers, cut-outs, bumps and
 vertex colours. Step 21.4 (2026-12-25) added the surroundings and the camera:
-Sky, Environment, depth of field and motion blur. **Next action:** 21.5, the
-rest (subsurface scattering, all render passes, light groups and IDs), after
-which every scene renders on the card.
+Sky, Environment, depth of field and motion blur. Step 21.5 (2026-12-25) added
+the rest: subsurface scattering, all render passes, light groups and IDs, so
+every scene that fits renders on the card. **Next action:** 21.6, the Render
+View on the card.

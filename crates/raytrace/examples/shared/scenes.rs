@@ -519,6 +519,24 @@ pub fn pictured() -> Scene {
     scene
 }
 
+/// [`studio`] with its ring, its glass ball and its box made of wax.
+pub fn wax() -> Scene {
+    let mut scene = studio();
+    let ids: Vec<_> = scene.doc.scene.materials().iter().map(|(id, _)| id).collect();
+    for id in ids {
+        if let Some(material) = scene.doc.scene.materials_mut().get_mut(id)
+            && ["Glass", "Brushed", "Coated"].contains(&material.name.as_str())
+        {
+            material.transmission = 0.0;
+            material.metallic = 0.0;
+            material.subsurface = 1.0;
+            material.subsurface_radius = [6.0, 3.0, 2.0];
+        }
+    }
+    scene.name = "wax";
+    scene
+}
+
 /// The things of [`studio`] outdoors: a Sky instead of its lights, and a lens
 /// that is sharp at the glass ball.
 pub fn daylight() -> Scene {

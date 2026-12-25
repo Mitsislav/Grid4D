@@ -68,11 +68,11 @@ The Render View stays with the processor until 21.6.
 
 ## What it renders
 
-A scene that uses something the card cannot render yet is rendered by the
-processor, whole: never a picture with a part missing. `Unsupported` names
-the reason, and the list shrinks by step:
+Every scene and every pass, since 21.5, if there is room for it on the card.
+Until then a scene that used something the card could not render went to the
+processor, whole: never a picture with a part missing. The list grew by step:
 
-| Needs | From |
+| What | From |
 |-------|------|
 | Meshes and clones; colours, metal, glass, coat, emission, cut-outs without pictures; every light, linking; both projections; a region | 21.1 |
 | Adaptive sampling, stopping, frames of an animation; the denoiser's data and the passes Alpha, Depth, Normal and Albedo | 21.2 |
@@ -91,15 +91,17 @@ the reason, and the list shrinks by step:
   somebody who chose nothing.
 - **Never a card played by software.** It is slower than the renderer written
   for the processor, and the one in Windows gets colours wrong.
-- **The card proves itself** (21.2): each shader that was built renders a small
-  few small built-in scenes before anything else (glass, metal, clear coat, glowing
+- **The card proves itself** (21.2): each shader that was built renders a few
+  small built-in scenes before anything else (glass, metal, clear coat, glowing
   surfaces, pictures, every type of light; a Sky and an Environment through a lens;
-  for the shader of moving things, some that move), and the processor renders them too.
+  some that move, for the shader of moving things; wax, for the shader of
+  scattered light), and the processor renders them too. Passes and IDs are
+  compared with the picture.
   The two are compared by the limits above. A card that fails is not used again until
   Grid4D starts anew. Two of the five combinations of card and driver tried in
   21.1 built the shader wrong without reporting anything (see below).
-- **The scene decides per frame.** A frame with something the card cannot
-  render goes to the processor, the next one may go to the card again.
+- **The scene decides per frame.** A frame too large for the card goes to the
+  processor, the next one may go to the card again.
 - **Failing on the way** (memory, a reset, an unplugged card): the frame is
   rendered again by the processor from its first sample, and so are the rest
   of that render's frames. The next render looks for a card again; after a
@@ -165,6 +167,42 @@ bend the shading a second time.
   "does this one move?" costs the others nothing. A camera that moves past
   things that stand still does not need it.
 
+## Under the surface (21.5)
+
+[`material-subsurface-displacement.md`](material-subsurface-displacement.md)
+says what subsurface scattering does: some of the light goes into the surface,
+takes a random walk inside and leaves somewhere else.
+
+- **A walk is part of the path.** Each step inside is a step of the path like a
+  bounce outside: the same shader code finds what the ray meets next, inside
+  and out. So a pixel whose path is inside wax and its neighbour's, still on the
+  floor, go on side by side, and the walk needs no second copy of the way
+  through the hierarchy.
+- **Where the light leaves** the object it is lit like a white matte surface,
+  by the same code as every other surface.
+- **What the material needs for it** (how much goes inside, the colour, the
+  distances) lies with the layers' materials. An object with subsurface
+  scattering is always packed with its layer, even if it looks the same all over.
+
+## Render passes (21.5)
+
+[`render-passes.md`](render-passes.md) says what they hold. The card adds up
+exactly what the processor adds up, for all of them:
+
+- **Light by part and by light group.** Each time a path finds light, the shader
+  adds it to the pixel's sums of its part (Diffuse Direct, Specular Indirect …)
+  and of its light group. Up to 7 parts and 17 groups.
+- **Data:** depth, normal, position and albedo of what a sample meets first.
+- **Object ID and Material ID** are a vote among the samples, taken one after
+  another in the same order as on the processor. The vote so far stays on the
+  card between dispatches.
+- **Room only for what was asked for.** The sums of a pixel lie as the
+  processor's own do (`Layout`), rounded up to four numbers. Every pass at
+  1920 × 1080 with two light groups takes about 440 MB on the card, and the same
+  in the computer's own memory while the sums are read back.
+- **Without passes nothing changes**: a shader of its own gathers them, so
+  renders without passes do not pay for the question.
+
 ## Behaviour of a render
 
 - Work is handed over in short dispatches of about 60 ms, so the desktop
@@ -203,13 +241,15 @@ makes the `Image`, its passes and the denoiser's data.
   three about lights, and everything about layers, materials and their corners'
   coordinates, tangents and colours (`details`, found by row numbers).
 - **Per pixel**, in one buffer: the sum of the samples, of every other sample
-  (Adaptive, the denoiser), what the first surface is (denoiser, passes), and
+  (Adaptive, the denoiser), the passes' (also the denoiser's data), and
   the list of the pixels still sampled. Parts not needed take no room.
 - **The list** goes 8 × 8 pixels at a time, so pixels side by side in the
   picture are followed together. A render region and Adaptive are both just a
   shorter list: no work is spent on pixels that are done.
-- **The shader is built once** per depth of hierarchy (in steps of 16), with and
-  without moving triangles, and kept for the session.
+- **The shader is built once** for what a render needs, and kept for the
+  session: the depth of its hierarchy (in steps of 16), and with or without
+  moving triangles, light scattered inside, and light added up by part. Asking
+  about scattering in every shader made scenes without it 2 – 4 % slower.
 - **Traversal:** all the boxes a ray needs until it reaches a leaf, then that
   leaf's triangles, so neighbouring rays do the same work at the same time.
   1.4 – 3.1 times as fast as testing triangles between boxes.
@@ -261,23 +301,24 @@ makes the `Image`, its passes and the denoiser's data.
 - `crates/raytrace-gpu/src/lib.rs`: the shader is valid WGSL, its structs are
   as long as the packed rows, dispatches settle at the time wanted, and the
   mixed order holds every pixel once.
-- `crates/raytrace/src/proof.rs`: the trial scenes can be packed and show
-  different things, and pictures a little too dark, with specks or with "not a
+- `crates/raytrace/src/proof.rs`: the trial scenes ask for the shaders they are
+  meant for and show different things, and pictures a little too dark, with specks or with "not a
   number" do not pass. The first scene has a picture on every channel, stored in
   every way.
 - `crates/raytrace-gpu/tests/same_picture.rs` (ignored: needs a card): the
   render budget's first five scenes, the trial scenes (a Sky, an Environment, a
   lens, things and a camera that move), a mirrored camera and the scenes of the
-  processor's reference pictures of materials and displacement, compared with
-  the processor; Adaptive, the passes and the denoiser's data, cut into passes
-  at odd places; a render that is stopped; a picture too large for the card;
+  processor's reference pictures of materials and displacement, wax and milk,
+  compared with the processor; Adaptive, all passes with light groups and IDs
+  (the parts add up to the picture) and the denoiser's data, cut into steps at
+  odd places; a render that is stopped; a picture too large for the card;
   pictures copied once for all frames. `GRID4D_GPU` chooses the card,
   `GRID4D_PICTURES` keeps the pictures. On GitHub part of it runs on a software
   Vulkan (Mesa).
 - `crates/ui/src/render_card.rs` and `rendering.rs`, with a card played by the
   processor: one that fails its trial, one that fails on the way (the pictures
-  are the processor's, the progress adds up), what the card cannot render, a
-  machine without a card.
+  are the processor's, the progress adds up), a scene too large for the card,
+  every pass from the card, a machine without a card.
 - `crates/ui/tests/interface.rs`: Render With in the preferences, and the
   Picture Viewer's line.
 - `cargo run --release -p grid4d-raytrace-gpu --example compare` times both

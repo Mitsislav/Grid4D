@@ -12,6 +12,10 @@ const STACK: u32 = 64u;
 // for every triangle a ray is tested against, so scenes where nothing moves
 // get a shader without the question.
 const MOVING: bool = false;
+// Whether some material scatters light inside, and whether the light is also
+// added up by where it comes from (render passes): set likewise.
+const SCATTERING: bool = false;
+const SPLIT: bool = false;
 
 const PI: f32 = 3.14159265358979;
 const TAU: f32 = 6.28318530717959;
@@ -70,6 +74,15 @@ const HALF: u32 = 2u;
 const KIND: u32 = 3u;
 const GREY: u32 = 4u;
 
+// Where light comes from, for the passes.
+const FROM_SURFACES: u32 = 0u;
+const FROM_AROUND: u32 = 1u;
+const DIFFUSE_DIRECT: u32 = 2u;
+const DIFFUSE_INDIRECT: u32 = 3u;
+const SPECULAR_DIRECT: u32 = 4u;
+const SPECULAR_INDIRECT: u32 = 5u;
+const THROUGH_GLASS: u32 = 6u;
+
 struct Globals {
     eye: vec3<f32>,
     width: u32,
@@ -109,9 +122,23 @@ struct Globals {
     samples: u32,
     // Where the parts of `pixels` start (NONE: not asked for).
     halves: u32,
-    firsts: u32,
+    passes: u32,
     list: u32,
-    unused2: u32,
+    // How many rows of `passes` a pixel has, and at which of its floats what
+    // starts (NONE: not asked for): the light of the seven parts, the light
+    // groups and how many there are, what the first surface is, the IDs.
+    pass_rows: u32,
+    parts: vec4<u32>,
+    more_parts: vec3<u32>,
+    groups: u32,
+    group_count: u32,
+    depth: u32,
+    normal: u32,
+    position: u32,
+    albedo: u32,
+    hits: u32,
+    object: u32,
+    material: u32,
 }
 
 // Two boxes of the hierarchy and where they lead.
@@ -165,7 +192,8 @@ struct Object {
     layer_count: u32,
     // The scene's number of its first triangle.
     first_triangle: u32,
-    unused: u32,
+    // For the passes: its own (the low half) and its material's.
+    ids: u32,
 }
 
 // One Material tag of an object: rows of `details`.
@@ -213,6 +241,7 @@ struct Light {
     radius: f32,
     // 0 none, 1 linear, 2 inverse square.
     falloff: u32,
+    group: u32,
 }
 
 struct Area {
@@ -230,7 +259,7 @@ struct Area {
     radius: f32,
     area: f32,
     chance: f32,
-    unused: u32,
+    group: u32,
 }
 
 struct Entry {
@@ -255,8 +284,8 @@ struct Entry {
 @group(0) @binding(7) var<storage, read> texels: array<u32>;
 // Per pixel, one part after the other: the sum of its samples' colours, and
 // how many met a surface; the same of its odd-numbered samples (`halves`);
-// what its samples met first, two rows each (`firsts`: depth and normal,
-// colour and how many). Then the numbers of the pixels to sample (`list`).
+// its sums for the passes (`passes`). Then the numbers of the pixels to
+// sample (`list`).
 @group(0) @binding(8) var<storage, read_write> pixels: array<vec4<u32>>;
 
 // ── Rows as what they stand for ─────────────────────────────────────────────
@@ -268,10 +297,11 @@ fn light_of(index: u32) -> Light {
     let c = lamps[row + 2u];
     let d = lamps[row + 3u];
     return Light(
-        bitcast<vec3<f32>>(a.xyz), a.w,
+        bitcast<vec3<f32>>(a.xyz), a.w & 255u,
         bitcast<vec3<f32>>(b.xyz), b.w,
         bitcast<vec3<f32>>(c.xyz), c.w,
         bitcast<f32>(d.x), bitcast<f32>(d.y), bitcast<f32>(d.z), d.w,
+        a.w >> 8u,
     );
 }
 
@@ -306,7 +336,7 @@ fn layer_of(row: u32) -> Layer {
 
 // The slot of the channel with number `channel` of the material at `row`.
 fn slot_of(row: u32, channel: u32) -> Slot {
-    let first = row + 5u + channel * 3u;
+    let first = row + 7u + channel * 3u;
     let a = bitcast<vec4<f32>>(details[first]);
     let b = details[first + 1u];
     let c = details[first + 2u];
@@ -877,6 +907,9 @@ struct Surface {
     ior: f32,
     clearcoat: f32,
     clearcoat_roughness: f32,
+    // How much of the light goes inside, and the colour it takes there.
+    subsurface: f32,
+    subsurface_color: vec3<f32>,
 }
 
 // The layer seen at a point of an object that does not look the same all over.
@@ -996,7 +1029,7 @@ fn shown_at(object: Object, triangle: Triangle, position: vec3<f32>) -> Shown {
 fn plain(object: Object) -> Surface {
     return Surface(
         object.color, object.roughness, object.emission, object.metallic, object.specular, object.transmission,
-        object.ior, object.clearcoat, object.clearcoat_roughness,
+        object.ior, object.clearcoat, object.clearcoat_roughness, 0.0, vec3<f32>(0.0),
     );
 }
 
@@ -1007,7 +1040,7 @@ fn surface_of(object: Object, triangle: Triangle, position: vec3<f32>, shown: Sh
     let b = bitcast<vec4<f32>>(details[shown.material + 1u]);
     let c = bitcast<vec4<f32>>(details[shown.material + 2u]);
     let d = bitcast<vec4<f32>>(details[shown.material + 3u]);
-    var s = Surface(a.xyz, a.w, b.xyz, b.w, c.x, c.y, c.z, c.w, d.x);
+    var s = Surface(a.xyz, a.w, b.xyz, b.w, c.x, c.y, c.z, c.w, d.x, 0.0, vec3<f32>(0.0));
     // A picture at a time, whichever channel it is on: neighbouring paths on
     // different materials still do the same work.
     var left = shown.channels & wanted;
@@ -1043,6 +1076,11 @@ fn surface_of(object: Object, triangle: Triangle, position: vec3<f32>, shown: Sh
             }
             default: {}
         }
+    }
+    if SCATTERING {
+        let inside = bitcast<vec4<f32>>(details[shown.material + 5u]);
+        s.subsurface = inside.w;
+        s.subsurface_color = select(s.color, inside.xyz, details[shown.material + 6u].w != 0u);
     }
     let colors = details[shown.layer + 1u].y;
     if colors != NONE && (wanted & BASE_COLOR) != 0u {
@@ -1255,7 +1293,15 @@ struct Material {
     ior: f32,
     coat: f32,
     coat_alpha: f32,
+    // The share of the light the matte part sends inside, and how much that
+    // counts beside what it reflects.
+    subsurface: f32,
+    inside: f32,
 }
+
+// Where a walk inside an object comes out, the light leaves evenly in every
+// direction (the walk gave it its colour).
+const WHITE: Material = Material(vec3<f32>(1.0), 1.0, vec3<f32>(0.0), 0.0, vec3<f32>(1.0), 1.5, 0.0, 1.0, 0.0, 0.0);
 
 fn transmitted(s: Surface) -> f32 {
     return saturate(s.transmission) * (1.0 - saturate(s.metallic));
@@ -1279,6 +1325,13 @@ fn material_of(s: Surface) -> Material {
     m.ior = clamp(s.ior, 1.0, 3.0);
     m.coat = saturate(s.clearcoat);
     m.coat_alpha = coat_roughness * coat_roughness;
+    if SCATTERING {
+        // Of the matte part, the share that scatters inside.
+        let inside = saturate(s.subsurface);
+        m.diffuse *= 1.0 - inside;
+        m.subsurface = matte * inside;
+        m.inside = luminance(saturate(s.subsurface_color)) * m.subsurface;
+    }
     return m;
 }
 
@@ -1365,25 +1418,37 @@ fn bounce_density(m: Material, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, enterin
         rest *= 1.0 - m.glass;
     }
     let specular = luminance(schlick(m.f0, n_v));
-    let diffuse = luminance(m.diffuse);
+    let matte = luminance(m.diffuse);
+    let diffuse = matte + m.inside;
     if specular + diffuse > 0.0 {
         let p_specular = clamp(specular / (specular + diffuse), 0.05, 0.95);
-        density += rest * (p_specular * lobe + (1.0 - p_specular) * n_l / PI);
+        var p_matte = 1.0 - p_specular;
+        if SCATTERING && m.inside > 0.0 {
+            p_matte *= 1.0 - m.inside / diffuse;
+        }
+        density += rest * (p_specular * lobe + p_matte * n_l / PI);
     }
     return density;
 }
 
 struct Bounce {
     direction: vec3<f32>,
-    // Through the surface (refracted) rather than back from it.
-    through: bool,
+    // The part of the surface it took.
+    lobe: u32,
     // The path's throughput weight.
     weight: vec3<f32>,
     // Whether the path goes on.
     goes_on: bool,
 }
 
-const ENDS: Bounce = Bounce(vec3<f32>(0.0), false, vec3<f32>(0.0), false);
+// The matte layer; a highlight, a mirror, glass's reflection or the coat;
+// through glass; into the surface.
+const DIFFUSE: u32 = 0u;
+const GLOSSY: u32 = 1u;
+const REFRACTED: u32 = 2u;
+const INSIDE: u32 = 3u;
+
+const ENDS: Bounce = Bounce(vec3<f32>(0.0), DIFFUSE, vec3<f32>(0.0), false);
 
 // A GGX microfacet normal around `n`, drawn with density D(h)·(n·h).
 fn microfacet(n: vec3<f32>, alpha: f32) -> vec3<f32> {
@@ -1434,7 +1499,7 @@ fn glass_bounce(m: Material, n: vec3<f32>, v: vec3<f32>, entering: bool, scale: 
             return ENDS;
         }
         let weight = smith(n_l, n_v, m.alpha) * v_h / (n_v * n_h);
-        return Bounce(l, false, vec3<f32>(weight * scale), true);
+        return Bounce(l, GLOSSY, vec3<f32>(weight * scale), true);
     }
     let cos_t = sqrt(max(1.0 - eta * eta * (1.0 - v_h * v_h), 0.0));
     let l = normalize_or(h * (eta * v_h - cos_t) - v * eta, -v);
@@ -1443,7 +1508,7 @@ fn glass_bounce(m: Material, n: vec3<f32>, v: vec3<f32>, entering: bool, scale: 
         return ENDS;
     }
     let weight = smith(-n_l, n_v, m.alpha) * v_h / (n_v * n_h);
-    return Bounce(l, true, m.tint * (weight * scale), true);
+    return Bounce(l, REFRACTED, m.tint * (weight * scale), true);
 }
 
 // Where a path seen from `v` goes next.
@@ -1456,7 +1521,7 @@ fn bounce(m: Material, n: vec3<f32>, v: vec3<f32>, entering: bool) -> Bounce {
         if random() < p_coat {
             let r = mirror(n, v, m.coat_alpha);
             let weight = r.weight * schlick1(COAT_F0, r.v_h) * m.coat / p_coat;
-            return Bounce(r.l, false, vec3<f32>(weight), r.weight > 0.0);
+            return Bounce(r.l, GLOSSY, vec3<f32>(weight), r.weight > 0.0);
         }
         scale = (1.0 - reflects) / (1.0 - p_coat);
     }
@@ -1466,18 +1531,30 @@ fn bounce(m: Material, n: vec3<f32>, v: vec3<f32>, entering: bool) -> Bounce {
         }
     }
     let specular = luminance(schlick(m.f0, n_v));
-    let diffuse = luminance(m.diffuse);
+    let diffuse = luminance(m.diffuse) + m.inside;
     if specular + diffuse <= 0.0 {
         return ENDS;
     }
     let p_specular = clamp(specular / (specular + diffuse), 0.05, 0.95);
     if random() < p_specular {
         let r = mirror(n, v, m.alpha);
-        return Bounce(r.l, false, schlick(m.f0, r.v_h) * (r.weight / p_specular * scale), r.weight > 0.0);
+        return Bounce(r.l, GLOSSY, schlick(m.f0, r.v_h) * (r.weight / p_specular * scale), r.weight > 0.0);
+    }
+    var p_matte = 1.0 - p_specular;
+    if SCATTERING && m.inside > 0.0 {
+        // Into the surface, as often as it scatters light there.
+        let p_inside = m.inside / diffuse;
+        if random() < p_inside {
+            let u = random();
+            let w = random();
+            let weight = m.subsurface * scale / (p_matte * p_inside);
+            return Bounce(cosine_hemisphere(-n, u, w), INSIDE, vec3<f32>(weight), true);
+        }
+        p_matte *= 1.0 - p_inside;
     }
     let u = random();
     let w = random();
-    return Bounce(cosine_hemisphere(n, u, w), false, m.diffuse * (scale / (1.0 - p_specular)), true);
+    return Bounce(cosine_hemisphere(n, u, w), DIFFUSE, m.diffuse * (scale / p_matte), true);
 }
 
 // ── Lights without a surface: `shade.rs` ────────────────────────────────────
@@ -1835,6 +1912,11 @@ fn pick(row: u32, start: u32, count: u32, u: f32) -> Picked {
     return Picked(index, clamp((wanted - a) / (b - a), 0.0, 0.999999));
 }
 
+// The light group of what is around the scene.
+fn group_around() -> u32 {
+    return details[g.around + 3u].w;
+}
+
 struct Around {
     dir: vec3<f32>,
     // 0: none was found.
@@ -1893,7 +1975,27 @@ struct Path {
     // The triangle the path last left.
     left: u32,
     radiance: vec3<f32>,
+    // The part of the first surface it went on through (for the passes).
+    lobe: u32,
 }
+
+// A path's way through the inside of an object.
+struct Walk {
+    // Per cm and colour, how often light meets a particle, and how much of
+    // it goes on from there.
+    extinction: vec3<f32>,
+    // The steps so far, 0: the path is outside.
+    steps: u32,
+    scattered: vec3<f32>,
+    // The light that is left.
+    weight: vec3<f32>,
+}
+
+var<private> walk: Walk;
+
+// Steps before a walk gives up, and after which it may end early.
+const MOST_STEPS: u32 = 256u;
+const ROULETTE_AFTER: u32 = 8u;
 
 // What a surface a path meets looks like from it.
 struct At {
@@ -1910,9 +2012,75 @@ struct At {
 }
 
 // What the sample's path met first, for passes and the denoiser: its depth
-// and normal, its colour and 1 if there was anything.
+// and normal, its colour and 1 if there was anything, where it is, its IDs.
 var<private> first_place: vec4<f32>;
 var<private> first_color: vec4<f32>;
+var<private> first_position: vec3<f32>;
+var<private> first_ids: u32;
+
+// The first float of the pixel's sums for the passes. The rows they lie in are
+// the pixel's own: nobody else writes there meanwhile.
+var<private> own_sums: u32;
+
+fn sum_at(slot: u32) -> f32 {
+    let at = own_sums + slot;
+    return bitcast<f32>(pixels[at >> 2u][at & 3u]);
+}
+
+fn set_sum(slot: u32, value: f32) {
+    let at = own_sums + slot;
+    pixels[at >> 2u][at & 3u] = bitcast<u32>(value);
+}
+
+fn add_to(slot: u32, value: f32) {
+    if slot != NONE {
+        set_sum(slot, sum_at(slot) + value);
+    }
+}
+
+fn add_to3(slot: u32, value: vec3<f32>) {
+    if slot != NONE {
+        add_to(slot, value.x);
+        add_to(slot + 1u, value.y);
+        add_to(slot + 2u, value.z);
+    }
+}
+
+// Adds light to the sums of the part it came from and of its light group.
+fn split(from_where: u32, group: u32, light: vec3<f32>) {
+    if from_where < 4u {
+        add_to3(g.parts[from_where], light);
+    } else {
+        add_to3(g.more_parts[from_where - 4u], light);
+    }
+    if g.groups != NONE {
+        add_to3(g.groups + 3u * select(0u, group, group < g.group_count), light);
+    }
+}
+
+// Where light found by a ray after the first bounce came from: straight from a
+// light if it is that bounce's own ray, else after bounces.
+fn found_part(depth: u32, lobe: u32) -> u32 {
+    if lobe == REFRACTED {
+        return THROUGH_GLASS;
+    }
+    return select(DIFFUSE_DIRECT, SPECULAR_DIRECT, lobe == GLOSSY) + select(1u, 0u, depth <= 1u);
+}
+
+// One vote for `id` among the samples' (the one in the lead, by how much).
+fn vote(slot: u32, id: u32) {
+    if slot == NONE {
+        return;
+    }
+    let mine = f32(id);
+    let lead = sum_at(slot + 1u);
+    if lead <= 0.0 {
+        set_sum(slot, mine);
+        set_sum(slot + 1u, 1.0);
+    } else {
+        set_sum(slot + 1u, lead + select(-1.0, 1.0, sum_at(slot) == mine));
+    }
+}
 
 const ENDED: u32 = 0u;
 const GOES_ON: u32 = 1u;
@@ -1926,10 +2094,34 @@ fn capped(light: vec3<f32>, depth: u32) -> vec3<f32> {
     return min(light, vec3<f32>(BOUNCE_CAP));
 }
 
+// The matte layer's share of what `at` reflects of light from `l`.
+fn matte_light(m: Material, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let coat = m.coat * schlick1(COAT_F0, max(dot(n, v), 1e-4));
+    return m.diffuse * (max(dot(n, l), 0.0) * (1.0 - m.glass) * (1.0 - coat));
+}
+
+// Light drawn from a light at a surface: all it reflects of it, the matte
+// layer's share (for the passes) and the light's group.
+struct Lit {
+    total: vec3<f32>,
+    group: u32,
+    matte: vec3<f32>,
+}
+
+const DARK: Lit = Lit(vec3<f32>(0.0), 0u, vec3<f32>(0.0));
+
+// The light `at` reflects of `light` from `l`.
+fn lit(at: At, m: Material, l: vec3<f32>, reflected: vec3<f32>, light: vec3<f32>, group: u32) -> Lit {
+    if SPLIT {
+        return Lit(reflected * light, group, matte_light(m, at.n, at.v, l) * light);
+    }
+    return Lit(reflected * light, 0u, vec3<f32>(0.0));
+}
+
 // One sample of the light that lights with a surface send to `at` and that it
 // reflects, weighed against finding the same light by a bounce.
-fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
-    let nothing = vec3<f32>(0.0);
+fn sample_surface_lights(at: At, m: Material) -> Lit {
+    let nothing = DARK;
     let u = random();
     let s = random();
     let t = random();
@@ -1939,6 +2131,7 @@ fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
     var weighed = true;
     var shadowed = true;
     var link = NONE;
+    var group = 0u;
     if entry.kind == 0u {
         if entry.index == at.triangle {
             return nothing;
@@ -1969,6 +2162,7 @@ fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
         weighed = area_weighed(light);
         shadowed = light.casts != 0u;
         link = light.link;
+        group = light.group;
     }
     let to_light = point.position - at.position;
     let distance2 = dot(to_light, to_light);
@@ -2010,13 +2204,13 @@ fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
     if weighed {
         weight = power_heuristic(density, bounce_density(m, at.n, at.v, l, at.entering));
     }
-    return reflected * emitted * passed * (weight / (PI * density));
+    return lit(at, m, l, reflected, emitted * passed * (weight / (PI * density)), group);
 }
 
 // One sample of the light that what surrounds the scene sends to `at` and that
 // it reflects, weighed likewise.
-fn sample_surround(at: At, m: Material) -> vec3<f32> {
-    let nothing = vec3<f32>(0.0);
+fn sample_surround(at: At, m: Material) -> Lit {
+    let nothing = DARK;
     let chosen = sample_around();
     if !(chosen.density > 0.0 && chosen.density < FAR) {
         return nothing;
@@ -2034,12 +2228,31 @@ fn sample_surround(at: At, m: Material) -> vec3<f32> {
         return nothing;
     }
     let weight = power_heuristic(chosen.density, bounce_density(m, at.n, at.v, chosen.dir, at.entering));
-    return reflected * chosen.light * passed * (weight / (PI * chosen.density));
+    let light = chosen.light * passed * (weight / (PI * chosen.density));
+    return lit(at, m, chosen.dir, reflected, light, group_around());
+}
+
+// The path's light from a light at a surface, added up by where it comes from
+// if the passes want that. `direct`: straight from the light to the first
+// surface seen, split into what is matte and what is glossy.
+fn reached(from_light: Lit, throughput: vec3<f32>, depth: u32, lobe: u32, direct: bool) -> vec3<f32> {
+    let light = capped(throughput * from_light.total, depth);
+    if SPLIT {
+        if direct {
+            let matte = throughput * from_light.matte;
+            split(DIFFUSE_DIRECT, from_light.group, matte);
+            split(SPECULAR_DIRECT, from_light.group, light - matte);
+        } else {
+            // As light found after more than one bounce.
+            split(found_part(2u, lobe), from_light.group, light);
+        }
+    }
+    return light;
 }
 
 // The light that reaches `at` straight from the lights and from all round,
 // reflected towards the path.
-fn light_at(at: At, m: Material, throughput: vec3<f32>, depth: u32) -> vec3<f32> {
+fn light_at(at: At, m: Material, throughput: vec3<f32>, depth: u32, lobe: u32, direct: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < g.lights; i++) {
         let light = light_of(i);
@@ -2058,19 +2271,21 @@ fn light_at(at: At, m: Material, throughput: vec3<f32>, depth: u32) -> vec3<f32>
         if light.shadow != 0u {
             passed = transmittance(at.lifted, incoming.direction, incoming.distance - at.lift, true, light.link);
         }
-        sum += capped(throughput * reflected * incoming.strength * passed, depth);
+        let from_light = lit(at, m, incoming.direction, reflected, incoming.strength * passed, light.group);
+        sum += reached(from_light, throughput, depth, lobe, direct);
     }
     if g.entries > 0u {
-        sum += capped(throughput * sample_surface_lights(at, m), depth);
+        sum += reached(sample_surface_lights(at, m), throughput, depth, lobe, direct);
     }
     if g.around != NONE {
-        sum += capped(throughput * sample_surround(at, m), depth);
+        sum += reached(sample_surround(at, m), throughput, depth, lobe, direct);
     }
     return sum;
 }
 
 // The nearest visible area light the ray meets before `reach`: its light,
-// weighed against direct sampling; w is 1 if there is one.
+// weighed against direct sampling; w is 1 if there is one, and its light group
+// more.
 fn area_seen(path: Path, reach: f32) -> vec4<f32> {
     var nearest = vec4<f32>(0.0, 0.0, 0.0, FAR);
     var index = NONE;
@@ -2093,7 +2308,7 @@ fn area_seen(path: Path, reach: f32) -> vec4<f32> {
     let t = nearest.w;
     let cosine = area_emits(light, normal, -path.dir);
     if cosine <= 0.0 || (path.left != NONE && !lit_by(triangles[path.left].object, light.link)) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0 + f32(light.group));
     }
     var weight = 1.0;
     if !area_weighed(light) {
@@ -2103,11 +2318,63 @@ fn area_seen(path: Path, reach: f32) -> vec4<f32> {
         let density = light.chance * area_density(light, path.origin, point, normal) * t * t / cosine;
         weight = power_heuristic(path.density, density);
     }
-    return vec4<f32>(light.radiance * weight, 1.0);
+    return vec4<f32>(light.radiance * weight, 1.0 + f32(light.group));
 }
 
-// Follows the path to the next surface, gathers the light there and turns it
-// where the surface sends it.
+// Adds light a ray found to the path's: what it met there gives off `light`,
+// `from_where` if the camera's own ray sees it.
+fn add_found(path: ptr<function, Path>, light: vec3<f32>, from_where: u32, group: u32) {
+    let depth = (*path).depth;
+    let found = capped((*path).throughput * light, depth);
+    (*path).radiance += found;
+    if SPLIT {
+        split(select(found_part(depth, (*path).lobe), from_where, depth == 0u), group, found);
+    }
+}
+
+// In the medium of the material at `row`, just after going in.
+fn walk_inside(row: u32, color: vec3<f32>) {
+    let radius = bitcast<vec3<f32>>(details[row + 6u].xyz);
+    // The share of light a particle scatters so that a thick slab gives back
+    // `color` (van de Hulst's relation, turned round).
+    let a = clamp(color, vec3<f32>(0.0), vec3<f32>(0.999));
+    let root = 4.09712 + 4.20863 * a - sqrt(9.59217 + 41.6808 * a + 17.7126 * a * a);
+    let albedo = clamp(1.0 - root * root, vec3<f32>(0.0), vec3<f32>(0.9999));
+    walk.extinction = 1.0 / max(radius, vec3<f32>(1e-3));
+    walk.scattered = walk.extinction * albedo;
+    walk.weight = vec3<f32>(1.0);
+    walk.steps = 1u;
+}
+
+// The light meets a particle after `flight` cm, and goes on from there to any
+// side; `chance`: how likely each colour was to be the one the flight was
+// drawn with.
+fn scatter(path: ptr<function, Path>, flight: f32, chance: vec3<f32>) -> u32 {
+    let passed = exp(-walk.extinction * flight);
+    let density = dot(chance * walk.extinction, passed);
+    if density <= 0.0 {
+        return ENDED;
+    }
+    walk.weight *= walk.scattered * passed / density;
+    (*path).origin += (*path).dir * flight;
+    let u = random();
+    let v = random();
+    let z = 1.0 - 2.0 * u;
+    let ring = sqrt(max(1.0 - z * z, 0.0));
+    (*path).dir = vec3<f32>(ring * cos(TAU * v), ring * sin(TAU * v), z);
+    if walk.steps > ROULETTE_AFTER {
+        let keep = min(largest(walk.weight), 0.95);
+        if random() >= keep {
+            return ENDED;
+        }
+        walk.weight /= keep;
+    }
+    walk.steps += 1u;
+    return select(GOES_ON, ENDED, walk.steps > MOST_STEPS);
+}
+
+// Follows the path to the next surface and adds the light it finds there; or,
+// inside an object that scatters light, to the next particle or out.
 fn step(path: ptr<function, Path>) -> u32 {
     let sampling = g.entries > 0u || g.around != NONE;
     let depth = (*path).depth;
@@ -2117,110 +2384,177 @@ fn step(path: ptr<function, Path>) -> u32 {
         return ENDED;
     }
     let dir = (*path).dir;
+    let inside = SCATTERING && walk.steps > 0u;
+    var flight = 0.0;
+    var chance = vec3<f32>(0.0);
+    if inside {
+        // How far the light gets, drawn with one colour's distance, as often
+        // as that colour still has light.
+        let total = walk.weight.x + walk.weight.y + walk.weight.z;
+        if total <= 1e-6 {
+            return ENDED;
+        }
+        chance = walk.weight / total;
+        let u = random();
+        var extinction = walk.extinction.z;
+        if u < chance.x {
+            extinction = walk.extinction.x;
+        } else if u < chance.x + chance.y {
+            extinction = walk.extinction.y;
+        }
+        flight = -log(max(1.0 - random(), 1e-12)) / extinction;
+    }
     let hit = intersect((*path).origin, dir);
     var reach = FAR;
     if hit.triangle != NONE {
         reach = length(hit.position - (*path).origin);
     }
-    if g.areas > 0u {
-        let seen = area_seen(*path, reach);
-        if seen.w > 0.0 {
-            (*path).radiance += capped((*path).throughput * seen.xyz, depth);
-            return ENDED;
-        }
-    }
-    if hit.triangle == NONE {
-        if g.around == NONE {
-            return select(ENDED, MISSED, depth == 0u);
-        }
-        if depth == 0u && details[g.around].y == 0u {
-            return MISSED;
-        }
-        let sunny = in_sun(dir);
-        var weight = 1.0;
-        if (*path).density >= 0.0 {
-            weight = power_heuristic((*path).density, density_around(dir, sunny));
-        }
-        (*path).radiance += capped((*path).throughput * light_around(dir, sunny) * weight, depth);
-        return ENDED;
-    }
-    let object = objects[hit.object];
-    let v = -dir;
     var at: At;
     at.triangle = hit.triangle;
     at.object = hit.object;
     at.position = hit.position;
-    at.v = v;
-    at.entering = dot(hit.geometric, v) > 0.0;
-    at.geometric = select(hit.geometric, -hit.geometric, dot(hit.geometric, v) < 0.0);
-    at.n = select(hit.shading, -hit.shading, dot(hit.shading, at.geometric) < 0.0);
-    if dot(at.n, v) <= 0.0 {
+    var material: Material;
+    var inner_color = vec3<f32>(0.0);
+    if inside {
+        if flight < reach || hit.triangle == NONE {
+            return scatter(path, flight, chance);
+        }
+        // Out through the surface.
+        let passed = exp(-walk.extinction * reach);
+        let likely = dot(chance, passed);
+        if likely <= 0.0 {
+            return ENDED;
+        }
+        (*path).throughput *= walk.weight * passed / likely;
+        if largest((*path).throughput) <= 1e-4 {
+            return ENDED;
+        }
+        walk.steps = 0u;
+        at.geometric = select(-hit.geometric, hit.geometric, dot(hit.geometric, dir) > 0.0);
         at.n = at.geometric;
-    }
-    var surface = plain(object);
-    if object.layer_count > 0u {
-        let triangle = triangle_at(hit.triangle);
-        surface = surface_of(object, triangle, hit.position, hit.shown, SURFACE);
-        if (hit.shown.channels & (NORMAL | BUMP)) != 0u {
-            let n = bent(object, triangle, hit.position, hit.shown, at.n);
-            if dot(n, v) > 0.0 {
-                at.n = n;
+        at.v = at.geometric;
+        material = WHITE;
+    } else {
+        if g.areas > 0u {
+            let seen = area_seen(*path, reach);
+            if seen.w > 0.0 {
+                add_found(path, seen.xyz, FROM_SURFACES, u32(seen.w) - 1u);
+                return ENDED;
             }
         }
-    }
-    if depth == 0u {
-        first_place = vec4<f32>(dot(hit.position - view.eye, view.forward), at.n);
-        first_color = vec4<f32>(surface.color, 1.0);
-    }
-    if largest(surface.emission) > 0.0 {
-        var weight = 1.0;
-        if (*path).density >= 0.0 {
-            // The density with which direct sampling picks this point.
+        if hit.triangle == NONE {
+            if g.around == NONE {
+                return select(ENDED, MISSED, depth == 0u);
+            }
+            if depth == 0u && details[g.around].y == 0u {
+                return MISSED;
+            }
+            let sunny = in_sun(dir);
+            var weight = 1.0;
+            if (*path).density >= 0.0 {
+                weight = power_heuristic((*path).density, density_around(dir, sunny));
+            }
+            add_found(path, light_around(dir, sunny) * weight, FROM_AROUND, group_around());
+            return ENDED;
+        }
+        let object = objects[hit.object];
+        let v = -dir;
+        at.v = v;
+        at.entering = dot(hit.geometric, v) > 0.0;
+        at.geometric = select(hit.geometric, -hit.geometric, dot(hit.geometric, v) < 0.0);
+        at.n = select(hit.shading, -hit.shading, dot(hit.shading, at.geometric) < 0.0);
+        if dot(at.n, v) <= 0.0 {
+            at.n = at.geometric;
+        }
+        var surface = plain(object);
+        if object.layer_count > 0u {
             let triangle = triangle_at(hit.triangle);
-            let area = length(cross(triangle.b - triangle.a, triangle.c - triangle.a)) * 0.5;
-            let cosine = abs(dot(at.geometric, v));
-            var density = 0.0;
-            if area > TINY && cosine > 1e-6 {
-                density = normals[hit.triangle].chance / area * (reach * reach) / cosine;
-            }
-            if completing && density <= 0.0 {
-                weight = 0.0;
-            } else {
-                weight = power_heuristic((*path).density, density);
+            surface = surface_of(object, triangle, hit.position, hit.shown, SURFACE);
+            if (hit.shown.channels & (NORMAL | BUMP)) != 0u {
+                let n = bent(object, triangle, hit.position, hit.shown, at.n);
+                if dot(n, v) > 0.0 {
+                    at.n = n;
+                }
             }
         }
-        (*path).radiance += capped((*path).throughput * surface.emission * weight, depth);
+        if depth == 0u {
+            first_place = vec4<f32>(dot(hit.position - view.eye, view.forward), at.n);
+            first_color = vec4<f32>(surface.color, 1.0);
+            first_position = hit.position;
+            first_ids = object.ids;
+        }
+        if largest(surface.emission) > 0.0 {
+            var weight = 1.0;
+            if (*path).density >= 0.0 {
+                // The density with which direct sampling picks this point.
+                let triangle = triangle_at(hit.triangle);
+                let area = length(cross(triangle.b - triangle.a, triangle.c - triangle.a)) * 0.5;
+                let cosine = abs(dot(at.geometric, v));
+                var density = 0.0;
+                if area > TINY && cosine > 1e-6 {
+                    density = normals[hit.triangle].chance / area * (reach * reach) / cosine;
+                }
+                if completing && density <= 0.0 {
+                    weight = 0.0;
+                } else {
+                    weight = power_heuristic((*path).density, density);
+                }
+            }
+            add_found(path, surface.emission * weight, FROM_SURFACES, 0u);
+        }
+        if completing {
+            return ENDED;
+        }
+        material = material_of(surface);
+        inner_color = surface.subsurface_color;
     }
-    if completing {
-        return ENDED;
-    }
-    let material = material_of(surface);
     at.lift = offset_at(hit.position);
     at.lifted = hit.position + at.geometric * at.lift;
-    (*path).radiance += light_at(at, material, (*path).throughput, depth);
+    // The walk belongs to the surface it began at: light found where it comes
+    // out is capped, or not, as there, but it is not straight from a light.
+    let direct = depth == 0u && !inside;
+    (*path).radiance += light_at(at, material, (*path).throughput, depth, (*path).lobe, direct);
     if depth == g.bounces && !sampling {
         return ENDED;
     }
-    let next = bounce(material, at.n, v, at.entering);
+    var next: Bounce;
+    if inside {
+        let u = random();
+        let w = random();
+        next = Bounce(cosine_hemisphere(at.n, u, w), DIFFUSE, vec3<f32>(1.0), true);
+    } else {
+        next = bounce(material, at.n, at.v, at.entering);
+    }
     if !next.goes_on {
         return ENDED;
     }
+    if SCATTERING && next.lobe == INSIDE {
+        (*path).throughput *= next.weight;
+        (*path).origin = hit.position - at.geometric * at.lift;
+        (*path).dir = next.direction;
+        walk_inside(hit.shown.material, inner_color);
+        return GOES_ON;
+    }
     // Reflected paths stay on the side they came from, refracted ones cross
     // the surface.
+    let through = next.lobe == REFRACTED;
     let side = dot(next.direction, at.geometric);
-    if (next.through && side >= 0.0) || (!next.through && side <= 0.0) {
+    if (through && side >= 0.0) || (!through && side <= 0.0) {
         return ENDED;
     }
     let throughput = (*path).throughput * next.weight;
     if largest(throughput) <= 1e-4 {
         return ENDED;
     }
+    if depth == 0u {
+        (*path).lobe = next.lobe;
+    }
     (*path).throughput = throughput;
     (*path).density = -1.0;
-    if sampling && !next.through {
-        (*path).density = bounce_density(material, at.n, v, next.direction, at.entering);
+    if sampling && !through {
+        (*path).density = bounce_density(material, at.n, at.v, next.direction, at.entering);
     }
-    (*path).origin = select(at.lifted, hit.position - at.geometric * at.lift, next.through);
+    (*path).origin = select(at.lifted, hit.position - at.geometric * at.lift, through);
     (*path).dir = next.direction;
     (*path).left = hit.triangle;
     (*path).depth = depth + 1u;
@@ -2345,15 +2679,20 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let entry = g.first + id.x;
     let index = pixels[g.list + (entry >> 2u)][entry & 3u];
     let pixel = vec2<u32>(index % g.width, index / g.width);
+    own_sums = (g.passes + index * g.pass_rows) * 4u;
     var sum = vec4<f32>(0.0);
     var half = vec4<f32>(0.0);
     var place = vec4<f32>(0.0);
     var color = vec4<f32>(0.0);
+    var position = vec3<f32>(0.0);
     for (var i = 0u; i < g.samples; i++) {
         let sample = g.first_sample + i;
         var path = begin(pixel, sample);
         first_place = vec4<f32>(0.0);
         first_color = vec4<f32>(0.0);
+        first_position = vec3<f32>(0.0);
+        first_ids = 0u;
+        walk.steps = 0u;
         var state = GOES_ON;
         while state == GOES_ON {
             state = step(&path);
@@ -2367,14 +2706,22 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         place += first_place;
         color += first_color;
+        position += first_position;
+        if g.passes != NONE {
+            vote(g.object, first_ids & 0xffffu);
+            vote(g.material, first_ids >> 16u);
+        }
     }
     add(index, sum);
     if g.halves != NONE {
         add(g.halves + index, half);
     }
-    if g.firsts != NONE {
-        add(g.firsts + index * 2u, place);
-        add(g.firsts + index * 2u + 1u, color);
+    if g.passes != NONE {
+        add_to(g.depth, place.x);
+        add_to3(g.normal, place.yzw);
+        add_to3(g.position, position);
+        add_to3(g.albedo, color.rgb);
+        add_to(g.hits, color.a);
     }
 }
 

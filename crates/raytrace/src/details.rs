@@ -7,7 +7,7 @@
 //! |------|------|-|
 //! | A layer | 2 | its material's row, its [`EVERYWHERE`] flag and the channels with a picture (a bit each), the rows of its triangles' coordinates and of its camera; the rows of its triangles' tangents and colours |
 //! | A camera | 6 | eye, [`PARALLEL`]; right; up; forward; the tag's turn and tiling; its offset, the width and the height the camera sees at distance 1 (halved; in all if parallel) |
-//! | A material | [`MATERIAL_ROWS`] | the surface as an object has it (3 rows); the coat's roughness, opacity, threshold, emission strength; normal strength, bump height; then 3 per channel |
+//! | A material | [`MATERIAL_ROWS`] | the surface as an object has it (3 rows); the coat's roughness, opacity, threshold, emission strength; normal strength, bump height; the colour light takes inside, how much goes inside; how far it gets there, whether that colour is its own (0: the surface's); then 3 per channel |
 //! | A channel's slot | 3 | tiling, offset; range, strength, the picture's channel; the picture's first word, width, height, kind |
 //! | Per triangle | 2, 3, 3 | the corners' coordinates (two to a row), tangents, colours |
 //!
@@ -22,7 +22,7 @@ use grid4d_scene::Channel;
 use crate::{
     CameraProjection, Picture, RenderCamera, RenderScene, Texels,
     channels::Channels,
-    pack::{NONE, OPAQUE, PARTLY, Row, SOLID, Unsupported, count, row, surface_rows},
+    pack::{NONE, OPAQUE, PARTLY, Row, SOLID, count, row, row_f, surface_rows},
     scene::{Coords, Layer, Object, Surface},
 };
 
@@ -31,7 +31,7 @@ pub const EVERYWHERE: u32 = 1 << 31;
 /// A camera without perspective.
 pub const PARALLEL: u32 = 1;
 /// The rows of a material before its channels' slots.
-pub const VALUE_ROWS: usize = 5;
+pub const VALUE_ROWS: usize = 7;
 /// The rows of a material.
 pub const MATERIAL_ROWS: usize = VALUE_ROWS + 3 * Channel::ALL.len();
 
@@ -57,6 +57,8 @@ pub(crate) struct Look {
 #[derive(Default)]
 pub(crate) struct Details {
     pub rows: Vec<Row>,
+    /// Light is scattered inside some material.
+    pub scattering: bool,
     /// The pictures read, each once, in the order they lie in their table.
     pub pictures: Vec<Arc<Picture>>,
     /// The first word of each.
@@ -96,19 +98,10 @@ fn may_transmit(channels: &Channels) -> bool {
 impl Details {
     /// What `object` looks like, its layers and their corners' data packed if
     /// it takes any.
-    ///
-    /// # Errors
-    ///
-    /// When a layer that can be seen has no packed form yet.
-    pub fn look(
-        &mut self,
-        scene: &RenderScene,
-        object: &Object,
-        triangles: &Range<usize>,
-    ) -> Result<Look, Unsupported> {
+    pub fn look(&mut self, scene: &RenderScene, object: &Object, triangles: &Range<usize>) -> Look {
         let layers = scene.layers_of(object);
         if layers.is_empty() {
-            return Ok(Look::all_over(Some(object.plain)));
+            return Look::all_over(Some(object.plain));
         }
         // From the top layer down to the first one that is there everywhere.
         let mut seen: Vec<(&Layer, &Channels, u32)> = Vec::new();
@@ -123,18 +116,18 @@ impl Details {
                 everywhere = false;
                 continue;
             }
-            if channels.material().subsurface > 0.0 {
-                return Err(Unsupported::Subsurface);
-            }
             seen.push((layer, channels, bits));
             if everywhere {
                 break;
             }
         }
+        // Only materials have room for what scattering needs.
+        let scatters = seen.iter().any(|(_, channels, _)| channels.material().subsurface > 0.0);
+        self.scattering |= scatters;
         match seen.as_slice() {
-            [] => return Ok(Look::all_over(None)),
-            [(layer, channels, 0)] if everywhere && layer.colours.is_none() => {
-                return Ok(Look::all_over(Some(channels.surface(None))));
+            [] => return Look::all_over(None),
+            [(layer, channels, 0)] if everywhere && !scatters && layer.colours.is_none() => {
+                return Look::all_over(Some(channels.surface(None)));
             }
             _ => {}
         }
@@ -186,11 +179,11 @@ impl Details {
         }
         let first = count(self.rows.len());
         self.rows.extend(rows);
-        Ok(Look {
+        Look {
             surface: None,
             flags,
             layers: (first, count(seen.len())),
-        })
+        }
     }
 
     /// The row of the material at `place` in the scene, reading the pictures
@@ -231,6 +224,12 @@ impl Details {
         ]);
         self.rows
             .push([material.normal_strength.to_bits(), material.bump_height.to_bits(), 0, 0]);
+        // Without a colour of its own it is the surface's there, picture and all.
+        let own = material.subsurface_color.is_some();
+        self.rows.extend([
+            row_f(values.subsurface_color, values.subsurface),
+            row(values.subsurface_radius, u32::from(own)),
+        ]);
         self.rows.extend(slots.into_iter().flatten());
         self.materials.insert((place, bits), first);
         first
@@ -378,9 +377,7 @@ mod tests {
             cameras: &[],
             displacement_budget: budget,
         };
-        RenderScene::textured(&evaluated, &texturing)
-            .packed(&camera, &RenderOptions::default())
-            .unwrap()
+        RenderScene::textured(&evaluated, &texturing).packed(&camera, &RenderOptions::default())
     }
 
     fn named(name: &str, edit: impl FnOnce(&mut Material)) -> Material {

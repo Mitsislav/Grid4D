@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 21 — GPU rendering (v1.7), from 2026-12-24 |
 | Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
-| Current step | 21.4 — a Sky, an Environment, depth of field and motion blur render on the graphics card. R12 and R13 remain open |
-| Next implementation | 21.5 — the rest on the card: subsurface scattering, all render passes, light groups and IDs |
-| Tests | 1342 workspace tests passed, 65 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.4 on two cards through Vulkan. Through DirectX 12 the new scenes passed on NVIDIA; on AMD those with moving things failed (a fault of its driver of 2022, see 21.4). Clippy, rustfmt and `cargo deny` clean. |
+| Current step | 21.5 — subsurface scattering, all render passes, light groups and IDs render on the graphics card: every scene that fits does. R12 and R13 remain open |
+| Next implementation | 21.6 — the Render View on the card |
+| Tests | 1345 workspace tests passed, 67 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.5 on two cards through Vulkan. Through DirectX 12 the new scenes passed on NVIDIA; on AMD they were not tried (a fault of its driver of 2022 with moving things resets the card, see 21.4). Clippy, rustfmt and `cargo deny` clean. |
 
 ---
 
@@ -4551,6 +4551,42 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   new scenes are compared there too from now on.
 - **Not checked:** the 4K case above was worked out, not provoked; macOS, Linux
   on a real card and Intel cards.
+
+**21.5 — Everything on the card (2026-12-25)**
+
+- **Built:** subsurface scattering, all fifteen render passes, light groups and
+  Object and Material IDs render on the graphics card. No scene goes to the
+  processor any more for what is in it, only for its size. The words for what "the
+  card cannot render yet" are gone from the program.
+- **Scattered light:** a walk inside an object is a part of the path like a
+  bounce outside, one step at a time. So the shader needs no second way through
+  the hierarchy, and pixels inside wax go on beside pixels on the floor.
+- **Passes:** the card adds up exactly the sums the processor keeps, in the same
+  places. Light is added to its part and its light group where a path finds it.
+  IDs are voted for sample by sample, in the processor's order.
+- **Shaders for what a render asks for:** moving triangles, scattering and
+  splitting the light each make a shader of their own when needed. Asking about
+  scattering everywhere would have cost all other scenes 2 – 4 %.
+- **A fifth trial scene** of wax, with a coat, glass, a picture and holes, and
+  three light groups. A shader that splits the light is tried with all passes.
+- **Right at the first run:** the new shader passed on both cards at once,
+  because it follows the processor's steps and random numbers one by one. What
+  failed was a count in a test: the scene has four light groups, not
+  three (the lights without a group are one).
+- **Slow:** wax takes the NVIDIA card four times as long as the same scene
+  without it, the processor 1.6 times. It is still 4.7 times as fast as the
+  processor; the AMD unit built into the processor takes twice the processor's
+  time ([measurements](performance.md#wax-and-render-passes-step-215)).
+  Noted for 21.7.
+- **Checked:** all nineteen comparisons on an NVIDIA and an AMD card through
+  Vulkan: at most 0.10 % of the pixels off, 0.02 % in the new scenes, 0.01 % of a
+  pass. The new scenes on the NVIDIA card through DirectX 12. An animation with all
+  passes, a region, Adaptive and the denoiser through the program. All passes at
+  3840 × 2160 on a card with 4 GB. All tests of the workspace, Clippy,
+  rustfmt, `cargo deny` and the licence list. On GitHub, the checks of 21.4
+  passed; the new scenes are compared there too from now on.
+- **Not checked:** the new shaders on the AMD card through DirectX 12; macOS,
+  Linux on a real card and Intel cards.
 
 ---
 

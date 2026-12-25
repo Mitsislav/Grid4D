@@ -1792,7 +1792,6 @@ fn sampling_of(image: &Image, total: u32) -> Option<(f32, f32)> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use grid4d_raytrace::pack::Unsupported;
     use grid4d_raytrace_gpu::GpuError;
 
     use super::*;
@@ -1936,9 +1935,7 @@ pub(crate) mod tests {
         doc.render.region = grid4d_scene::RenderRegion::from_fractions([0.1, 0.05], [0.9, 0.95]);
         doc.render.region_final = true;
         doc.render.frames = grid4d_scene::FrameRange::Manual { from: 0, to: 2 };
-        for pass in [Pass::Alpha, Pass::Depth, Pass::Normal] {
-            doc.render.passes.set(pass, true);
-        }
+        doc.render.passes = Pass::ALL.into_iter().collect();
         let pictures = punched(&mut doc);
         let (expected, _) = document_by(Cards::default(), &doc, &pictures);
         let (got, renders) = document_by(Cards::of_this_machine(), &doc, &pictures);
@@ -1948,7 +1945,7 @@ pub(crate) mod tests {
         for (got, expected) in got.iter().zip(&expected) {
             let apart = grid4d_raytrace::proof::Apart::of(got, expected);
             println!("{by:?}: {apart:?}");
-            assert!(got.passes.len() >= 3 && apart.is_rounding(), "{apart:?}");
+            assert!(got.passes.len() >= 14 && apart.is_rounding(), "{apart:?}");
         }
     }
 
@@ -2031,21 +2028,35 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn what_the_card_cannot_render_goes_to_the_processor() {
-        let mut passes = Passes::NONE;
-        passes.set(Pass::ObjectId, true);
-        let (_, renders) = rendered_by(played(|_| Ok(working(1000))), passes);
-        let unsupported = GpuError::Unsupported(Unsupported::Passes);
-        assert_eq!(renders.history()[0].by, Some(RenderedBy::Processor(Some(unsupported))));
+    fn what_is_too_large_for_the_card_goes_to_the_processor() {
+        let too_large = GpuError::TooLarge {
+            needed: 1 << 33,
+            allowed: 1 << 31,
+        };
+        let trial = Err(too_large.clone());
+        let cards = played(move |_| {
+            Ok(crate::render_card::tests::Played {
+                trial: trial.clone(),
+                ..working(1000)
+            })
+        });
+        let (_, renders) = rendered_by(cards, Passes::NONE);
+        assert_eq!(renders.history()[0].by, Some(RenderedBy::Processor(Some(too_large))));
         assert_eq!(renders.cards().take_news(), None, "nothing is wrong with the card");
-        // Those the card can gather, it does.
-        passes = Passes::NONE;
-        passes.set(Pass::Normal, true);
-        let (_, renders) = rendered_by(played(|_| Ok(working(1000))), passes);
+    }
+
+    /// Every pass there is comes from the card, as the processor makes it.
+    #[test]
+    fn every_pass_comes_from_the_card() {
+        let passes: Passes = Pass::ALL.into_iter().collect();
+        let (images, renders) = rendered_by(played(|_| Ok(working(1000))), passes);
         assert_eq!(
             renders.history()[0].by,
             Some(RenderedBy::Card("Played Card".to_owned()))
         );
+        let (expected, _) = rendered_by(played(|_| Err(GpuError::NoDevice(String::new()))), passes);
+        assert!(images[0].passes.len() >= 14);
+        assert_eq!(images, expected);
     }
 
     #[test]

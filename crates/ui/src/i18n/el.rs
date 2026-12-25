@@ -3414,19 +3414,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "δεν υπάρχει κάρτα γραφικών που να μπορεί να χρησιμοποιηθεί",
     ),
     ("no limit (180°)", "χωρίς όριο (180°)"),
-    (
-        "render passes other than Alpha, Depth, Normal and Albedo",
-        "render passes εκτός από Άλφα, Βάθος, Κάθετα και Albedo",
-    ),
     ("renders/shot", "renders/shot"),
     ("slowest: {0} {1} ms", "πιο αργό: {0} {1} ms"),
     ("steps", "βήματα"),
-    ("subsurface scattering", "υποεπιφανειακή σκέδαση"),
     ("the formula ends too soon", "ο τύπος τελειώνει πολύ νωρίς"),
-    (
-        "the graphics card cannot render this yet: {0}",
-        "η κάρτα γραφικών δεν μπορεί ακόμη να αποδώσει: {0}",
-    ),
     (
         "the graphics card failed its trial",
         "η κάρτα γραφικών απέτυχε στη δοκιμή της",

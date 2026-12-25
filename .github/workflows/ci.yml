@@ -76,7 +76,7 @@ jobs:
           --ignored --nocapture --test-threads 1
           every_kind_of_light adaptive_sampling the_demo_scene glass_metal a_parallel_camera
           the_textured_reference displaced_bricks pictures_stay surroundings_a_lens
-          grey_all_round
+          grey_all_round light_scattered all_passes
         env:
           GRID4D_GPU: vulkan software
 

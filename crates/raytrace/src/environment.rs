@@ -377,7 +377,7 @@ impl EnvironmentLight {
             [source, u32::from(self.visible), columns, rows],
             [within, across, self.sun_chance.to_bits(), density.to_bits()],
             row_f(towards, cosine),
-            row(light, 0),
+            row(light, u32::from(self.group)),
         ]);
         details.rows.extend(own);
         first

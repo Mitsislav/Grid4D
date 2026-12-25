@@ -1,7 +1,8 @@
 //! The trial another renderer passes before its pictures are trusted (the
 //! graphics card, see `docs/reference/render-gpu.md`): small scenes with
-//! everything it renders, and how far apart two pictures of a scene are. Drivers build a shader wrong now and then without saying
-//! so, and a picture that is a little wrong is worse than none.
+//! everything it renders, and how far apart two pictures of a scene are.
+//! Drivers build a shader wrong now and then without saying so, and a picture
+//! that is a little wrong is worse than none.
 
 use std::sync::Arc;
 
@@ -94,7 +95,7 @@ fn values_apart(a: &PassLayer, b: &PassLayer) -> f64 {
 
 /// All the trials: [`scene`]; under a Sky, seen by a camera that moves,
 /// through a lens with blades; inside an Environment's picture, through a round
-/// lens; the same with things that move.
+/// lens; the same with things that move; [`waxen`].
 #[must_use]
 pub fn scenes() -> Vec<(RenderScene, RenderCamera, RenderOptions)> {
     vec![
@@ -102,6 +103,7 @@ pub fn scenes() -> Vec<(RenderScene, RenderCamera, RenderOptions)> {
         surrounded(true, false),
         surrounded(false, false),
         surrounded(false, true),
+        waxen(),
     ]
 }
 
@@ -126,6 +128,130 @@ pub fn scene() -> (RenderScene, RenderCamera, RenderOptions) {
             min_samples: 8,
             threshold: 0.05,
         }),
+        ..RenderOptions::default()
+    };
+    let mut evaluated = EvaluatedScene::for_render();
+    evaluated.update(&doc.scene);
+    let texturing = Texturing {
+        materials: doc.scene.materials(),
+        pictures: &pictures,
+        camera,
+        aspect: 16.0 / 9.0,
+        cameras: &[],
+        displacement_budget: options.displacement_budget,
+    };
+    (RenderScene::textured(&evaluated, &texturing), camera, options)
+}
+
+/// Things that scatter light inside: wax, some with a coat, half of it glass, with
+/// a picture and with holes; beside glass and metal, under a grey surround, a
+/// soft light and one that is seen, each in a light group of its own.
+#[must_use]
+pub fn waxen() -> (RenderScene, RenderCamera, RenderOptions) {
+    let mut doc = Document::new("proof");
+    let mut pictures = Pictures::new();
+    let mut picture = |doc: &mut Document, picture: Option<Picture>| {
+        let id = doc.scene.textures_mut().insert(Texture::linked("trial.png".into()));
+        if let Some(picture) = picture {
+            pictures.insert(id, Arc::new(picture));
+        }
+        id
+    };
+    let patches = texels(6, 3, |x, y| {
+        [noise(x, y, 1) / 2 + 120, noise(x, y, 2) / 2 + 100, noise(x, y, 3), 255]
+    });
+    let patches = picture(&mut doc, Picture::new(6, 3, Texels::Srgb8(patches.into())));
+    let holes = texels(4, 4, |x, y| [if (x + y) % 4 == 0 { 0 } else { 255 }; 4]);
+    let holes = picture(&mut doc, Picture::new(4, 4, Texels::Linear8(holes.into())));
+
+    let sphere = |radius: f32| ObjectKind::Sphere { radius, segments: 32 };
+    let floor = ObjectKind::Plane {
+        width: 700.0,
+        depth: 500.0,
+        width_segments: 1,
+        depth_segments: 1,
+    };
+    add_object(&mut doc, floor, Vec3::ZERO, |_| {});
+    add_object(&mut doc, sphere(42.0), Vec3::new(-125.0, 43.0, 30.0), |m| {
+        m.color = [0.9, 0.7, 0.45];
+        m.roughness = 0.4;
+        m.subsurface = 1.0;
+        m.subsurface_radius = [3.0, 1.5, 0.8];
+        m.subsurface_scale = 2.0;
+    });
+    // Its own colour inside, a coat over it, partly glass.
+    add_object(&mut doc, sphere(36.0), Vec3::new(-30.0, 37.0, 70.0), |m| {
+        m.color = [0.5, 0.8, 0.6];
+        m.roughness = 0.2;
+        m.transmission = 0.3;
+        m.clearcoat = 1.0;
+        m.subsurface = 0.6;
+        m.subsurface_color = Some([0.9, 0.3, 0.2]);
+        m.subsurface_radius = [10.0, 4.0, 2.0];
+    });
+    let block = ObjectKind::Cube {
+        size: Vec3::new(60.0, 80.0, 20.0),
+        segments: [1; 3],
+    };
+    add_object(&mut doc, block, Vec3::new(50.0, 41.0, 20.0), |m| {
+        *m.map_mut(Channel::BaseColor) = Some(TextureSlot::new(patches));
+        *m.map_mut(Channel::Opacity) = Some(TextureSlot::new(holes));
+        m.subsurface = 0.7;
+        m.subsurface_radius = [8.0, 8.0, 8.0];
+    });
+    add_object(&mut doc, sphere(30.0), Vec3::new(130.0, 31.0, 60.0), |m| {
+        m.color = [0.8, 0.95, 0.9];
+        m.roughness = 0.1;
+        m.transmission = 1.0;
+    });
+    add_object(&mut doc, sphere(45.0), Vec3::new(140.0, 46.0, -80.0), |m| {
+        m.color = [0.9, 0.75, 0.5];
+        m.roughness = 0.2;
+        m.metallic = 1.0;
+    });
+    add_object(&mut doc, sphere(10.0), Vec3::new(20.0, 11.0, 120.0), |m| {
+        m.emission = [2.0, 1.4, 0.6];
+    });
+    doc.scene.insert(Node::new(
+        "Around",
+        ObjectKind::Environment(Environment {
+            intensity: 0.3,
+            group: "Room".to_owned(),
+            ..Environment::default()
+        }),
+    ));
+    let mut light = |light_type, details, intensity, group: &str, transform| {
+        let kind = ObjectKind::Light {
+            color: [1.0, 0.95, 0.9],
+            intensity,
+            light_type,
+            details,
+            shadow: LightShadow::Area,
+            linking: Linking::default(),
+            group: group.to_owned(),
+        };
+        doc.scene.insert(Node::new("Light", kind).with_transform(transform));
+    };
+    let at = |x: f32, y: f32, z: f32| Transform::from_position(Vec3::new(x, y, z));
+    let plain = LightDetails::default();
+    light(LightType::Omni, plain, 0.35, "Key", at(180.0, 260.0, 200.0));
+    let window = LightDetails {
+        area_shape: AreaShape::Rectangle,
+        area_size: [120.0, 90.0],
+        area_visible: true,
+        two_sided: true,
+        ..plain
+    };
+    // Behind them, turned towards the camera.
+    let behind = at(-90.0, 110.0, -170.0).with_rotation_deg(Vec3::new(180.0, 0.0, 0.0));
+    light(LightType::Area, window, 0.25, "Rim", behind);
+
+    let camera = RenderCamera::framing(Vec3::new(-190.0, 0.0, -160.0), Vec3::new(200.0, 110.0, 130.0), 0.75);
+    let options = RenderOptions {
+        width: 160,
+        height: 90,
+        samples: 16,
+        bounces: 2,
         ..RenderOptions::default()
     };
     let mut evaluated = EvaluatedScene::for_render();
@@ -189,16 +315,7 @@ pub fn surrounded(sky: bool, moving: bool) -> (RenderScene, RenderCamera, Render
     let holes = picture(&mut doc, Picture::new(4, 4, Texels::Linear8(holes.into())));
     doc.scene.insert(Node::new("Around", around));
 
-    let mut add = |kind: ObjectKind, at: Vec3, edit: &dyn Fn(&mut Material)| {
-        let mut material = Material::new("Material");
-        material.color = [0.6, 0.6, 0.6];
-        material.roughness = 0.6;
-        edit(&mut material);
-        let id = doc.scene.materials_mut().insert(material);
-        let mut node = Node::new("Object", kind).with_position(at);
-        node.data.tags = vec![Tag::Material(MaterialTag::new(Some(id)))];
-        doc.scene.insert(node)
-    };
+    let mut add = |kind: ObjectKind, at: Vec3, edit: &dyn Fn(&mut Material)| add_object(&mut doc, kind, at, edit);
     let sphere = |radius: f32| ObjectKind::Sphere { radius, segments: 32 };
     let floor = ObjectKind::Plane {
         width: 700.0,
@@ -295,18 +412,21 @@ pub fn surrounded(sky: bool, moving: bool) -> (RenderScene, RenderCamera, Render
     (scene, camera, options)
 }
 
+/// An object with a material of its own, a rough grey one before `edit`.
+fn add_object(doc: &mut Document, kind: ObjectKind, at: Vec3, edit: impl Fn(&mut Material)) -> NodeId {
+    let mut material = Material::new("Material");
+    material.color = [0.6, 0.6, 0.6];
+    material.roughness = 0.6;
+    edit(&mut material);
+    let id = doc.scene.materials_mut().insert(material);
+    let mut node = Node::new("Object", kind).with_position(at);
+    node.data.tags = vec![Tag::Material(MaterialTag::new(Some(id)))];
+    doc.scene.insert(node)
+}
+
 /// The objects; returns the red one, which some lights leave out.
 fn add_objects(doc: &mut Document) -> NodeId {
-    let mut add = |kind: ObjectKind, at: Vec3, edit: &dyn Fn(&mut Material)| {
-        let mut material = Material::new("Material");
-        material.color = [0.6, 0.6, 0.6];
-        material.roughness = 0.6;
-        edit(&mut material);
-        let id = doc.scene.materials_mut().insert(material);
-        let mut node = Node::new("Object", kind).with_position(at);
-        node.data.tags = vec![Tag::Material(MaterialTag::new(Some(id)))];
-        doc.scene.insert(node)
-    };
+    let mut add = |kind: ObjectKind, at: Vec3, edit: &dyn Fn(&mut Material)| add_object(doc, kind, at, edit);
     let sphere = |radius: f32| ObjectKind::Sphere { radius, segments: 32 };
     let floor = ObjectKind::Plane {
         width: 900.0,
@@ -527,6 +647,8 @@ fn add_pictured(doc: &mut Document) -> Pictures {
 }
 
 fn add_lights(doc: &mut Document, red: NodeId) {
+    // One after the other: no group, and two that have names.
+    let mut groups = ["", "Key", "Fill"].into_iter().cycle();
     let mut light = |light_type, details, shadow, intensity, linking, transform| {
         let kind = ObjectKind::Light {
             color: [1.0, 0.95, 0.9],
@@ -535,7 +657,7 @@ fn add_lights(doc: &mut Document, red: NodeId) {
             details,
             shadow,
             linking,
-            group: String::new(),
+            group: groups.next().unwrap_or_default().to_owned(),
         };
         doc.scene.insert(Node::new("Light", kind).with_transform(transform));
     };
@@ -624,12 +746,18 @@ mod tests {
             .iter()
             .map(|(scene, camera, options)| {
                 let packed = scene.packed(camera, options);
-                (packed.is_ok_and(|p| p.moving), render(scene, camera, options))
+                ((packed.moving, packed.scattering), render(scene, camera, options))
             })
             .collect();
         assert_eq!(
             trials.iter().map(|t| t.0).collect::<Vec<_>>(),
-            [false, false, false, true]
+            [
+                (false, false),
+                (false, false),
+                (false, false),
+                (true, false),
+                (false, true)
+            ]
         );
         for (i, (_, a)) in trials.iter().enumerate() {
             for (_, b) in &trials[i + 1..] {
@@ -641,7 +769,6 @@ mod tests {
     #[test]
     fn a_picture_is_itself_and_a_small_fault_is_not_rounding() {
         let (scene, camera, options) = scene();
-        assert!(scene.packed(&camera, &options).is_ok(), "the card can render it");
         let picture = render(&scene, &camera, &options);
         assert_eq!(Apart::of(&picture, &picture), Apart::default());
         assert!(Apart::of(&picture, &picture).is_rounding());

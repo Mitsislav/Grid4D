@@ -34,7 +34,7 @@ mod trace;
 pub use camera::{CameraProjection, RenderCamera, ThinLens};
 pub use denoise::{Guides, denoise};
 pub use image::Image;
-pub use passes::{FirstHits, PassLayer};
+pub use passes::{PassLayer, PassSums};
 pub use picture::{Picture, Pictures, Texels};
 pub use scene::{RenderScene, Texturing};
 pub use trace::{Adaptive, Progressive, RenderControl, RenderOptions, render};

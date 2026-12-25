@@ -12,9 +12,9 @@
 //! ```
 //!
 //! It follows the same paths with the same random numbers as the processor,
-//! which stays the reference and the fallback: what has no packed form yet
-//! ([`Unsupported`]) is rendered there. A shader is trusted only after it has
-//! rendered a few small scenes as the processor does ([`proof`]).
+//! which stays the reference and the fallback: what is too large for the card
+//! is rendered there. A shader is trusted only after it has rendered a few
+//! small scenes as the processor does ([`proof`]).
 
 use std::{
     collections::HashMap,
@@ -24,20 +24,27 @@ use std::{
 };
 
 use grid4d_raytrace::{
-    FirstHits, Image, Picture, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene, Texels,
-    pack::{GLOBAL_ROWS, Packed, Row, Unsupported},
+    Image, PassSums, Picture, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene, Texels,
+    pack::{GLOBAL_ROWS, NONE, Packed, Row},
     proof::{self, Apart},
 };
 use grid4d_scene::{Pass, Passes};
 use half::slice::HalfFloatSliceExt as _;
 use wgpu::util::DeviceExt as _;
 
-/// The shader; its `STACK` is set to what a scene needs (see [`source`]).
+/// The shader; a few of its constants are set to what a scene needs (see
+/// [`Kind`]).
 const SHADER: &str = include_str!("path.wgsl");
-/// The line of the shader that sets it.
+/// The lines of the shader that say how many boxes may wait, whether triangles
+/// move, whether light is scattered inside objects and whether it is added up by
+/// where it comes from.
 const STACK_LINE: &str = "const STACK: u32 = 64u;";
-/// The line that says whether triangles move.
 const MOVING_LINE: &str = "const MOVING: bool = false;";
+const SCATTERING_LINE: &str = "const SCATTERING: bool = false;";
+const SPLIT_LINE: &str = "const SPLIT: bool = false;";
+/// The rows of the shader's globals after the scene's: this dispatch, and
+/// where the parts of the pixels are.
+const OWN_ROWS: usize = 6;
 /// Pixels in a workgroup: 8 × 8 of the picture.
 const GROUP: u32 = 64;
 /// The most workgroups in a dispatch every card is sure to allow.
@@ -48,8 +55,6 @@ const BATCH: u32 = 160 * GROUP;
 /// workgroups. Smaller pieces keep the dispatches more alike, larger ones are a
 /// little faster.
 const PIECE: usize = 64 * 64;
-/// Where a part of the pixels' buffer starts that is not there.
-const NONE: u32 = u32::MAX;
 /// How long one dispatch should keep the card busy. The desktop is drawn in
 /// between, and Windows resets a card that does not answer for 2 seconds.
 const DISPATCH: Duration = Duration::from_millis(60);
@@ -67,8 +72,6 @@ static OPENING: Mutex<()> = Mutex::new(());
 /// Why the graphics card could not render.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GpuError {
-    /// The scene uses something only the processor renders yet.
-    Unsupported(Unsupported),
     /// No graphics card (or driver) that can run the shader.
     NoDevice(String),
     /// The scene needs a table larger than the card allows (bytes).
@@ -85,7 +88,6 @@ pub enum GpuError {
 impl std::fmt::Display for GpuError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unsupported(what) => write!(f, "not rendered on the graphics card yet: {what:?}"),
             Self::NoDevice(why) => write!(f, "no usable graphics card: {why}"),
             Self::TooLarge { needed, allowed } => {
                 write!(
@@ -101,12 +103,6 @@ impl std::fmt::Display for GpuError {
 }
 
 impl std::error::Error for GpuError {}
-
-impl From<Unsupported> for GpuError {
-    fn from(what: Unsupported) -> Self {
-        Self::Unsupported(what)
-    }
-}
 
 /// Which graphics card to render with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,11 +127,55 @@ pub struct GpuRenderer {
     /// What went wrong outside a render's own checks (a reset, unplugged).
     failure: Arc<Mutex<Option<String>>>,
     trials: Vec<Trial>,
-    /// The shaders built so far, each proven, by their `STACK` and whether
-    /// they are for triangles that move.
-    shaders: Mutex<HashMap<(u32, bool), wgpu::ComputePipeline>>,
+    /// The shaders built so far, each proven.
+    shaders: Mutex<HashMap<Kind, wgpu::ComputePipeline>>,
     /// The pictures of the last frame, for the next one.
     album: Mutex<Option<Album>>,
+}
+
+/// What a shader is built for. What it need not ask for costs nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Kind {
+    /// The boxes that may wait while a ray crosses the hierarchy.
+    stack: u32,
+    /// Triangles that move.
+    moving: bool,
+    /// Light scattered inside objects.
+    scattering: bool,
+    /// Passes with the light by where it comes from.
+    split: bool,
+}
+
+impl Kind {
+    /// What `packed` needs for a picture with `passes`.
+    fn of(packed: &Packed, passes: Option<PassSums>) -> Self {
+        Self {
+            stack: rounded(packed.stack),
+            moving: packed.moving,
+            scattering: packed.scattering,
+            split: passes.is_some_and(|passes| passes.splits_light),
+        }
+    }
+
+    /// Whether such a shader renders `packed` too.
+    fn renders(self, packed: &Packed) -> bool {
+        self.stack >= packed.stack && (self.moving || !packed.moving) && (self.scattering || !packed.scattering)
+    }
+
+    /// The shader's text.
+    fn source(self) -> String {
+        [
+            (STACK_LINE, format!("const STACK: u32 = {}u;", self.stack)),
+            (MOVING_LINE, format!("const MOVING: bool = {};", self.moving)),
+            (
+                SCATTERING_LINE,
+                format!("const SCATTERING: bool = {};", self.scattering),
+            ),
+            (SPLIT_LINE, format!("const SPLIT: bool = {};", self.split)),
+        ]
+        .iter()
+        .fold(SHADER.to_owned(), |text, (line, own)| text.replace(line, own))
+    }
 }
 
 /// Pictures on the card.
@@ -165,27 +205,36 @@ impl std::fmt::Debug for GpuRenderer {
 struct Trial {
     packed: Packed,
     options: RenderOptions,
-    /// Without samples yet. It gathers everything a card adds up: the light,
-    /// half of it, and what is met first.
-    empty: Progressive,
+    /// Without samples yet, for a shader that splits the light and for one that
+    /// does not: they gather everything it adds up.
+    empty: [Progressive; 2],
+    /// With all passes.
     expected: Image,
 }
 
 impl Trial {
-    fn new((scene, camera, options): (RenderScene, RenderCamera, RenderOptions)) -> Result<Self, Unsupported> {
-        let mut passes = Passes::NONE;
-        for pass in [Pass::Depth, Pass::Normal, Pass::Albedo] {
-            passes.set(pass, true);
-        }
-        let empty = Progressive::with_passes(&options, passes, &scene);
-        let mut picture = empty.clone();
+    fn new((scene, camera, options): (RenderScene, RenderCamera, RenderOptions)) -> Self {
+        let all: Passes = Pass::ALL.into_iter().collect();
+        let splits = |pass| pass == Pass::LightGroups || Pass::LIGHTING.contains(&pass);
+        let data = all.iter().filter(|&pass| !splits(pass)).collect();
+        let empty = [all, data].map(|passes| Progressive::with_passes(&options, passes, &scene));
+        let mut picture = empty[0].clone();
         picture.add_samples(&scene, &camera, &options, u32::MAX, &RenderControl::default());
-        Ok(Self {
-            packed: scene.packed(&camera, &options)?,
+        Self {
+            packed: scene.packed(&camera, &options),
             options,
             empty,
             expected: picture.image(),
-        })
+        }
+    }
+
+    /// How far `got`, which may lack passes, is from what it should be.
+    fn apart(&self, got: &Image) -> Apart {
+        let mut expected = self.expected.clone();
+        expected
+            .passes
+            .retain(|pass| got.passes.iter().any(|own| own.name == pass.name));
+        Apart::of(got, &expected)
     }
 }
 
@@ -221,16 +270,9 @@ fn rounded(stack: u32) -> u32 {
     stack.max(1).next_multiple_of(16)
 }
 
-/// The shader with room for `stack` boxes, for triangles that move or for none.
-fn source(stack: u32, moving: bool) -> String {
-    SHADER
-        .replace(STACK_LINE, &format!("const STACK: u32 = {stack}u;"))
-        .replace(MOVING_LINE, &format!("const MOVING: bool = {moving};"))
-}
-
 /// The bytes of `rows` rows.
-fn row_bytes(rows: u32) -> u64 {
-    u64::from(rows) * 16
+fn row_bytes(rows: u64) -> u64 {
+    rows.saturating_mul(16)
 }
 
 /// The bytes of the texels of `pictures`.
@@ -323,7 +365,7 @@ impl GpuRenderer {
             layout,
             pipeline_layout,
             failure,
-            trials: proof::scenes().into_iter().map(Trial::new).collect::<Result<_, _>>()?,
+            trials: proof::scenes().into_iter().map(Trial::new).collect(),
             shaders: Mutex::default(),
             album: Mutex::default(),
         }))
@@ -347,7 +389,7 @@ impl GpuRenderer {
     ///
     /// # Errors
     ///
-    /// When the scene cannot be rendered here, or the card fails; the
+    /// When the scene is too large for the card, or the card fails; the
     /// processor can still render it.
     pub fn render(
         self: &Arc<Self>,
@@ -370,8 +412,8 @@ impl GpuRenderer {
     ///
     /// # Errors
     ///
-    /// When the scene, or what `picture` gathers, cannot be rendered here, or
-    /// the card fails; the processor can still render it.
+    /// When the scene or the picture is too large for the card, or the card
+    /// fails; the processor can still render it.
     pub fn frame(
         self: &Arc<Self>,
         scene: &RenderScene,
@@ -379,14 +421,11 @@ impl GpuRenderer {
         options: &RenderOptions,
         picture: &Progressive,
     ) -> Result<Frame, GpuError> {
-        if !picture.needs_firsts_only() {
-            return Err(Unsupported::Passes.into());
-        }
         let started = Instant::now();
-        let packed = scene.packed(camera, options)?;
+        let packed = scene.packed(camera, options);
         let pack = started.elapsed();
         let started = Instant::now();
-        let shader = self.shader(packed.stack, packed.moving)?;
+        let shader = self.shader(Kind::of(&packed, picture.pass_sums()))?;
         let compile = started.elapsed();
         let started = Instant::now();
         let loaded = self.guarded(|| {
@@ -491,20 +530,21 @@ impl GpuRenderer {
         Ok(())
     }
 
-    /// The shader for scenes that need `stack`, with triangles that move or
-    /// without: built and tried once.
-    fn shader(self: &Arc<Self>, stack: u32, moving: bool) -> Result<wgpu::ComputePipeline, GpuError> {
+    /// The shader for scenes and pictures that need `kind`: built and tried
+    /// once.
+    fn shader(self: &Arc<Self>, mut kind: Kind) -> Result<wgpu::ComputePipeline, GpuError> {
         // Deep enough for the trial scenes too.
-        let deepest = self.trials.iter().map(|trial| trial.packed.stack).fold(stack, u32::max);
-        let stack = rounded(deepest);
+        for trial in &self.trials {
+            kind.stack = kind.stack.max(rounded(trial.packed.stack));
+        }
         let mut shaders = self.shaders.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(shader) = shaders.get(&(stack, moving)) {
+        if let Some(shader) = shaders.get(&kind) {
             return Ok(shader.clone());
         }
         let shader = self.guarded(|| {
             let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("path.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(source(stack, moving).into()),
+                source: wgpu::ShaderSource::Wgsl(kind.source().into()),
             });
             Ok(self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("path tracer"),
@@ -515,12 +555,10 @@ impl GpuRenderer {
                 cache: None,
             }))
         })?;
-        // One made for triangles that move renders the others as well.
-        for (number, trial) in (1..)
-            .zip(&self.trials)
-            .filter(|(_, trial)| moving || !trial.packed.moving)
-        {
-            let apart = self.tried(shader.clone(), trial)?;
+        // One made for more than a trial needs renders it as well.
+        let trials = (1..).zip(&self.trials);
+        for (number, trial) in trials.filter(|(_, trial)| kind.renders(&trial.packed)) {
+            let apart = self.tried(shader.clone(), trial, kind.split)?;
             if !apart.is_rounding() {
                 return Err(GpuError::Wrong(format!(
                     "{:.2} % of the pixels of trial scene {number} are off, {:+.3} % brighter, {:.2} % of a pass",
@@ -530,21 +568,22 @@ impl GpuRenderer {
                 )));
             }
         }
-        shaders.insert((stack, moving), shader.clone());
+        shaders.insert(kind, shader.clone());
         Ok(shader)
     }
 
     /// How far `trial` rendered with `shader` is from what it should be.
-    fn tried(self: &Arc<Self>, shader: wgpu::ComputePipeline, trial: &Trial) -> Result<Apart, GpuError> {
+    fn tried(self: &Arc<Self>, shader: wgpu::ComputePipeline, trial: &Trial, split: bool) -> Result<Apart, GpuError> {
         let options = &trial.options;
-        let mut picture = trial.empty.clone();
+        let [all, data] = &trial.empty;
+        let mut picture = if split { all } else { data }.clone();
         let packed = &trial.packed;
         let mut frame = self.guarded(|| {
             let texels = self.copied(&packed.pictures)?;
             self.load(shader, packed, &texels, options, &picture)
         })?;
         frame.add_samples(&mut picture, options, u32::MAX, &RenderControl::default())?;
-        Ok(Apart::of(&picture.image(), &trial.expected))
+        Ok(trial.apart(&picture.image()))
     }
 
     /// What `work` asks of the card, and what the card says about it.
@@ -599,7 +638,7 @@ impl GpuRenderer {
         };
         let globals = buffer(
             "globals",
-            u64::try_from(size_of::<[Row; GLOBAL_ROWS + 2]>()).unwrap_or(0),
+            u64::try_from(size_of::<[Row; GLOBAL_ROWS + OWN_ROWS]>()).unwrap_or(0),
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
         let tables = tables.map(|table| self.table(table));
@@ -668,35 +707,54 @@ impl GpuRenderer {
 /// the sums come first.
 #[derive(Clone, Copy, Debug)]
 struct Parts {
-    halves: Option<u32>,
-    firsts: Option<u32>,
-    list: u32,
+    halves: Option<u64>,
+    /// With what each pixel has there.
+    passes: Option<(u64, PassSums)>,
+    list: u64,
     /// All of them.
-    rows: u32,
+    rows: u64,
 }
 
 impl Parts {
     fn new(options: &RenderOptions, picture: &Progressive) -> Self {
         let (width, height) = options.size();
-        // At most 16384 × 16384: four rows each and the list fit.
-        let count = width * height;
+        let count = u64::from(width) * u64::from(height);
         let mut rows = count;
-        let mut take = |wanted: bool, each: u32| {
-            wanted.then(|| {
-                let start = rows;
-                rows += count * each;
-                start
-            })
+        let mut take = |each: usize| {
+            let start = rows;
+            rows += count * u64::try_from(each).unwrap_or(u64::MAX);
+            start
         };
-        let halves = take(picture.wants_halves(), 1);
-        let firsts = take(picture.wants_firsts(), 2);
+        let halves = picture.wants_halves().then(|| take(1));
+        let passes = picture.pass_sums().map(|sums| (take(sums.rows), sums));
         let list = rows;
         Self {
             halves,
-            firsts,
+            passes,
             list,
             rows: list + count.div_ceil(4),
         }
+    }
+
+    /// As the shader wants them: the last rows of its globals. A picture whose
+    /// rows a word cannot count is too large for any card.
+    fn rows(&self) -> [Row; OWN_ROWS - 1] {
+        let word = |n: u64| u32::try_from(n).unwrap_or(NONE);
+        let nothing = PassSums {
+            rows: 0,
+            slots: [[NONE; 4]; 4],
+            splits_light: false,
+        };
+        let (start, sums) = self.passes.map_or((NONE, nothing), |(start, sums)| (word(start), sums));
+        let [a, b, c, d] = sums.slots;
+        let each = u32::try_from(sums.rows).unwrap_or(NONE);
+        [
+            [self.halves.map_or(NONE, word), start, word(self.list), each],
+            a,
+            b,
+            c,
+            d,
+        ]
     }
 }
 
@@ -781,12 +839,7 @@ impl Frame {
                 let count = self.pace.pixels(take).min(pixels - first);
                 let mut rows = self.rows.to_vec();
                 rows.push([first, count, sample, take]);
-                rows.push([
-                    self.parts.halves.unwrap_or(NONE),
-                    self.parts.firsts.unwrap_or(NONE),
-                    self.parts.list,
-                    0,
-                ]);
+                rows.extend(self.parts.rows());
                 card.queue.write_buffer(&self.globals, 0, bytemuck::cast_slice(&rows));
                 let mut encoder = card
                     .device
@@ -830,14 +883,14 @@ impl Frame {
         receiver.recv().map_err(failed)?.map_err(failed)?;
         {
             let view = self.copy.get_mapped_range(..).map_err(failed)?;
-            let part = |start: Option<u32>| {
+            let part = |start: Option<u64>| {
                 let start = start.and_then(|rows| usize::try_from(row_bytes(rows)).ok());
                 start.and_then(|start| view.get(start..)).unwrap_or(&[])
             };
             // Each takes as many as there are pixels, from its part's start.
             picture.set_sums(whole(part(Some(0))));
             picture.set_halves(whole(part(self.parts.halves)));
-            picture.set_firsts(whole::<FirstHits>(part(self.parts.firsts)));
+            picture.set_passes(whole(part(self.parts.passes.map(|(start, _)| start))));
         }
         self.copy.unmap();
         Ok(true)
@@ -951,8 +1004,13 @@ mod tests {
 
     #[test]
     fn shaders_validate() {
-        for (stack, moving) in [(16, false), (48, true), (96, false)] {
-            let source = source(stack, moving);
+        let kinds = (0..8u32).map(|bits| Kind {
+            stack: 16 + bits * 16,
+            moving: bits & 1 != 0,
+            scattering: bits & 2 != 0,
+            split: bits & 4 != 0,
+        });
+        for source in kinds.map(Kind::source) {
             let module =
                 naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             // Half floats in pictures: every card through Vulkan, Metal and
@@ -966,10 +1024,29 @@ mod tests {
 
     #[test]
     fn the_shader_follows_the_scene() {
-        assert!(SHADER.contains(STACK_LINE) && SHADER.contains(MOVING_LINE));
+        for line in [STACK_LINE, MOVING_LINE, SCATTERING_LINE, SPLIT_LINE] {
+            assert_eq!(SHADER.matches(line).count(), 1, "{line}");
+        }
         assert_eq!([3, 33, 96, 97].map(rounded), [16, 48, 96, 112]);
-        assert!(source(112, false).contains("const STACK: u32 = 112u;"));
-        assert!(source(16, true).contains("const MOVING: bool = true;") && source(16, false).contains(MOVING_LINE));
+        let plain = Kind {
+            stack: 112,
+            moving: false,
+            scattering: false,
+            split: false,
+        };
+        assert!(plain.source().contains("const STACK: u32 = 112u;") && plain.source().contains(MOVING_LINE));
+        let moving = Kind { moving: true, ..plain };
+        assert!(moving.source().contains("const MOVING: bool = true;"));
+        // A shader renders what needs no more than it has.
+        let needs = |moving, scattering| Packed {
+            stack: 112,
+            moving,
+            scattering,
+            ..Packed::default()
+        };
+        assert!(plain.renders(&needs(false, false)) && moving.renders(&needs(true, false)));
+        assert!(!plain.renders(&needs(true, false)) && !moving.renders(&needs(true, true)));
+        assert!(moving.renders(&needs(false, false)));
     }
 
     #[test]
@@ -1045,7 +1122,7 @@ mod tests {
                     _ => 0,
                 })
         };
-        assert_eq!(rows("Globals"), Some(u32::try_from(GLOBAL_ROWS + 2).unwrap()));
+        assert_eq!(rows("Globals"), Some(u32::try_from(GLOBAL_ROWS + OWN_ROWS).unwrap()));
         for (name, expected) in [("Pair", 4), ("Triangle", 3), ("Normals", 3), ("Object", 5)] {
             assert_eq!(rows(name), Some(expected), "{name}");
         }

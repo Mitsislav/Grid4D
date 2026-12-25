@@ -767,6 +767,48 @@ everything but the floor on its way, and the camera too (three moments).
   minutes (NVIDIA, four times in ten and a half minutes with other work beside).
 - **At most 0.02 % of the pixels** of the two new scenes are off.
 
+### Wax and render passes (step 21.5)
+
+Measured on 2026-12-25 with the same command, no other program at work. A scene
+joined: **wax**, which is studio with its glass ball, ring and box made of wax.
+`--passes` asks for every render pass beside the picture.
+
+| Scene | Processor | NVIDIA RTX 3050 Laptop | AMD Radeon (built in) |
+|-------|-----------|------------------------|-----------------------|
+| demo | 0.29 s | 0.02 s (14 ×) | 0.07 s (4 ×) |
+| studio | 4.4 s | 0.36 s (12 ×) | 2.7 s (1.6 ×) |
+| interior | 5.2 s | 0.20 s (27 ×) | 1.4 s (4 ×) |
+| dense | 2.2 s | 0.27 s (8 ×) | — |
+| pictures | 4.6 s | 0.66 s (7 ×) | — |
+| daylight | 2.4 s | 0.16 s (15 ×) | — |
+| motion | 4.4 s | 0.52 s (9 ×) | — |
+| wax | 6.9 s | 1.5 s (4.7 ×) | 13 s (0.5 ×) |
+| demo, all passes | 0.49 s | 0.07 s (7 ×) | 0.13 s (4 ×) |
+| studio, all passes | 4.7 s | 0.46 s (10 ×) | 2.9 s (1.6 ×) |
+| daylight, all passes | 2.6 s | 0.22 s (12 ×) | — |
+| wax, all passes | 7.4 s | 1.6 s (4.5 ×) | 13.4 s (0.5 ×) |
+
+- **Compare the cards' times with those of 21.4, not the factors.** The processor
+  was a third slower than earlier the same day, and so it was with the program
+  of 21.4 (studio 4.4 s instead of 3.2 s). Why was not found; the factors
+  here flatter the cards by as much.
+- **The scenes of before cost the same**: within the noise of repeated runs on
+  both cards.
+- **Light scattered inside** costs the card four times studio's time, the
+  processor 1.6 times. A walk has up to 256 steps, each a ray of its own, and
+  neighbouring pixels walk for different lengths. It is worth another look in
+  21.7, with foliage and motion. On the graphics unit built into the processor
+  such a scene is better left to the processor.
+- **All passes** cost 0.05 to 0.14 s at this size, most of it for bringing
+  their sums back. They take 439 MB on the card at 1920 × 1080 and 1.76 GB at
+  3840 × 2160, which the card with 4 GB rendered.
+- **A shader for what is asked**: with the question about scattering in every
+  shader, studio, interior and pictures took 2 – 4 % longer.
+- **DirectX 12** builds one of these shaders in two and a half to three and a half
+  minutes (three at once, beside other work).
+- **At most 0.02 % of the pixels** of the new scene are off, and 0.01 % of any
+  pass.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

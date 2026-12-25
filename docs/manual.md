@@ -4140,8 +4140,8 @@ render part of an animation on another one.
 
 | Choice | Effect |
 |--------|--------|
-| **Automatic** | The graphics card when it can render the scene, else the processor |
-| **Graphics Card** | The same, and the Picture Viewer writes why when it could not. On Windows it also tries DirectX 12, whose first render can take one to two minutes to start |
+| **Automatic** | The graphics card when there is one that can, else the processor |
+| **Graphics Card** | The same, and the Picture Viewer writes why when it could not. On Windows it also tries DirectX 12, whose first render can take a few minutes to start |
 | **Processor** | Always the processor. Choose it to keep the card free for another program |
 
 ![A render in the Picture Viewer, whose last line names the graphics card, beside the Preferences with Render With on Automatic](images/manual/render-with.png)
@@ -4153,23 +4153,20 @@ the card, or **Processor**. Point at it to read why it was not the card.
 graphics card…"): Grid4D has the card render a few small test scenes and compares
 them with the processor's. A card that gets them wrong is not used, and Grid4D
 tells you. A newer driver often helps. The first render with
-[motion blur](#31-looking-through-a-camera) prepares the card once more.
+[motion blur](#31-looking-through-a-camera), with subsurface scattering or with
+lighting and light-group passes prepares the card once more.
 
-Everything about materials is there but subsurface scattering: pictures on
-every channel, layers of materials, cut-outs, bumps, displacement and vertex
-colours. The pictures take room in the card's memory while the render lasts,
-about 64 MB for one of 4096 × 4096, and an animation copies them only once.
+**Every scene renders on the card**, with all its materials, lights and
+[render passes](#201-render-settings), as long as there is room for it in the card's memory.
+What takes the most room:
 
-A Sky, an Environment and its picture, depth of field and motion blur render on
-the card too.
+- **pictures** in materials: about 64 MB for one of 4096 × 4096. An animation
+  copies them only once;
+- **render passes**: all of them at 1920 × 1080 take about 440 MB, four times
+  as much at 3840 × 2160. Choose only those you need.
 
-**These scenes go to the processor for now:**
-
-- materials with subsurface scattering;
-- render passes other than Alpha, Depth, Normal and Albedo;
-- scenes or pictures too large for the card's memory.
-
-The Render View is rendered by the processor too.
+What does not fit is rendered by the processor. The Render View is always
+rendered by the processor for now.
 
 If the card stops working during a render (it runs out of memory, or its driver
 starts again), the processor renders that frame again and goes on with the

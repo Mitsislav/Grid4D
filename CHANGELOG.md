@@ -9,13 +9,12 @@ may grow in a minor version and change only in a major one.
 
 ### Added
 
-- Final renders use the graphics card when it can render the scene, often
-  several times sooner than the processor, with the same picture. Preferences ▸
-  Render ▸ Render With chooses: Automatic, Graphics Card or Processor. The
-  Picture Viewer names what rendered each picture. Materials with pictures,
-  layers, cut-outs, bumps, displacement and vertex colours are included, and
-  so are a Sky, an Environment, depth of field and motion blur. Scenes with
-  subsurface scattering still go to the processor.
+- Final renders use the graphics card when there is one that can, often
+  several times sooner than the processor, with the same picture. Every scene
+  renders there, with all materials, lights and render passes, unless it is too
+  large for the card's memory. Preferences ▸ Render ▸ Render With chooses:
+  Automatic, Graphics Card or Processor. The Picture Viewer names what rendered
+  each picture.
 
 ### Fixed
 

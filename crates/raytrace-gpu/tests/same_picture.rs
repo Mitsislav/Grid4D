@@ -22,7 +22,6 @@ use grid4d_eval::EvaluatedScene;
 use grid4d_raytrace::{
     Adaptive, CameraProjection, Image, Pictures, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene,
     Texturing, denoise,
-    pack::Unsupported,
     proof::{self, Apart},
     render,
 };
@@ -254,7 +253,7 @@ fn pictures_stay_on_the_card_until_it_rests() {
 /// The bytes the pictures of the trial scene take.
 fn proof_bytes() -> u64 {
     let (scene, camera, options) = proof::scene();
-    let pictures = scene.packed(&camera, &options).unwrap().pictures;
+    let pictures = scene.packed(&camera, &options).pictures;
     pictures.iter().map(|picture| picture.words() * 4).sum()
 }
 
@@ -333,6 +332,94 @@ fn grey_all_round_and_a_mirrored_camera() {
         ..RenderOptions::default()
     };
     assert_same(&build(&doc, camera), &camera, &options, "grey, mirrored");
+}
+
+fn all_passes() -> Passes {
+    Pass::ALL.into_iter().collect()
+}
+
+/// Light that is scattered inside: the scene a card is tried with, larger, and
+/// a ball of wax so large that its walks end for good after many steps.
+#[test]
+#[ignore = "needs a graphics card"]
+fn light_scattered_inside() {
+    let (scene, camera, options) = proof::waxen();
+    let larger = RenderOptions {
+        width: 320,
+        height: 180,
+        ..options
+    };
+    assert_same(&scene, &camera, &larger, "wax");
+    budget_scene(scenes::wax);
+    let mut doc = Document::new("milk");
+    let ball = |edit: fn(&mut Material), doc: &mut Document, x: f32| {
+        add(doc, sphere(50.0), Vec3::new(x, 0.0, 0.0), |m| {
+            m.color = [0.98, 0.98, 0.96];
+            m.subsurface = 1.0;
+            edit(m);
+        })
+    };
+    ball(|m| m.subsurface_radius = [0.5, 0.4, 0.3], &mut doc, -60.0);
+    // Nearly clear: most light flies straight through.
+    ball(|m| m.subsurface_radius = [500.0, 200.0, 100.0], &mut doc, 60.0);
+    let camera = RenderCamera::framing(Vec3::new(-110.0, -50.0, -50.0), Vec3::new(110.0, 50.0, 50.0), 0.75);
+    assert_same(&build(&doc, camera), &camera, &larger, "milk");
+}
+
+/// Every pass at once, over every light, over wax, and over things that move, with Adaptive and in uneven steps: votes and sums go on
+/// where they were.
+#[test]
+#[ignore = "needs a graphics card"]
+fn all_passes_light_groups_and_ids() {
+    let adaptive = Some(Adaptive {
+        min_samples: 8,
+        threshold: 0.05,
+    });
+    let trials = [
+        (proof::scene(), "lights", 3),
+        (proof::waxen(), "wax", 4),
+        (proof::surrounded(true, true), "sky, moving", 1),
+    ];
+    for ((scene, camera, options), name, groups) in trials {
+        let options = RenderOptions {
+            width: 320,
+            height: 180,
+            samples: 32,
+            adaptive,
+            ..options
+        };
+        let (got, expected) = both(&scene, &camera, &options, all_passes(), false, 5);
+        assert_eq!(got.passes.len(), 14 + groups, "{name}");
+        // Only in the first scene nothing is around: no Background.
+        for pass in &expected.passes {
+            let empty = pass.values.iter().all(|&v| v == 0.0);
+            assert_eq!(
+                empty,
+                name == "lights" && pass.name == "Background",
+                "{name}: {}",
+                pass.name
+            );
+        }
+        assert_apart(&got, &expected, name);
+        // The parts, and the groups, add up to the picture.
+        for sum_of in [
+            &["Group."][..],
+            &["Emission", "Background", "Diffuse", "Specular", "Transmission"],
+        ] {
+            let parts = got
+                .passes
+                .iter()
+                .filter(|p| sum_of.iter().any(|name| p.name.starts_with(name)));
+            let sum: f64 = parts.flat_map(|p| &p.values).map(|&v| f64::from(v)).sum();
+            let light = got
+                .pixels
+                .iter()
+                .flat_map(|p| &p[..3])
+                .map(|&v| f64::from(v))
+                .sum::<f64>();
+            assert!((sum / light - 1.0).abs() < 1e-4, "{name}: {sum} of {light}");
+        }
+    }
 }
 
 /// The denoiser's data and Adaptive where nothing stands still: depth and
@@ -495,20 +582,4 @@ fn cards_open_side_by_side() {
             assert!(!thread.join().unwrap().name().is_empty());
         }
     }
-}
-
-/// What has no packed form is said, not rendered wrong.
-#[test]
-fn what_the_card_cannot_render_yet_is_refused() {
-    let mut doc = Document::new("refused");
-    add(&mut doc, sphere(50.0), Vec3::ZERO, |m| m.subsurface = 0.5);
-    let camera = RenderCamera::framing(Vec3::splat(-50.0), Vec3::splat(50.0), 0.75);
-    let options = RenderOptions::default();
-    let refused = |doc: &Document, camera: &RenderCamera| build(doc, *camera).packed(camera, &options).err();
-    assert_eq!(refused(&doc, &camera), Some(Unsupported::Subsurface));
-    assert_eq!(
-        GpuError::from(Unsupported::Subsurface).to_string(),
-        "not rendered on the graphics card yet: Subsurface"
-    );
-    assert_eq!(refused(&Document::new("nothing"), &camera), None);
 }

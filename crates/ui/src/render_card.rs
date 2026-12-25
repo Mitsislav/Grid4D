@@ -7,11 +7,11 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use egui_wgpu::wgpu;
-use grid4d_raytrace::{Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene, pack::Unsupported};
+use grid4d_raytrace::{Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene};
 use grid4d_raytrace_gpu::{Choice, Frame, GpuError, GpuRenderer};
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::{key, tr, trf};
+use crate::i18n::{key, tr};
 
 /// Preferences ▸ Render ▸ Render With.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,7 +347,7 @@ impl Device {
                             self.card = Some(card);
                             return (Some(frame), RenderedBy::Card(name));
                         }
-                        Err(error @ (GpuError::Unsupported(_) | GpuError::TooLarge { .. } | GpuError::OutOfMemory)) => {
+                        Err(error @ (GpuError::TooLarge { .. } | GpuError::OutOfMemory)) => {
                             // The scene's doing, whatever way the card is reached.
                             return (None, RenderedBy::Processor(Some(error)));
                         }
@@ -383,13 +383,6 @@ impl Device {
 #[must_use]
 pub fn reason(error: &GpuError) -> String {
     match error {
-        GpuError::Unsupported(what) => trf(
-            "the graphics card cannot render this yet: {0}",
-            &[&tr(match what {
-                Unsupported::Subsurface => key("subsurface scattering"),
-                Unsupported::Passes => key("render passes other than Alpha, Depth, Normal and Albedo"),
-            })],
-        ),
         GpuError::NoDevice(_) => tr("no graphics card can be used").to_owned(),
         GpuError::TooLarge { .. } | GpuError::OutOfMemory => {
             tr("the scene or the picture is too large for the graphics card").to_owned()
@@ -442,11 +435,7 @@ pub(crate) mod tests {
             "Tests".to_owned()
         }
 
-        fn frame(self: Arc<Self>, shot: Shot<'_>, picture: &Progressive) -> Result<Box<dyn CardFrame>, GpuError> {
-            if !picture.needs_firsts_only() {
-                return Err(Unsupported::Passes.into());
-            }
-            shot.scene.packed(shot.camera, shot.options)?;
+        fn frame(self: Arc<Self>, _: Shot<'_>, _: &Progressive) -> Result<Box<dyn CardFrame>, GpuError> {
             self.trial.clone()?;
             Ok(Box::new(PlayedFrame(Arc::clone(&self.left))))
         }

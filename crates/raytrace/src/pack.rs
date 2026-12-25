@@ -17,7 +17,7 @@ use crate::{
     CameraProjection, Picture, RenderCamera, RenderOptions, RenderScene,
     details::{Details, Look},
     lights::Entry,
-    scene::{Light, Surface},
+    scene::{Light, Object, Surface},
     trace::automatic_light,
 };
 pub use crate::{
@@ -30,15 +30,6 @@ pub type Row = [u32; 4];
 
 /// "None" where an index or a light's link is expected.
 pub const NONE: u32 = u32::MAX;
-
-/// Why a render cannot be packed yet: it is rendered by the processor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unsupported {
-    /// Light scattering inside a material.
-    Subsurface,
-    /// Render passes that split the light, or name objects and materials.
-    Passes,
-}
 
 /// A scene, a camera and a render's settings as plain numbers.
 #[derive(Clone, Debug, Default)]
@@ -56,6 +47,8 @@ pub struct Packed {
     pub triangles: Vec<Row>,
     /// Some of them move: the shader must look for where they are.
     pub moving: bool,
+    /// Light is scattered inside some of them.
+    pub scattering: bool,
     /// 3 rows each, in the triangles' places: the corners' smoothed normals;
     /// with the first, the chance that the triangle is chosen as a light.
     pub normals: Vec<Row>,
@@ -63,7 +56,8 @@ pub struct Packed {
     /// transmission, index of refraction, clear coat; the coat's roughness,
     /// flags, and the bits of the linked lights that do not light it; for
     /// one that does not look the same all over, the row of its top layer in
-    /// [`Self::details`], how many it has, and its first triangle in the scene.
+    /// [`Self::details`], how many it has, and its first triangle in the
+    /// scene; the IDs of the object (the low half) and of its material.
     pub objects: Vec<Row>,
     /// Layers, their materials and what corners have for them; what surrounds
     /// the scene; where a moving camera goes: found by row numbers.
@@ -71,12 +65,13 @@ pub struct Packed {
     /// The pictures the materials and the surround read. Their texels follow
     /// each other in one table of 32-bit words.
     pub pictures: Vec<Arc<Picture>>,
-    /// 4 rows each: position, type; direction, shadow (0 none, 1 hard,
-    /// 2 soft); colour, link; the cone's cosines (outer, inner), radius,
-    /// falloff.
+    /// 4 rows each: position, type and light group ([`GROUP`]); direction,
+    /// shadow (0 none, 1 hard, 2 soft); colour, link; the cone's cosines
+    /// (outer, inner), radius, falloff.
     pub lights: Vec<Row>,
     /// 6 rows each: centre, shape; half X, two-sided; half Y, visible;
-    /// facing, casts shadows; radiance, link; radius, area, chance.
+    /// facing, casts shadows; radiance, link; radius, area, chance, light
+    /// group.
     pub areas: Vec<Row>,
     /// 1 row each: the running sum of the chances, 0 for a triangle or 1 for
     /// an area light, its index.
@@ -98,6 +93,9 @@ pub const PARTLY: u32 = 4;
 /// The first bit of the place of a triangle's first moment (0: it stands
 /// still).
 pub const MOMENTS: u32 = 4;
+
+/// The first bit of a light's group, above its type.
+pub const GROUP: u32 = 8;
 
 /// Set where a box leads to triangles: 3 bits for how many (less one) and 28
 /// for the first follow.
@@ -126,27 +124,25 @@ pub(crate) fn count(n: usize) -> u32 {
 
 impl RenderScene {
     /// The scene seen through `camera` with `options`, as plain numbers.
-    ///
-    /// # Errors
-    ///
-    /// What the render uses that has no packed form yet.
-    pub fn packed(&self, camera: &RenderCamera, options: &RenderOptions) -> Result<Packed, Unsupported> {
+    #[must_use]
+    pub fn packed(&self, camera: &RenderCamera, options: &RenderOptions) -> Packed {
         let mut packed = Packed::default();
         let mut flags = Vec::new();
         let mut details = Details::default();
         for (object, triangles) in self.objects() {
-            let look = details.look(self, object, &triangles)?;
-            packed.objects.extend(pack_object(&look, object.unlit, triangles.start));
+            let look = details.look(self, object, &triangles);
+            packed.objects.extend(pack_object(&look, object, triangles.start));
             flags.push(look.flags);
         }
         let around = self.environment().map_or(NONE, |around| around.pack(&mut details));
         let way = pack_way(camera, &mut details);
+        packed.scattering = details.scattering;
         packed.details = details.rows;
         packed.pictures = details.pictures;
         self.pack_triangles(&mut packed, &flags, options);
         self.pack_lights(&mut packed, camera, options);
         packed.globals = self.pack_globals(&packed, camera, options, around, way);
-        Ok(packed)
+        packed
     }
 
     fn pack_triangles(&self, packed: &mut Packed, flags: &[u32], options: &RenderOptions) {
@@ -247,7 +243,7 @@ impl RenderScene {
                     light.radius.to_bits(),
                     light.area.to_bits(),
                     table.area_chance(index).to_bits(),
-                    0,
+                    u32::from(light.group),
                 ],
             ]);
         }
@@ -423,12 +419,14 @@ pub(crate) fn surface_rows(s: &Surface) -> [Row; 3] {
     ]
 }
 
-fn pack_object(look: &Look, unlit: u64, first_triangle: usize) -> [Row; 5] {
+fn pack_object(look: &Look, object: &Object, first_triangle: usize) -> [Row; 5] {
     let s = look.surface.unwrap_or(Surface::plain(Vec3::ZERO, 1.0, 0.0, Vec3::ZERO));
     // The low and the high half of the mask.
-    let [a, b, c, d, e, f, g, h] = unlit.to_le_bytes();
+    let [a, b, c, d, e, f, g, h] = object.unlit.to_le_bytes();
     let [color, emission, rest] = surface_rows(&s);
     let (layers, how_many) = look.layers;
+    // IDs count no further: see `passes::vote`.
+    let id = |id: u32| id.min(u32::from(u16::MAX));
     [
         color,
         emission,
@@ -439,7 +437,12 @@ fn pack_object(look: &Look, unlit: u64, first_triangle: usize) -> [Row; 5] {
             u32::from_le_bytes([a, b, c, d]),
             u32::from_le_bytes([e, f, g, h]),
         ],
-        [layers, how_many, count(first_triangle), 0],
+        [
+            layers,
+            how_many,
+            count(first_triangle),
+            id(object.object_id) | (id(object.material_id) << 16),
+        ],
     ]
 }
 
@@ -460,7 +463,7 @@ fn pack_light(light: &Light) -> [Row; 4] {
         Falloff::InverseSquare => 2,
     };
     [
-        row(light.position, kind),
+        row(light.position, kind | (u32::from(light.group) << GROUP)),
         row(light.direction, shadow),
         row(light.color, light.link.map_or(NONE, u32::from)),
         [
@@ -485,9 +488,7 @@ mod tests {
         let mut evaluated = EvaluatedScene::for_render();
         evaluated.update(&doc.scene);
         let camera = RenderCamera::framing(Vec3::splat(-100.0), Vec3::splat(100.0), 0.75);
-        RenderScene::new(&evaluated)
-            .packed(&camera, &RenderOptions::default())
-            .unwrap()
+        RenderScene::new(&evaluated).packed(&camera, &RenderOptions::default())
     }
 
     fn sphere(segments: u32) -> Document {
@@ -585,7 +586,7 @@ mod tests {
     #[test]
     fn only_what_moves_is_there_once_more_per_moment() {
         let (scene, camera, options) = crate::proof::surrounded(true, true);
-        let packed = scene.packed(&camera, &options).unwrap();
+        let packed = scene.packed(&camera, &options);
         assert!(packed.moving);
         let base = row_number(packed.globals[5][2]);
         assert_eq!(packed.globals[7][1], 3, "three moments");
@@ -611,7 +612,7 @@ mod tests {
         assert!(still > base / 3 && still < base);
         // Without the moments nothing is.
         let (scene, camera, options) = crate::proof::surrounded(true, false);
-        let packed = scene.packed(&camera, &options).unwrap();
+        let packed = scene.packed(&camera, &options);
         assert!(!packed.moving && packed.triangles.len() == base * 3);
         assert_eq!(packed.globals[7][1], 0);
     }
@@ -623,7 +624,7 @@ mod tests {
         assert_eq!(ball.globals[6], [0; 4]);
 
         let (scene, camera, options) = crate::proof::surrounded(true, false);
-        let packed = scene.packed(&camera, &options).unwrap();
+        let packed = scene.packed(&camera, &options);
         assert_eq!(packed.globals[4][2], CLAMP | LENS | SHUTTER);
         let lens = camera.lens.unwrap();
         assert_eq!(packed.globals[6][0], lens.radius.to_bits());
@@ -637,12 +638,41 @@ mod tests {
         assert!(packed.lights.is_empty());
 
         let (scene, camera, options) = crate::proof::surrounded(false, false);
-        let packed = scene.packed(&camera, &options).unwrap();
+        let packed = scene.packed(&camera, &options);
         assert_eq!(packed.globals[4][2], CLAMP | LENS);
         assert_eq!(packed.globals[7][0], NONE);
         let around = row_number(packed.globals[5][3]);
         assert_eq!(packed.details[around][..2], [PICTURE, 1]);
         assert_eq!(packed.pictures.len(), 2, "the holes and the surround");
+    }
+
+    #[test]
+    fn groups_ids_and_what_scatters_are_packed() {
+        let (scene, camera, options) = crate::proof::waxen();
+        let packed = scene.packed(&camera, &options);
+        assert!(packed.scattering && !packed.moving);
+        // The lamp, the window and what is around: a group of its own each.
+        let around = row_number(packed.globals[5][3]);
+        let lamp = packed.lights[0][3];
+        assert_eq!(lamp & ((1 << GROUP) - 1), 0, "still an Omni light");
+        let window = packed.areas.last().unwrap()[3];
+        let mut groups = [lamp >> GROUP, window, packed.details[around + 3][3]];
+        groups.sort_unstable();
+        assert_eq!(groups, [1, 2, 3]);
+        // Every object its own ID, and its material's.
+        let ids = packed.objects.as_chunks::<5>().0.iter().map(|rows| rows[4][3]);
+        let (own, materials): (Vec<u32>, Vec<u32>) = ids.map(|ids| (ids & 0xffff, ids >> 16)).unzip();
+        assert_eq!(
+            own,
+            scene.object_ids()[..own.len()]
+                .iter()
+                .map(|&(id, _)| id)
+                .collect::<Vec<_>>()
+        );
+        assert!(own.is_sorted_by(|a, b| a < b) && materials.is_sorted_by(|a, b| a < b));
+        assert_eq!(materials[0], 1);
+        let (scene, camera, options) = crate::proof::scene();
+        assert!(!scene.packed(&camera, &options).scattering);
     }
 
     #[test]
