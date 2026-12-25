@@ -6,8 +6,8 @@
 //! cargo run --release -p grid4d-raytrace-gpu --example compare -- [scene …] [option …]
 //! ```
 //!
-//! Scenes: `demo`, `studio`, `interior`, `dense`, `pictures` (all when none is
-//! named). Options: `--samples <n>` (16), `--size <w>x<h>` (1280x720),
+//! Scenes: `demo`, `studio`, `interior`, `dense`, `pictures`, `daylight`,
+//! `motion` (all when none is named). Options: `--samples <n>` (16), `--size <w>x<h>` (1280x720),
 //! `--plain` (materials without their pictures), `--vulkan`, `--dx12`,
 //! `--metal` (what Grid4D would choose when none is given), `--economical`
 //! (the card that saves power), `--software` (the system's rasteriser),
@@ -27,7 +27,7 @@ use grid4d_raytrace_gpu::{Choice, GpuRenderer, Rendered};
 #[path = "../../raytrace/examples/shared/scenes.rs"]
 mod scenes;
 
-use scenes::{build, demo, dense, interior, ms, options, pictured, rmse, save, studio};
+use scenes::{build, daylight, demo, dense, interior, motion, ms, options, pictured, rmse, save, studio};
 
 /// The share of pixels whose 8-bit values are more than 2 apart, in percent.
 fn off(a: &Image, b: &Image) -> f64 {
@@ -108,6 +108,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("interior", interior),
         ("dense", dense),
         ("pictures", pictured),
+        ("daylight", daylight),
+        ("motion", motion),
     ] {
         if !names.is_empty() && !names.iter().any(|n| n == name) {
             continue;

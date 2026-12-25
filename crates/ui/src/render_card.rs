@@ -387,9 +387,6 @@ pub fn reason(error: &GpuError) -> String {
             "the graphics card cannot render this yet: {0}",
             &[&tr(match what {
                 Unsupported::Subsurface => key("subsurface scattering"),
-                Unsupported::Environment => key("a Sky or an Environment"),
-                Unsupported::MotionBlur => key("motion blur"),
-                Unsupported::DepthOfField => key("depth of field"),
                 Unsupported::Passes => key("render passes other than Alpha, Depth, Normal and Albedo"),
             })],
         ),

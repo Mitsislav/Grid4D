@@ -14,7 +14,13 @@ use std::{
 use glam::{Vec2, Vec3};
 use grid4d_eval::{EvaluatedEnvironment, PictureSurround, SkyModel, Sun, Surround, sky};
 
-use crate::{Picture, Pictures, sample::in_cone, shade::luminance};
+use crate::{
+    Picture, Pictures,
+    details::Details,
+    pack::{NONE, Row, count as word, row, row_f},
+    sample::in_cap,
+    shade::luminance,
+};
 
 /// The importance table's widest side, in cells (a larger picture is read
 /// in blocks, each cell its block's brightest texel).
@@ -226,6 +232,16 @@ impl EnvironmentLight {
     /// The light coming from `direction` (unit length, world), the sun's
     /// disc included.
     pub(crate) fn radiance(&self, direction: Vec3) -> Vec3 {
+        self.radiance_with(direction, self.sun_at(direction))
+    }
+
+    /// The sun, where `direction` lies in its disc.
+    fn sun_at(&self, direction: Vec3) -> Option<Sun> {
+        self.sun.filter(|sun| direction.dot(sun.direction) >= sun.cos_radius)
+    }
+
+    /// The light from `direction`, with the disc of `sun` if it lies in it.
+    fn radiance_with(&self, direction: Vec3, sun: Option<Sun>) -> Vec3 {
         let around = match &self.source {
             Source::Sky(model) => model.radiance(direction),
             Source::Picture {
@@ -235,29 +251,27 @@ impl EnvironmentLight {
             } => picture.sample(surround.uv(direction)).truncate() * *intensity,
             Source::Uniform(light) => *light,
         };
-        match self.sun {
-            Some(sun) if direction.dot(sun.direction) >= sun.cos_radius => around + sun.radiance,
-            _ => around,
-        }
+        sun.map_or(around, |sun| around + sun.radiance)
     }
 
     /// A direction towards the surround, chosen with `u` (sun or rest), `s`
     /// and `t`; its light and its density per solid angle.
     pub(crate) fn sample(&self, u: f32, s: f32, t: f32) -> Option<(Vec3, Vec3, f32)> {
-        let direction = match self.sun {
-            Some(sun) if u < self.sun_chance => in_cone(sun.direction, sun.cos_radius.acos(), s, t),
-            _ => match &self.table {
-                Some(table) => {
-                    let (uv, _) = table.sample(s, t)?;
-                    self.to_world(sky::equirect_direction(uv))
-                }
-                None => {
-                    // Even over the sphere.
-                    let z = 1.0 - 2.0 * s;
-                    let ring = (1.0 - z * z).max(0.0).sqrt();
-                    Vec3::new(ring * (TAU * t).cos(), z, ring * (TAU * t).sin())
-                }
-            },
+        // The disc is so small that rounding decides at its edge: what was
+        // drawn from it is in it.
+        if let Some(sun) = self.sun.filter(|_| u < self.sun_chance) {
+            let direction = in_cap(sun.direction, sun.cos_radius, s, t);
+            let density = self.density_with(direction, Some(sun));
+            return Some((direction, self.radiance_with(direction, Some(sun)), density));
+        }
+        let direction = if let Some(table) = &self.table {
+            let (uv, _) = table.sample(s, t)?;
+            self.to_world(sky::equirect_direction(uv))
+        } else {
+            // Even over the sphere.
+            let z = 1.0 - 2.0 * s;
+            let ring = (1.0 - z * z).max(0.0).sqrt();
+            Vec3::new(ring * (TAU * t).cos(), z, ring * (TAU * t).sin())
         };
         let density = self.density(direction);
         (density > 0.0 && density.is_finite()).then(|| (direction, self.radiance(direction), density))
@@ -266,10 +280,11 @@ impl EnvironmentLight {
     /// The density per solid angle with which [`Self::sample`] picks
     /// `direction`.
     pub(crate) fn density(&self, direction: Vec3) -> f32 {
-        let sun = match self.sun {
-            Some(sun) if direction.dot(sun.direction) >= sun.cos_radius => self.sun_chance / sun.solid_angle(),
-            _ => 0.0,
-        };
+        self.density_with(direction, self.sun_at(direction))
+    }
+
+    fn density_with(&self, direction: Vec3, sun: Option<Sun>) -> f32 {
+        let sun = sun.map_or(0.0, |sun| self.sun_chance / sun.solid_angle());
         let rest = match &self.table {
             Some(table) => {
                 let uv = sky::equirect_uv(self.to_table(direction));
@@ -299,6 +314,73 @@ impl EnvironmentLight {
             Source::Picture { surround, .. } => surround.to_picture.transpose() * direction,
             Source::Sky(_) | Source::Uniform(_) => direction,
         }
+    }
+}
+
+/// Where a packed surround's light comes from: everywhere the same, a picture,
+/// the sky's formula.
+pub const UNIFORM: u32 = 0;
+pub const PICTURE: u32 = 1;
+pub const SKY: u32 = 2;
+
+impl EnvironmentLight {
+    /// The surround as rows of `details`, and the first of them. `path.wgsl`
+    /// mirrors it:
+    ///
+    /// | Row | |
+    /// |-----|-|
+    /// | 0 | its source ([`UNIFORM`], [`PICTURE`], [`SKY`]), whether the camera sees it, its table's columns (0: no table) and rows |
+    /// | 1 | the rows where the running sums within the table's rows and across them start; the chance to sample the sun, and the density that gives its disc |
+    /// | 2, 3 | towards the sun, the cosine of its radius (2: no sun); its light |
+    /// | 4 … | uniform: its light |
+    /// | 4 … 7 | picture: world directions to its own frame (the columns; with the first, the intensity); its first word, width, height, kind |
+    /// | 4 … 11 | sky: for luminance, x and y the five coefficients and the scale (two rows each); towards the model's sun, the gain; the ground's light |
+    pub(crate) fn pack(&self, details: &mut Details) -> u32 {
+        let (within, across, columns, rows) = self.table.as_ref().map_or((NONE, NONE, 0, 0), |table| {
+            let (within, across) = (details.floats(&table.within), details.floats(&table.across));
+            (within, across, table.columns, table.rows)
+        });
+        let (source, own): (u32, Vec<Row>) = match &self.source {
+            Source::Uniform(light) => (UNIFORM, vec![row(*light, 0)]),
+            Source::Picture {
+                picture,
+                intensity,
+                surround,
+            } => {
+                let turn = surround.to_picture;
+                let own = vec![
+                    row_f(turn.x_axis, *intensity),
+                    row(turn.y_axis, 0),
+                    row(turn.z_axis, 0),
+                    details.picture(picture),
+                ];
+                (PICTURE, own)
+            }
+            Source::Sky(model) => {
+                let (coefficients, scale, sun, ground, gain) = model.shader_values();
+                let mut own: Vec<Row> = coefficients
+                    .iter()
+                    .zip(scale)
+                    .flat_map(|(&[a, b, c, d, e], scale)| [[a, b, c, d], [e, scale, 0.0, 0.0]])
+                    .map(|values| values.map(f32::to_bits))
+                    .collect();
+                own.extend([row_f(sun, gain), row(ground, 0)]);
+                (SKY, own)
+            }
+        };
+        let (towards, cosine, light, density) = self.sun.map_or((Vec3::Y, 2.0, Vec3::ZERO, 0.0), |sun| {
+            let density = self.sun_chance / sun.solid_angle();
+            (sun.direction, sun.cos_radius, sun.radiance, density)
+        });
+        let first = word(details.rows.len());
+        details.rows.extend([
+            [source, u32::from(self.visible), columns, rows],
+            [within, across, self.sun_chance.to_bits(), density.to_bits()],
+            row_f(towards, cosine),
+            row(light, 0),
+        ]);
+        details.rows.extend(own);
+        first
     }
 }
 
@@ -518,6 +600,27 @@ mod tests {
             "{facing} vs {}",
             sun.irradiance
         );
+    }
+
+    /// Rounding must not lose light at the edge of a disc this small.
+    #[test]
+    fn every_direction_drawn_from_the_sun_shows_it() {
+        for elevation in [0.1, 0.8, 1.4] {
+            let sky = Sky {
+                placement: SunPlacement::Angles,
+                elevation,
+                azimuth: 2.0,
+                ..Sky::default()
+            };
+            let light = EnvironmentLight::new(&environment(Surround::Sky(SkyModel::new(&sky, Vec3::Z))), None);
+            let sun = light.sun.unwrap();
+            let mut rng = Rng::new(7, 7, 7, 7);
+            for _ in 0..10_000 {
+                let (direction, seen, density) = light.sample(0.0, rng.next_f32(), rng.next_f32()).unwrap();
+                assert!(seen.y >= sun.radiance.y && density >= light.sun_chance / sun.solid_angle());
+                assert!(direction.dot(sun.direction) > sun.cos_radius - 5e-7);
+            }
+        }
     }
 
     #[test]

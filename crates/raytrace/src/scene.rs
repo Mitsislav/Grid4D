@@ -923,6 +923,28 @@ impl RenderScene {
         ))
     }
 
+    /// At how many moments of the shutter interval the triangles are known (0:
+    /// they stand still).
+    pub(crate) fn moments(&self) -> usize {
+        self.motion.as_ref().map_or(0, |motion| motion.points.len())
+    }
+
+    /// `triangle`'s corners and smoothed normals at each moment; none if it
+    /// stands still.
+    pub(crate) fn moving_triangle(&self, triangle: usize) -> Vec<[[Vec3; 3]; 2]> {
+        let first = triangle * 3;
+        let of = |values: &[Vec3]| <[Vec3; 3]>::try_from(values.get(first..first + 3)?).ok();
+        let Some(motion) = &self.motion else {
+            return Vec::new();
+        };
+        let moments = motion.points.iter().zip(&motion.normals);
+        let moments: Vec<_> = moments.filter_map(|(p, n)| Some([of(p)?, of(n)?])).collect();
+        if moments.windows(2).all(|pair| pair[0] == pair[1]) {
+            return Vec::new();
+        }
+        moments
+    }
+
     /// The objects, each with its triangles.
     pub(crate) fn objects(&self) -> impl Iterator<Item = (&Object, Range<usize>)> {
         let ends = self.objects.iter().skip(1).map(|next| next.first_triangle);
@@ -1044,11 +1066,9 @@ impl RenderScene {
             .is_none_or(|object| object.unlit & (1u64 << bit) == 0)
     }
 
-    /// The area of `triangle`.
-    pub(crate) fn triangle_area(&self, triangle: usize) -> f32 {
-        self.triangles
-            .points()
-            .get(triangle * 3..triangle * 3 + 3)
+    /// The area of `triangle` at `time`.
+    pub(crate) fn triangle_area(&self, triangle: usize, time: f32) -> f32 {
+        self.corner_points(triangle, time)
             .map_or(0.0, |c| (c[1] - c[0]).cross(c[2] - c[0]).length() * 0.5)
     }
 

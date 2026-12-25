@@ -723,6 +723,50 @@ What pictures cost, on the scene of that name:
 - **At most 0.11 % of the pixels** differ from the processor's by more than 2
   levels.
 
+### Surroundings, lens and motion (step 21.4)
+
+Measured on 2026-12-25 with the same command, no other program at work. Two
+scenes joined. **daylight** is studio's things outdoors, under a Sky instead of
+its lights, through a lens with six blades. **motion** is daylight with
+everything but the floor on its way, and the camera too (three moments).
+
+| Scene | Processor | NVIDIA RTX 3050 Laptop | AMD Radeon (built in) |
+|-------|-----------|------------------------|-----------------------|
+| demo | 0.21 s | 0.02 s (11 ×) | 0.07 s (4 ×) |
+| studio | 3.2 s | 0.37 s (9 ×) | 2.6 s (1.5 ×) |
+| interior | 3.9 s | 0.19 s (20 ×) | 1.4 s (3 ×) |
+| dense | 1.6 s | 0.29 s (6 ×) | 1.5 s (1.2 ×) |
+| pictures | 3.5 s | 0.68 s (5 ×) | 4.8 s (0.9 ×) |
+| daylight | 1.7 s | 0.16 s (11 ×) | 1.0 s (2 ×) |
+| motion | 3.2 s | 0.59 s (5 ×) | 3.8 s (0.9 ×) |
+| daylight, 3840 × 2160, 8 samples | 8.4 s | 0.69 s (12 ×) | — |
+| motion, 3840 × 2160, 8 samples | 16 s | 2.2 s (7 ×) | — |
+
+- **The new code costs the old scenes nothing**: with the pixels in their old
+  order, the five scenes of 21.3 took the same time as before it, within the
+  noise of two runs.
+- **Motion** costs the card more (3.6 ×) than the processor (1.8 ×): each
+  triangle that moves is read at two moments from another place of the memory. It
+  is worth another look in 21.7.
+- **The order of the pixels** changed, so that every dispatch gets pixels
+  from all over the picture. The longest dispatch, meant to take 60 ms:
+
+| | From top to bottom | Pieces of 4 096 pixels, mixed |
+|-|--------------------|-------------------------------|
+| motion, NVIDIA | 256 – 342 ms | 105 – 136 ms |
+| daylight, NVIDIA | 122 – 133 ms | 49 – 61 ms |
+| daylight, AMD | 295 ms | 81 – 88 ms |
+| motion, AMD | 249 ms | 129 – 152 ms |
+
+  In a 4K picture with much empty sky the old order could have given the slower
+  card seconds of work at once, and Windows resets a card after two. This
+  was not provoked, only worked out. The price: about 5 % of the time, 15 %
+  for motion on the NVIDIA card. Larger pieces are a little faster there, and
+  worse on the slower card.
+- **DirectX 12** builds each of the two shaders in one and a half to three
+  minutes (NVIDIA, four times in ten and a half minutes with other work beside).
+- **At most 0.02 % of the pixels** of the two new scenes are off.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

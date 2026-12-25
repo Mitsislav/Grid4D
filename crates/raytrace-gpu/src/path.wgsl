@@ -8,6 +8,10 @@
 // How many boxes may wait while a ray crosses the hierarchy: set to what the
 // scene needs before the shader is built.
 const STACK: u32 = 64u;
+// Whether some triangles move while the shutter is open: set likewise. Asked
+// for every triangle a ray is tested against, so scenes where nothing moves
+// get a shader without the question.
+const MOVING: bool = false;
 
 const PI: f32 = 3.14159265358979;
 const TAU: f32 = 6.28318530717959;
@@ -32,7 +36,17 @@ const COAT_F0: f32 = 0.04;
 const SOLID: u32 = 1u;
 const OPAQUE: u32 = 2u;
 const PARTLY: u32 = 4u;
+// The three of them; the bits above are the place in `triangles` where the
+// triangle is at the first moment of the shutter interval, the other moments
+// behind it (0: it stands still).
+const FLAGS: u32 = 7u;
+const MOMENTS: u32 = 4u;
+
+// The render's flags: light after a bounce is capped, rays start on an
+// aperture, each sample has its moment.
 const CLAMP: u32 = 1u;
+const LENS: u32 = 2u;
+const SHUTTER: u32 = 4u;
 
 // A layer's flag, above a bit for each channel with a picture: it is there
 // everywhere.
@@ -72,8 +86,21 @@ struct Globals {
     lights: u32,
     areas: u32,
     entries: u32,
+    // Those the hierarchy leads to.
     triangles: u32,
-    unused: u32,
+    // The row of `details` with what surrounds the scene (NONE: nothing).
+    around: u32,
+    // The aperture: its radius, how far away is sharp, its turn, its blades.
+    aperture: f32,
+    focus: f32,
+    aperture_turn: f32,
+    blades: u32,
+    // The row of `details` with the camera's way (NONE: it stands still), and
+    // at how many moments triangles that move are known.
+    way: u32,
+    moments: u32,
+    unused3: u32,
+    unused4: u32,
     // This dispatch: the pixels of the list from `first` on, how many, and
     // the first and the number of their samples.
     first: u32,
@@ -221,8 +248,9 @@ struct Entry {
 @group(0) @binding(4) var<storage, read> objects: array<Object>;
 // The lights, then the area lights, then the table they are chosen from.
 @group(0) @binding(5) var<storage, read> lamps: array<vec4<u32>>;
-// Layers, cameras, materials and what corners have for them: see
-// `grid4d_raytrace`'s `details.rs`.
+// Layers, cameras, materials and what corners have for them; what surrounds
+// the scene; the camera's way: see `grid4d_raytrace`'s `details.rs`,
+// `environment.rs` and `pack.rs`.
 @group(0) @binding(6) var<storage, read> details: array<vec4<u32>>;
 @group(0) @binding(7) var<storage, read> texels: array<u32>;
 // Per pixel, one part after the other: the sum of its samples' colours, and
@@ -417,11 +445,95 @@ fn in_ball() -> vec3<f32> {
 }
 
 fn in_cone(axis: vec3<f32>, angle: f32, u: f32, v: f32) -> vec3<f32> {
-    let cos_theta = 1.0 - u * (1.0 - cos(angle));
+    return in_cap(axis, cos(angle), u, v);
+}
+
+// A direction whose cosine to `axis` is at least `cos_max`.
+fn in_cap(axis: vec3<f32>, cos_max: f32, u: f32, v: f32) -> vec3<f32> {
+    let cos_theta = 1.0 - u * (1.0 - cos_max);
     let sin_theta = sqrt(max(1.0 - cos_theta * cos_theta, 0.0));
     let phi = TAU * v;
     let f = frame(axis);
     return normalize_or(f.t * (sin_theta * cos(phi)) + f.b * (sin_theta * sin(phi)) + axis * cos_theta, axis);
+}
+
+// The angle of (`x`, `y`), -π to π. The card's own atan2 may be off by a
+// thousandth, which is a texel or more of a large picture; this one is good to
+// the last digits (the polynomial is the one of the Cephes library's atanf).
+fn angle_of(y: f32, x: f32) -> f32 {
+    let along = abs(x);
+    let up = abs(y);
+    let low = min(along, up);
+    let high = max(along, up);
+    if high <= 0.0 {
+        return 0.0;
+    }
+    var t = low / high;
+    var angle = 0.0;
+    if t > 0.41421356 {
+        // Nearer to 45° than to 0°.
+        t = (low - high) / (low + high);
+        angle = PI / 4.0;
+    }
+    let z = t * t;
+    angle += (((0.0805374449538 * z - 0.138776856032) * z + 0.199777106478) * z - 0.333329491539) * z * t + t;
+    if up > along {
+        angle = PI / 2.0 - angle;
+    }
+    if x < 0.0 {
+        angle = PI - angle;
+    }
+    return select(angle, -angle, y < 0.0);
+}
+
+fn arc_cosine(x: f32) -> f32 {
+    return angle_of(sqrt(max((1.0 - x) * (1.0 + x), 0.0)), x);
+}
+
+// ── The shutter ─────────────────────────────────────────────────────────────
+
+// The path's moment: which of the known ones was before it, and how far it is
+// on the way to the next.
+var<private> moment: u32;
+var<private> between: f32;
+
+fn set_moment(time: f32) {
+    if g.moments < 2u {
+        return;
+    }
+    let at = saturate(time) * f32(g.moments - 1u);
+    moment = min(u32(at), g.moments - 2u);
+    between = at - f32(moment);
+}
+
+// Triangle `i` where it is at the path's moment.
+fn triangle_at(i: u32) -> Triangle {
+    var triangle = triangles[i];
+    if MOVING {
+        let first = triangle.flags >> MOMENTS;
+        if first != 0u {
+            let place = first + moment;
+            triangle.a = mix(triangles[place].a, triangles[place + 1u].a, between);
+            triangle.b = mix(triangles[place].b, triangles[place + 1u].b, between);
+            triangle.c = mix(triangles[place].c, triangles[place + 1u].c, between);
+        }
+    }
+    return triangle;
+}
+
+// The smoothed normal of `triangle`, the one with number `i`, where its
+// corners count as `weights` say.
+fn normal_at(i: u32, triangle: Triangle, weights: vec3<f32>) -> vec3<f32> {
+    if MOVING {
+        let first = triangle.flags >> MOMENTS;
+        if first != 0u {
+            let place = first + moment;
+            return mix(normals[place].a, normals[place + 1u].a, between) * weights.x
+                + mix(normals[place].b, normals[place + 1u].b, between) * weights.y
+                + mix(normals[place].c, normals[place + 1u].c, between) * weights.z;
+        }
+    }
+    return normals[i].a * weights.x + normals[i].b * weights.y + normals[i].c * weights.z;
 }
 
 // ── Rays ────────────────────────────────────────────────────────────────────
@@ -474,6 +586,15 @@ fn ray_triangle(origin: vec3<f32>, dir: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c
     return dot(e2, q) * inverse;
 }
 
+// How far along the ray triangle `i` is met, or -1.
+fn met_at(i: u32, origin: vec3<f32>, dir: vec3<f32>) -> f32 {
+    if MOVING {
+        let now = triangle_at(i);
+        return ray_triangle(origin, dir, now.a, now.b, now.c);
+    }
+    return ray_triangle(origin, dir, triangles[i].a, triangles[i].b, triangles[i].c);
+}
+
 // A little past `t`: where a ray enters a box is rounded too.
 fn past(t: f32) -> f32 {
     return t * (1.0 + 1e-5) + 1e-12;
@@ -521,10 +642,10 @@ fn walk_to_nearest(origin: vec3<f32>, dir: vec3<f32>, best: ptr<function, Found>
         while left != 0u {
             let i = first + firstTrailingBit(left);
             left &= left - 1u;
-            let t = ray_triangle(origin, dir, triangles[i].a, triangles[i].b, triangles[i].c);
+            let t = met_at(i, origin, dir);
             if t >= 0.0 && t <= found.t {
                 let face = triangles[i].face;
-                let flags = triangles[i].flags;
+                let flags = triangles[i].flags & FLAGS;
                 // Equal distances go to the lower number, whatever the order
                 // the boxes were visited in.
                 if (t < found.t || face < found.face) && flags != 0u {
@@ -595,7 +716,7 @@ fn closest(origin: vec3<f32>, dir: vec3<f32>) -> Found {
         if asked.triangle == NONE {
             break;
         }
-        let triangle = triangles[asked.triangle];
+        let triangle = triangle_at(asked.triangle);
         if shown_at(objects[triangle.object], triangle, origin + dir * asked.t).there {
             best = asked;
         }
@@ -628,11 +749,11 @@ fn walk_to_any(origin: vec3<f32>, dir: vec3<f32>, reach: f32, stops: u32, link: 
         while left != 0u {
             let i = first + firstTrailingBit(left);
             left &= left - 1u;
-            let t = ray_triangle(origin, dir, triangles[i].a, triangles[i].b, triangles[i].c);
+            let t = met_at(i, origin, dir);
             if t < 0.0 || t >= reach {
                 continue;
             }
-            let flags = triangles[i].flags;
+            let flags = triangles[i].flags & FLAGS;
             if flags == 0u || !lit_by(triangles[i].object, link) {
                 continue;
             }
@@ -1034,7 +1155,7 @@ fn bent(object: Object, triangle: Triangle, position: vec3<f32>, shown: Shown, n
 
 // The light a triangle gives off at `position`.
 fn emission_at(index: u32, position: vec3<f32>) -> vec3<f32> {
-    let triangle = triangles[index];
+    let triangle = triangle_at(index);
     let object = objects[triangle.object];
     if object.layer_count == 0u {
         return object.emission;
@@ -1061,7 +1182,7 @@ fn transmittance(origin: vec3<f32>, dir: vec3<f32>, reach: f32, through_glass: b
             return vec3<f32>(0.0);
         }
         let position = origin + dir * met.t;
-        let triangle = triangles[met.triangle];
+        let triangle = triangle_at(met.triangle);
         let object = objects[triangle.object];
         var surface = plain(object);
         if object.layer_count > 0u {
@@ -1107,23 +1228,19 @@ fn intersect(origin: vec3<f32>, dir: vec3<f32>) -> Hit {
         return hit;
     }
     let position = origin + dir * found.t;
-    let triangle = triangles[found.triangle];
+    let triangle = triangle_at(found.triangle);
     let object = objects[triangle.object];
     if object.layer_count > 0u {
         hit.shown = shown_at(object, triangle, position);
     }
     let weights = weights_of(triangle, position);
-    let corner = normals[found.triangle];
     hit.object = triangle.object;
     hit.position = position;
     hit.geometric = normalize_or(
         cross(triangle.b - triangle.a, triangle.c - triangle.a),
         vec3<f32>(0.0, 1.0, 0.0),
     );
-    hit.shading = normalize_or(
-        corner.a * weights.x + corner.b * weights.y + corner.c * weights.z,
-        hit.geometric,
-    );
+    hit.shading = normalize_or(normal_at(found.triangle, triangle, weights), hit.geometric);
     return hit;
 }
 
@@ -1568,6 +1685,200 @@ fn choose_light(u: f32) -> Entry {
     return entry_of(min(low, g.entries - 1u));
 }
 
+// ── What surrounds the scene: `environment.rs` and `grid4d_eval`'s `sky.rs` ──
+
+const AROUND_PICTURE: u32 = 1u;
+const AROUND_SKY: u32 = 2u;
+
+fn in_sun(dir: vec3<f32>) -> bool {
+    let sun = bitcast<vec4<f32>>(details[g.around + 2u]);
+    return dot(dir, sun.xyz) >= sun.w;
+}
+
+// A world direction in the frame of the picture around, and back.
+fn to_picture(dir: vec3<f32>) -> vec3<f32> {
+    if details[g.around].x != AROUND_PICTURE {
+        return dir;
+    }
+    return row3(g.around + 4u) * dir.x + row3(g.around + 5u) * dir.y + row3(g.around + 6u) * dir.z;
+}
+
+fn from_picture(dir: vec3<f32>) -> vec3<f32> {
+    if details[g.around].x != AROUND_PICTURE {
+        return dir;
+    }
+    return vec3<f32>(dot(row3(g.around + 4u), dir), dot(row3(g.around + 5u), dir), dot(row3(g.around + 6u), dir));
+}
+
+// Where a picture of everything around shows `dir`: the middle is along -Z, u
+// goes towards +X, v from straight up to straight down.
+fn equirect(dir: vec3<f32>) -> vec2<f32> {
+    let u = angle_of(dir.x, -dir.z) / TAU + 0.5;
+    return vec2<f32>(u - floor(u), arc_cosine(clamp(dir.y, -1.0, 1.0)) / PI);
+}
+
+// The sky's formula (Preetham and others, 1999) for one of luminance, x and
+// y: `from_sun` is the angle from the sun, `cosine` its cosine.
+fn perez(row: u32, height: f32, from_sun: f32, cosine: f32) -> f32 {
+    let c = bitcast<vec4<f32>>(details[row]);
+    let rest = bitcast<vec4<f32>>(details[row + 1u]);
+    return rest.y * (1.0 + c.x * exp(c.y / max(height, 0.01)))
+        * (1.0 + c.z * exp(c.w * from_sun) + rest.x * cosine * cosine);
+}
+
+fn sky_light(dir: vec3<f32>) -> vec3<f32> {
+    let row = g.around + 4u;
+    if dir.y <= 0.0 {
+        return row3(row + 7u);
+    }
+    let sun = bitcast<vec4<f32>>(details[row + 6u]);
+    let cosine = clamp(dot(dir, sun.xyz), -1.0, 1.0);
+    let from_sun = arc_cosine(cosine);
+    let luminance = perez(row, dir.y, from_sun, cosine);
+    let x = perez(row + 2u, dir.y, from_sun, cosine);
+    let y = perez(row + 4u, dir.y, from_sun, cosine);
+    if y <= 1e-6 || luminance <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    // CIE xyY to linear sRGB.
+    let big_x = x / y * luminance;
+    let big_z = (1.0 - x - y) / y * luminance;
+    let color = vec3<f32>(
+        3.2406 * big_x - 1.5372 * luminance - 0.4986 * big_z,
+        -0.9689 * big_x + 1.8758 * luminance + 0.0415 * big_z,
+        0.0557 * big_x - 0.2040 * luminance + 1.0570 * big_z,
+    );
+    return max(color, vec3<f32>(0.0)) * sun.w;
+}
+
+// The light from `dir`, with the sun's if it is `sunny` there.
+fn light_around(dir: vec3<f32>, sunny: bool) -> vec3<f32> {
+    let source = details[g.around].x;
+    var light: vec3<f32>;
+    if source == AROUND_SKY {
+        light = sky_light(dir);
+    } else if source == AROUND_PICTURE {
+        let picture = details[g.around + 7u];
+        let slot = Slot(
+            vec2<f32>(1.0), vec2<f32>(0.0), 0.0, 1.0, 1.0, 0u,
+            picture.x, picture.y, picture.z, picture.w,
+        );
+        light = sampled(slot, equirect(to_picture(dir))).rgb * bitcast<f32>(details[g.around + 4u].w);
+    } else {
+        light = row3(g.around + 4u);
+    }
+    if sunny {
+        light += row3(g.around + 3u);
+    }
+    return light;
+}
+
+// Number `index` of the running sums that start at `row`, four to a row.
+fn sum_of(row: u32, index: u32) -> f32 {
+    return bitcast<f32>(details[row + (index >> 2u)][index & 3u]);
+}
+
+// The chance per unit of the picture that a cell of the table is chosen.
+fn cell_density(column: u32, line: u32) -> f32 {
+    let size = details[g.around].zw;
+    let sums = details[g.around + 1u].xy;
+    let at = line * (size.x + 1u) + column;
+    return (sum_of(sums.x, at + 1u) - sum_of(sums.x, at)) / sum_of(sums.y, size.y) * f32(size.x) * f32(size.y);
+}
+
+// The density per solid angle with which `sample_around` picks `dir`.
+fn density_around(dir: vec3<f32>, sunny: bool) -> f32 {
+    let chances = bitcast<vec2<f32>>(details[g.around + 1u].zw);
+    let size = details[g.around].zw;
+    var rest = 1.0 / (4.0 * PI);
+    if size.x > 0u {
+        let at = equirect(to_picture(dir));
+        let sine = sin(at.y * PI);
+        rest = 0.0;
+        if sine > 1e-6 {
+            let cell = min(vec2<u32>(clamp(at, vec2<f32>(0.0), vec2<f32>(0.999999)) * vec2<f32>(size)), size - 1u);
+            rest = cell_density(cell.x, cell.y) / (2.0 * PI * PI * sine);
+        }
+    }
+    return select(0.0, chances.y, sunny) + (1.0 - chances.x) * rest;
+}
+
+struct Picked {
+    index: u32,
+    // 0 to 1; below 0: no interval has any width.
+    within: f32,
+}
+
+// The one of `count` intervals between the running sums from number `start`
+// on that a share `u` of the whole falls in, and where in it.
+fn pick(row: u32, start: u32, count: u32, u: f32) -> Picked {
+    let wanted = u * sum_of(row, start + count);
+    var low = 0u;
+    var high = count + 1u;
+    while low < high {
+        let middle = (low + high) / 2u;
+        if sum_of(row, start + middle) <= wanted {
+            low = middle + 1u;
+        } else {
+            high = middle;
+        }
+    }
+    var index = clamp(low, 1u, count) - 1u;
+    while index > 0u && sum_of(row, start + index + 1u) <= sum_of(row, start + index) {
+        index--;
+    }
+    let a = sum_of(row, start + index);
+    let b = sum_of(row, start + index + 1u);
+    if b <= a {
+        return Picked(index, -1.0);
+    }
+    return Picked(index, clamp((wanted - a) / (b - a), 0.0, 0.999999));
+}
+
+struct Around {
+    dir: vec3<f32>,
+    // 0: none was found.
+    density: f32,
+    light: vec3<f32>,
+}
+
+// A direction to what surrounds the scene, more often where it is bright.
+fn sample_around() -> Around {
+    let u = random();
+    let s = random();
+    let t = random();
+    var chosen: Around;
+    let sunny = u < bitcast<f32>(details[g.around + 1u].z);
+    let size = details[g.around].zw;
+    if sunny {
+        let sun = bitcast<vec4<f32>>(details[g.around + 2u]);
+        chosen.dir = in_cap(sun.xyz, sun.w, s, t);
+    } else if size.x > 0u {
+        let sums = details[g.around + 1u].xy;
+        let line = pick(sums.y, 0u, size.y, s);
+        if line.within < 0.0 {
+            return chosen;
+        }
+        let column = pick(sums.x, line.index * (size.x + 1u), size.x, t);
+        if column.within < 0.0 {
+            return chosen;
+        }
+        let phi = ((f32(column.index) + column.within) / f32(size.x) - 0.5) * TAU;
+        let theta = (f32(line.index) + line.within) / f32(size.y) * PI;
+        chosen.dir = from_picture(vec3<f32>(sin(phi) * sin(theta), cos(theta), -cos(phi) * sin(theta)));
+    } else {
+        let z = 1.0 - 2.0 * s;
+        let ring = sqrt(max(1.0 - z * z, 0.0));
+        chosen.dir = vec3<f32>(ring * cos(TAU * t), z, ring * sin(TAU * t));
+    }
+    // The sun's disc is so small that rounding decides at its edge: what was
+    // drawn from it is in it.
+    let lit = sunny || in_sun(chosen.dir);
+    chosen.density = density_around(chosen.dir, lit);
+    chosen.light = light_around(chosen.dir, lit);
+    return chosen;
+}
+
 // ── Paths: `trace.rs` ───────────────────────────────────────────────────────
 
 struct Path {
@@ -1632,7 +1943,7 @@ fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
         if entry.index == at.triangle {
             return nothing;
         }
-        let triangle = triangles[entry.index];
+        let triangle = triangle_at(entry.index);
         let normal = cross(triangle.b - triangle.a, triangle.c - triangle.a);
         let area = length(normal) * 0.5;
         if area <= TINY {
@@ -1702,8 +2013,32 @@ fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
     return reflected * emitted * passed * (weight / (PI * density));
 }
 
-// The light that reaches `at` straight from the lights, reflected towards the
-// path.
+// One sample of the light that what surrounds the scene sends to `at` and that
+// it reflects, weighed likewise.
+fn sample_surround(at: At, m: Material) -> vec3<f32> {
+    let nothing = vec3<f32>(0.0);
+    let chosen = sample_around();
+    if !(chosen.density > 0.0 && chosen.density < FAR) {
+        return nothing;
+    }
+    if dot(chosen.dir, at.geometric) <= 0.0 || largest(chosen.light) <= 0.0 {
+        return nothing;
+    }
+    let reflected = reflected_light(m, at.n, at.v, chosen.dir);
+    if largest(reflected) <= 0.0 {
+        return nothing;
+    }
+    // Glass stops it: refracted paths bring its light.
+    let passed = transmittance(at.lifted, chosen.dir, FAR, false, NONE);
+    if largest(passed) <= 0.0 {
+        return nothing;
+    }
+    let weight = power_heuristic(chosen.density, bounce_density(m, at.n, at.v, chosen.dir, at.entering));
+    return reflected * chosen.light * passed * (weight / (PI * chosen.density));
+}
+
+// The light that reaches `at` straight from the lights and from all round,
+// reflected towards the path.
 fn light_at(at: At, m: Material, throughput: vec3<f32>, depth: u32) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < g.lights; i++) {
@@ -1727,6 +2062,9 @@ fn light_at(at: At, m: Material, throughput: vec3<f32>, depth: u32) -> vec3<f32>
     }
     if g.entries > 0u {
         sum += capped(throughput * sample_surface_lights(at, m), depth);
+    }
+    if g.around != NONE {
+        sum += capped(throughput * sample_surround(at, m), depth);
     }
     return sum;
 }
@@ -1771,7 +2109,7 @@ fn area_seen(path: Path, reach: f32) -> vec4<f32> {
 // Follows the path to the next surface, gathers the light there and turns it
 // where the surface sends it.
 fn step(path: ptr<function, Path>) -> u32 {
-    let sampling = g.entries > 0u;
+    let sampling = g.entries > 0u || g.around != NONE;
     let depth = (*path).depth;
     // The ray past the last bounce, for light that was also sampled directly.
     let completing = depth > g.bounces;
@@ -1792,7 +2130,19 @@ fn step(path: ptr<function, Path>) -> u32 {
         }
     }
     if hit.triangle == NONE {
-        return select(ENDED, MISSED, depth == 0u);
+        if g.around == NONE {
+            return select(ENDED, MISSED, depth == 0u);
+        }
+        if depth == 0u && details[g.around].y == 0u {
+            return MISSED;
+        }
+        let sunny = in_sun(dir);
+        var weight = 1.0;
+        if (*path).density >= 0.0 {
+            weight = power_heuristic((*path).density, density_around(dir, sunny));
+        }
+        (*path).radiance += capped((*path).throughput * light_around(dir, sunny) * weight, depth);
+        return ENDED;
     }
     let object = objects[hit.object];
     let v = -dir;
@@ -1809,7 +2159,7 @@ fn step(path: ptr<function, Path>) -> u32 {
     }
     var surface = plain(object);
     if object.layer_count > 0u {
-        let triangle = triangles[hit.triangle];
+        let triangle = triangle_at(hit.triangle);
         surface = surface_of(object, triangle, hit.position, hit.shown, SURFACE);
         if (hit.shown.channels & (NORMAL | BUMP)) != 0u {
             let n = bent(object, triangle, hit.position, hit.shown, at.n);
@@ -1819,14 +2169,14 @@ fn step(path: ptr<function, Path>) -> u32 {
         }
     }
     if depth == 0u {
-        first_place = vec4<f32>(dot(hit.position - g.eye, g.forward), at.n);
+        first_place = vec4<f32>(dot(hit.position - view.eye, view.forward), at.n);
         first_color = vec4<f32>(surface.color, 1.0);
     }
     if largest(surface.emission) > 0.0 {
         var weight = 1.0;
         if (*path).density >= 0.0 {
             // The density with which direct sampling picks this point.
-            let triangle = triangles[hit.triangle];
+            let triangle = triangle_at(hit.triangle);
             let area = length(cross(triangle.b - triangle.a, triangle.c - triangle.a)) * 0.5;
             let cosine = abs(dot(at.geometric, v));
             var density = 0.0;
@@ -1877,6 +2227,71 @@ fn step(path: ptr<function, Path>) -> u32 {
     return select(ENDED, GOES_ON, depth < g.bounces + select(0u, 1u, sampling));
 }
 
+// Where the camera is at the path's moment, and which way it looks.
+struct View {
+    eye: vec3<f32>,
+    right: vec3<f32>,
+    up: vec3<f32>,
+    forward: vec3<f32>,
+}
+
+var<private> view: View;
+
+// The camera at `time` (0 to 1 over the shutter interval): straight from one
+// place to the other, turning evenly.
+fn view_at(time: f32) -> View {
+    if g.way == NONE {
+        return View(g.eye, g.right, g.up, g.forward);
+    }
+    let from_place = bitcast<vec4<f32>>(details[g.way]);
+    let to_place = bitcast<vec4<f32>>(details[g.way + 1u]);
+    let from_turn = bitcast<vec4<f32>>(details[g.way + 2u]);
+    let to_turn = bitcast<vec4<f32>>(details[g.way + 3u]);
+    let angle = bitcast<f32>(details[g.way + 4u].x);
+    var q = mix(from_turn, to_turn, time);
+    if angle > 0.0 {
+        q = from_turn * sin(angle * (1.0 - time)) + to_turn * sin(angle * time);
+    }
+    q = normalize(q);
+    // The scale along X: negative in a mirrored camera.
+    let place = mix(from_place, to_place, time);
+    let side = select(1.0, -1.0, place.w < 0.0);
+    return View(
+        place.xyz,
+        side * vec3<f32>(
+            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+            2.0 * (q.x * q.y + q.z * q.w),
+            2.0 * (q.x * q.z - q.y * q.w),
+        ),
+        vec3<f32>(
+            2.0 * (q.x * q.y - q.z * q.w),
+            1.0 - 2.0 * (q.x * q.x + q.z * q.z),
+            2.0 * (q.y * q.z + q.x * q.w),
+        ),
+        -vec3<f32>(
+            2.0 * (q.x * q.z + q.y * q.w),
+            2.0 * (q.y * q.z - q.x * q.w),
+            1.0 - 2.0 * (q.x * q.x + q.y * q.y),
+        ),
+    );
+}
+
+// A point of the aperture, round or with blades.
+fn aperture_point(u: f32, v: f32) -> vec2<f32> {
+    if g.blades < 3u {
+        let r = sqrt(u) * g.aperture;
+        return vec2<f32>(r * cos(TAU * v), r * sin(TAU * v));
+    }
+    // In one of the triangles between the middle and an edge.
+    let n = f32(g.blades);
+    let scaled = min(u * n, n - 1e-3);
+    let k = floor(scaled);
+    let a0 = g.aperture_turn + TAU * k / n;
+    let a1 = a0 + TAU / n;
+    let s = sqrt(scaled - k);
+    return (vec2<f32>(cos(a0), sin(a0)) * (s * (1.0 - v)) + vec2<f32>(cos(a1), sin(a1)) * (s * v)) * g.aperture;
+}
+
 // The camera's ray for sample `index` of a pixel.
 fn begin(pixel: vec2<u32>, index: u32) -> Path {
     seed_random(pixel.x, pixel.y, index);
@@ -1885,17 +2300,36 @@ fn begin(pixel: vec2<u32>, index: u32) -> Path {
     let v = random();
     let x = (f32(pixel.x) + u) / size.x * 2.0 - 1.0;
     let y = 1.0 - (f32(pixel.y) + v) / size.y * 2.0;
-    let across = g.right * (x * g.reach * (size.x / size.y)) + g.up * (y * g.reach);
+    // Drawn only where they matter: a picture without them stays the same.
+    var time = 0.0;
+    if (g.flags & SHUTTER) != 0u {
+        time = random();
+        set_moment(time);
+    }
+    view = view_at(time);
+    var on_lens = vec2<f32>(0.0);
+    if (g.flags & LENS) != 0u {
+        let s = random();
+        let t = random();
+        on_lens = aperture_point(s, t);
+    }
+    let across = view.right * (x * g.reach * (size.x / size.y)) + view.up * (y * g.reach);
     var path: Path;
     path.density = -1.0;
     path.throughput = vec3<f32>(1.0);
     path.left = NONE;
     if g.parallel != 0u {
-        path.origin = g.eye + across;
-        path.dir = g.forward;
-    } else {
-        path.origin = g.eye;
-        path.dir = normalize_or(g.forward + across, g.forward);
+        path.origin = view.eye + across;
+        path.dir = view.forward;
+        return path;
+    }
+    path.origin = view.eye;
+    path.dir = normalize_or(view.forward + across, view.forward);
+    if (g.flags & LENS) != 0u {
+        // Towards its point of the plane that is sharp.
+        let sharp = view.eye + path.dir * (g.focus / dot(path.dir, view.forward));
+        path.origin = view.eye + view.right * on_lens.x + view.up * on_lens.y;
+        path.dir = normalize_or(sharp - path.origin, path.dir);
     }
     return path;
 }

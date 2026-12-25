@@ -1838,11 +1838,16 @@ pub(crate) mod tests {
     }
 
     fn document_by(cards: Cards, doc: &Document, pictures: &Pictures) -> (Vec<Image>, Renders) {
+        seen_by(None, cards, doc, pictures)
+    }
+
+    /// The same through the camera object `camera`.
+    fn seen_by(camera: Option<NodeId>, cards: Cards, doc: &Document, pictures: &Pictures) -> (Vec<Image>, Renders) {
         let mut renders = Renders {
             cards,
             ..Renders::default()
         };
-        renders.start(doc, pictures.clone(), &OrbitCamera::default(), None, None, None);
+        renders.start(doc, pictures.clone(), &OrbitCamera::default(), camera, None, None);
         let job = renders.job.as_ref().unwrap();
         let (control, total) = (Arc::clone(&job.control), job.total);
         let finished = wait(&mut renders);
@@ -1945,6 +1950,57 @@ pub(crate) mod tests {
             println!("{by:?}: {apart:?}");
             assert!(got.passes.len() >= 3 && apart.is_rounding(), "{apart:?}");
         }
+    }
+
+    /// A Sky, the lens and the shutter of a camera object that moves, and an
+    /// object that passes by.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn a_real_card_renders_outdoors_through_a_moving_camera() {
+        let mut doc = Document::with_demo_scene();
+        small(&mut doc, 32);
+        (doc.render.width, doc.render.height) = (320, 180);
+        doc.render.motion_blur = true;
+        doc.render.frames = grid4d_scene::FrameRange::Manual { from: 0, to: 1 };
+        doc.scene.insert(grid4d_scene::Node::new(
+            "Sky",
+            ObjectKind::Sky(grid4d_scene::Sky::default()),
+        ));
+        let key = |time, value| grid4d_scene::Key {
+            interpolation: grid4d_scene::Interpolation::Linear,
+            ..grid4d_scene::Key::new(time, value)
+        };
+        let across = |from, to| grid4d_scene::Track {
+            param: grid4d_scene::Param::Position(grid4d_scene::Axis::X),
+            curve: grid4d_scene::Curve::from_keys([key(-10.0, from), key(10.0, to)]),
+        };
+        let cube = doc.scene.iter().find(|(_, node)| node.data.name == "Cube").unwrap().0;
+        doc.scene.get_mut(cube).unwrap().data.tracks.push(across(-200.0, 200.0));
+        let lens = Lens {
+            depth_of_field: true,
+            focus_distance: 700.0,
+            f_stop: 0.4,
+            blades: 5,
+            ..Lens::default()
+        };
+        let mut camera = grid4d_scene::Node::new("Camera", ObjectKind::Camera { fov_y_deg: 40.0, lens })
+            .with_transform(grid4d_scene::Transform::from_position(glam::Vec3::new(
+                0.0, 150.0, 900.0,
+            )));
+        camera.data.tracks.push(across(-20.0, 60.0));
+        let camera = doc.scene.insert(camera);
+        let pictures = Pictures::new();
+        let (expected, _) = seen_by(Some(camera), Cards::default(), &doc, &pictures);
+        let (got, renders) = seen_by(Some(camera), Cards::of_this_machine(), &doc, &pictures);
+        let by = &renders.history()[0].by;
+        assert!(matches!(by, Some(RenderedBy::Card(_))), "{by:?}");
+        assert_eq!((got.len(), expected.len()), (2, 2));
+        for (got, expected) in got.iter().zip(&expected) {
+            let apart = grid4d_raytrace::proof::Apart::of(got, expected);
+            println!("{by:?}: {apart:?}");
+            assert!(apart.is_rounding(), "{apart:?}");
+        }
+        assert!(got[0] != got[1], "things have moved");
     }
 
     #[test]

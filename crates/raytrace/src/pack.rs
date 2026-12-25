@@ -9,17 +9,20 @@
 
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use grid4d_geom::BvhNode;
 use grid4d_scene::{AreaShape, Falloff, LightShadow, LightType};
 
-pub use crate::details::{EVERYWHERE, GREY, HALF, LINEAR, MATERIAL_ROWS, PARALLEL, SRGB, VALUE_ROWS};
 use crate::{
     CameraProjection, Picture, RenderCamera, RenderOptions, RenderScene,
     details::{Details, Look},
     lights::Entry,
     scene::{Light, Surface},
     trace::automatic_light,
+};
+pub use crate::{
+    details::{EVERYWHERE, GREY, HALF, LINEAR, MATERIAL_ROWS, PARALLEL, SRGB, VALUE_ROWS},
+    environment::{PICTURE, SKY, UNIFORM},
 };
 
 /// Four 32-bit words; floats as their bits.
@@ -33,12 +36,6 @@ pub const NONE: u32 = u32::MAX;
 pub enum Unsupported {
     /// Light scattering inside a material.
     Subsurface,
-    /// A Sky or an Environment.
-    Environment,
-    /// Objects or a camera that move while the shutter is open.
-    MotionBlur,
-    /// A lens with an aperture.
-    DepthOfField,
     /// Render passes that split the light, or name objects and materials.
     Passes,
 }
@@ -53,10 +50,14 @@ pub struct Packed {
     /// triangles), its highest corner and 0.
     pub nodes: Vec<Row>,
     /// 3 rows each: the corners, with the triangle's number in the scene, its
-    /// object and its [`SOLID`] / [`OPAQUE`] / [`PARTLY`] flags.
+    /// object and its [`SOLID`] / [`OPAQUE`] / [`PARTLY`] flags. After all of
+    /// them, those that move once more for each moment of the shutter
+    /// interval; the flags, from bit [`MOMENTS`] on, say where the first is.
     pub triangles: Vec<Row>,
-    /// 3 rows each: the corners' smoothed normals; with the first, the
-    /// chance that the triangle is chosen as a light.
+    /// Some of them move: the shader must look for where they are.
+    pub moving: bool,
+    /// 3 rows each, in the triangles' places: the corners' smoothed normals;
+    /// with the first, the chance that the triangle is chosen as a light.
     pub normals: Vec<Row>,
     /// 5 rows each: colour, roughness; emission, metallic; specular,
     /// transmission, index of refraction, clear coat; the coat's roughness,
@@ -64,11 +65,11 @@ pub struct Packed {
     /// one that does not look the same all over, the row of its top layer in
     /// [`Self::details`], how many it has, and its first triangle in the scene.
     pub objects: Vec<Row>,
-    /// Layers, their materials and what corners have for them, found by row
-    /// numbers.
+    /// Layers, their materials and what corners have for them; what surrounds
+    /// the scene; where a moving camera goes: found by row numbers.
     pub details: Vec<Row>,
-    /// The pictures the materials read. Their texels follow each other in one
-    /// table of 32-bit words.
+    /// The pictures the materials and the surround read. Their texels follow
+    /// each other in one table of 32-bit words.
     pub pictures: Vec<Arc<Picture>>,
     /// 4 rows each: position, type; direction, shadow (0 none, 1 hard,
     /// 2 soft); colour, link; the cone's cosines (outer, inner), radius,
@@ -85,7 +86,7 @@ pub struct Packed {
 }
 
 /// The rows of [`Packed::globals`].
-pub const GLOBAL_ROWS: usize = 6;
+pub const GLOBAL_ROWS: usize = 8;
 
 /// Triangle and object flags: the surface is there, at least at some points
 /// (0: it is cut out everywhere).
@@ -94,6 +95,9 @@ pub const SOLID: u32 = 1;
 pub const OPAQUE: u32 = 2;
 /// The surface is there at some points and cut out at others.
 pub const PARTLY: u32 = 4;
+/// The first bit of the place of a triangle's first moment (0: it stands
+/// still).
+pub const MOMENTS: u32 = 4;
 
 /// Set where a box leads to triangles: 3 bits for how many (less one) and 28
 /// for the first follow.
@@ -103,12 +107,16 @@ const LEAF_TRIANGLES: u32 = 8;
 
 /// Render flags (in the globals): light after a bounce is capped.
 pub const CLAMP: u32 = 1;
+/// Rays start at a point of an aperture.
+pub const LENS: u32 = 2;
+/// Each sample has its moment of the shutter interval.
+pub const SHUTTER: u32 = 4;
 
 pub(crate) fn row(v: Vec3, w: u32) -> Row {
     [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), w]
 }
 
-fn row_f(v: Vec3, w: f32) -> Row {
+pub(crate) fn row_f(v: Vec3, w: f32) -> Row {
     row(v, w.to_bits())
 }
 
@@ -123,15 +131,6 @@ impl RenderScene {
     ///
     /// What the render uses that has no packed form yet.
     pub fn packed(&self, camera: &RenderCamera, options: &RenderOptions) -> Result<Packed, Unsupported> {
-        if self.is_moving() || camera.end.is_some() {
-            return Err(Unsupported::MotionBlur);
-        }
-        if camera.lens.is_some() {
-            return Err(Unsupported::DepthOfField);
-        }
-        if self.environment().is_some() {
-            return Err(Unsupported::Environment);
-        }
         let mut packed = Packed::default();
         let mut flags = Vec::new();
         let mut details = Details::default();
@@ -140,11 +139,13 @@ impl RenderScene {
             packed.objects.extend(pack_object(&look, object.unlit, triangles.start));
             flags.push(look.flags);
         }
+        let around = self.environment().map_or(NONE, |around| around.pack(&mut details));
+        let way = pack_way(camera, &mut details);
         packed.details = details.rows;
         packed.pictures = details.pictures;
         self.pack_triangles(&mut packed, &flags, options);
         self.pack_lights(&mut packed, camera, options);
-        packed.globals = self.pack_globals(&packed, camera, options);
+        packed.globals = self.pack_globals(&packed, camera, options, around, way);
         Ok(packed)
     }
 
@@ -173,6 +174,7 @@ impl RenderScene {
             packed.normals.push(row(normals[1], 0));
             packed.normals.push(row(normals[2], 0));
         }
+        self.pack_moments(packed);
         for (entry, cumulative) in table.entries() {
             let (kind, index) = match entry {
                 Entry::Triangle(t) => (
@@ -190,9 +192,36 @@ impl RenderScene {
         (packed.nodes, packed.stack) = pack_nodes(bvh.nodes());
     }
 
+    /// Adds where the triangles that move are at each moment. One that is
+    /// nowhere there stays out.
+    fn pack_moments(&self, packed: &mut Packed) {
+        if !self.is_moving() {
+            return;
+        }
+        for place in 0..packed.triangles.len() / 3 {
+            let [first, _, last] = [0, 1, 2].map(|i| packed.triangles[place * 3 + i][3]);
+            if last == 0 {
+                continue;
+            }
+            let moments = self.moving_triangle(usize::try_from(first).unwrap_or(usize::MAX));
+            if moments.is_empty() {
+                continue;
+            }
+            // Beyond what the bits can count, the table is too large for any
+            // card, and the renderer says so.
+            let start = count(packed.triangles.len() / 3).min(u32::MAX >> MOMENTS);
+            packed.triangles[place * 3 + 2][3] = last | (start << MOMENTS);
+            for [corners, normals] in moments {
+                packed.triangles.extend(corners.map(|p| row(p, 0)));
+                packed.normals.extend(normals.map(|n| row(n, 0)));
+            }
+            packed.moving = true;
+        }
+    }
+
     fn pack_lights(&self, packed: &mut Packed, camera: &RenderCamera, options: &RenderOptions) {
         let automatic = [automatic_light(camera)];
-        let lights = if self.lights().is_empty() && options.auto_light {
+        let lights = if self.lights().is_empty() && options.auto_light && self.environment().is_none() {
             &automatic[..]
         } else {
             self.lights()
@@ -224,32 +253,85 @@ impl RenderScene {
         }
     }
 
-    fn pack_globals(&self, packed: &Packed, camera: &RenderCamera, options: &RenderOptions) -> [Row; GLOBAL_ROWS] {
+    /// `around`, `way`: the rows of the surround and of the camera's way.
+    fn pack_globals(
+        &self,
+        packed: &Packed,
+        camera: &RenderCamera,
+        options: &RenderOptions,
+        around: u32,
+        way: u32,
+    ) -> [Row; GLOBAL_ROWS] {
         let (width, height) = options.size();
         let (origin, right, up, forward) = camera.frame();
         let (reach, parallel) = match camera.projection {
             CameraProjection::Perspective { fov_y } => ((fov_y * 0.5).tan(), 0),
             CameraProjection::Parallel { half_height } => (half_height, 1),
         };
+        let mut flags = 0;
+        for (flag, wanted) in [
+            (CLAMP, options.clamp_indirect),
+            (LENS, camera.lens.is_some()),
+            (SHUTTER, self.is_moving() || camera.end.is_some()),
+        ] {
+            if wanted {
+                flags |= flag;
+            }
+        }
+        let lens = camera.lens.map_or([0; 4], |lens| {
+            [
+                lens.radius.to_bits(),
+                lens.focus_distance.to_bits(),
+                lens.rotation.to_bits(),
+                lens.blades,
+            ]
+        });
         [
             row(origin, width),
             row(right, height),
             row(up, options.seed),
             row(forward, options.bounces),
-            [
-                reach.to_bits(),
-                parallel,
-                if options.clamp_indirect { CLAMP } else { 0 },
-                count(packed.lights.len() / 4),
-            ],
+            [reach.to_bits(), parallel, flags, count(packed.lights.len() / 4)],
             [
                 count(packed.areas.len() / 6),
                 count(packed.entries.len()),
-                count(packed.triangles.len() / 3),
-                0,
+                count(self.bvh().leaf_faces().len()),
+                around,
             ],
+            lens,
+            [way, count(self.moments()), 0, 0],
         ]
     }
+}
+
+/// Where a camera goes while the shutter is open, as 5 rows of `details`: its
+/// place at the opening and at the closing, each with its scale along X (a
+/// mirrored one is negative); the two turns; the angle between them (0: so
+/// small that they are blended straight). Returns the first, [`NONE`] if it
+/// stands still. The rest is as [`RenderCamera::world_at`] does it.
+fn pack_way(camera: &RenderCamera, details: &mut Details) -> u32 {
+    let Some(end) = camera.end else {
+        return NONE;
+    };
+    let (s0, r0, t0) = camera.world.to_scale_rotation_translation();
+    let (s1, r1, t1) = end.to_scale_rotation_translation();
+    let r1 = if r0.dot(r1) < 0.0 { -r1 } else { r1 };
+    let cosine = r0.dot(r1);
+    let angle = if cosine > 1.0 - f32::EPSILON {
+        0.0
+    } else {
+        cosine.acos()
+    };
+    let turn = |r: Quat| r.to_array().map(f32::to_bits);
+    let first = count(details.rows.len());
+    details.rows.extend([
+        row_f(t0, s0.x),
+        row_f(t1, s1.x),
+        turn(r0),
+        turn(r1),
+        [angle.to_bits(), 0, 0, 0],
+    ]);
+    first
 }
 
 /// The hierarchy as pairs of boxes, and how many of them may wait while a ray
@@ -493,6 +575,74 @@ mod tests {
         assert_eq!((plane.nodes.len(), plane.triangles.len()), (4, 6));
         assert_eq!(plane.nodes[0], plane.nodes[2]);
         assert_eq!(plane.nodes[0][3], LEAF | (1 << 28));
+    }
+
+    /// What a row of the header or of `details` says.
+    fn row_number(word: u32) -> usize {
+        usize::try_from(word).unwrap()
+    }
+
+    #[test]
+    fn only_what_moves_is_there_once_more_per_moment() {
+        let (scene, camera, options) = crate::proof::surrounded(true, true);
+        let packed = scene.packed(&camera, &options).unwrap();
+        assert!(packed.moving);
+        let base = row_number(packed.globals[5][2]);
+        assert_eq!(packed.globals[7][1], 3, "three moments");
+        assert_eq!(packed.normals.len(), packed.triangles.len());
+        let all = packed.triangles.as_chunks::<3>().0;
+        let mut expected = base;
+        for triangle in &all[..base] {
+            let number = row_number(triangle[0][3]);
+            let first = row_number(triangle[2][3] >> MOMENTS);
+            let moments = scene.moving_triangle(number);
+            assert_eq!(first == 0, moments.is_empty());
+            for (moment, [corners, _]) in moments.iter().enumerate() {
+                assert_eq!(all[first + moment], corners.map(|p| row(p, 0)));
+            }
+            if first > 0 {
+                assert_eq!(first, expected);
+                expected += 3;
+            }
+        }
+        assert_eq!(expected, all.len(), "nothing else was added");
+        // The floor and two of the balls stand still.
+        let still = all[..base].iter().filter(|t| t[2][3] >> MOMENTS == 0).count();
+        assert!(still > base / 3 && still < base);
+        // Without the moments nothing is.
+        let (scene, camera, options) = crate::proof::surrounded(true, false);
+        let packed = scene.packed(&camera, &options).unwrap();
+        assert!(!packed.moving && packed.triangles.len() == base * 3);
+        assert_eq!(packed.globals[7][1], 0);
+    }
+
+    #[test]
+    fn the_surround_the_lens_and_the_way_are_found_from_the_header() {
+        let ball = packed(&sphere(8));
+        assert_eq!((ball.globals[4][2], ball.globals[5][3]), (CLAMP, NONE));
+        assert_eq!(ball.globals[6], [0; 4]);
+
+        let (scene, camera, options) = crate::proof::surrounded(true, false);
+        let packed = scene.packed(&camera, &options).unwrap();
+        assert_eq!(packed.globals[4][2], CLAMP | LENS | SHUTTER);
+        let lens = camera.lens.unwrap();
+        assert_eq!(packed.globals[6][0], lens.radius.to_bits());
+        assert_eq!(packed.globals[6][3], lens.blades);
+        let around = row_number(packed.globals[5][3]);
+        assert_eq!(packed.details[around][0], SKY);
+        let way = row_number(packed.globals[7][0]);
+        let eye = camera.world.transform_point3(Vec3::ZERO);
+        assert_eq!(packed.details[way], row_f(eye, 1.0));
+        // A Sky is the light: no other is made up.
+        assert!(packed.lights.is_empty());
+
+        let (scene, camera, options) = crate::proof::surrounded(false, false);
+        let packed = scene.packed(&camera, &options).unwrap();
+        assert_eq!(packed.globals[4][2], CLAMP | LENS);
+        assert_eq!(packed.globals[7][0], NONE);
+        let around = row_number(packed.globals[5][3]);
+        assert_eq!(packed.details[around][..2], [PICTURE, 1]);
+        assert_eq!(packed.pictures.len(), 2, "the holes and the surround");
     }
 
     #[test]

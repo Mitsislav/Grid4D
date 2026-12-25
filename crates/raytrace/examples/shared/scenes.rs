@@ -3,14 +3,14 @@
 
 use std::{error::Error, fs::File, io::BufWriter, path::Path, sync::Arc, time::Duration};
 
-use glam::{Vec3, camera::rh};
+use glam::{Mat4, Vec3, camera::rh};
 use grid4d_eval::EvaluatedScene;
 use grid4d_raytrace::{
-    CameraProjection, Image, Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels, Texturing,
+    CameraProjection, Image, Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels, Texturing, ThinLens,
 };
 use grid4d_scene::{
     Channel, Document, Falloff, LightDetails, LightShadow, LightType, Material, MaterialTag, Node, ObjectKind,
-    Projection, Tag, Texture, TextureId, TextureSlot, Transform,
+    Projection, Sky, SunPlacement, Tag, Texture, TextureId, TextureSlot, Transform,
 };
 
 /// A reference scene: its document, camera and bounces.
@@ -21,6 +21,9 @@ pub struct Scene {
     pub bounces: u32,
     /// The pictures its materials read.
     pub pictures: Pictures,
+    /// Where things are at the moments of the shutter interval; empty: they
+    /// stand still.
+    pub moments: Vec<Document>,
 }
 
 fn looking(eye: Vec3, target: Vec3, fov_y_deg: f32) -> RenderCamera {
@@ -98,6 +101,7 @@ pub fn demo() -> Scene {
         camera,
         bounces: 2,
         pictures: Pictures::new(),
+        moments: Vec::new(),
     }
 }
 
@@ -200,6 +204,7 @@ pub fn studio() -> Scene {
         camera: looking(Vec3::new(40.0, 170.0, 520.0), Vec3::new(10.0, 50.0, 0.0), 35.0),
         bounces: 4,
         pictures: Pictures::new(),
+        moments: Vec::new(),
     }
 }
 
@@ -259,6 +264,7 @@ pub fn interior() -> Scene {
         camera: looking(Vec3::new(330.0, 170.0, 330.0), Vec3::new(-60.0, 70.0, -120.0), 60.0),
         bounces: 4,
         pictures: Pictures::new(),
+        moments: Vec::new(),
     }
 }
 
@@ -303,6 +309,7 @@ pub fn dense() -> Scene {
         camera: looking(Vec3::new(180.0, 200.0, 320.0), Vec3::new(0.0, 80.0, 0.0), 40.0),
         bounces: 2,
         pictures: Pictures::new(),
+        moments: Vec::new(),
     }
 }
 
@@ -340,6 +347,7 @@ pub fn pictured() -> Scene {
         camera: looking(Vec3::new(260.0, 190.0, 520.0), Vec3::new(-10.0, 80.0, -40.0), 42.0),
         bounces: 3,
         pictures: Pictures::new(),
+        moments: Vec::new(),
     };
     let speck = |x: u32, y: u32| {
         let mixed = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
@@ -511,18 +519,81 @@ pub fn pictured() -> Scene {
     scene
 }
 
-pub fn build(scene: &Scene, aspect: f32) -> RenderScene {
-    let mut evaluated = EvaluatedScene::for_render();
-    evaluated.update(&scene.doc.scene);
-    let texturing = Texturing {
-        materials: scene.doc.scene.materials(),
-        pictures: &scene.pictures,
-        camera: scene.camera,
-        aspect,
-        cameras: &[],
-        displacement_budget: 20_000_000,
+/// The things of [`studio`] outdoors: a Sky instead of its lights, and a lens
+/// that is sharp at the glass ball.
+pub fn daylight() -> Scene {
+    let mut scene = studio();
+    let indoors = ["Key", "Panel", "Backdrop"];
+    let lights: Vec<_> = scene
+        .doc
+        .scene
+        .iter()
+        .filter(|(_, node)| indoors.contains(&node.data.name.as_str()))
+        .map(|(id, _)| id)
+        .collect();
+    for id in lights {
+        scene.doc.scene.remove(id);
+    }
+    let sky = Sky {
+        placement: SunPlacement::Angles,
+        elevation: 0.75,
+        azimuth: 2.3,
+        ..Sky::default()
     };
-    RenderScene::textured(&evaluated, &texturing)
+    scene.doc.scene.insert(Node::new("Sky", ObjectKind::Sky(sky)));
+    scene.camera.lens = Some(ThinLens {
+        radius: 6.0,
+        focus_distance: 500.0,
+        blades: 6,
+        rotation: 0.2,
+    });
+    scene.name = "daylight";
+    scene
+}
+
+/// [`daylight`] with everything but the floor on its way, and the camera too.
+pub fn motion() -> Scene {
+    let mut scene = daylight();
+    let moving: Vec<_> = scene
+        .doc
+        .scene
+        .iter()
+        .filter(|(_, node)| !matches!(node.data.name.as_str(), "Floor" | "Sky"))
+        .map(|(id, _)| id)
+        .collect();
+    for time in [0.0, 0.5, 1.0] {
+        for &id in &moving {
+            if let Some(node) = scene.doc.scene.get_mut(id) {
+                node.data.transform.position.x += time * 12.0;
+                node.data.transform.rotation.x += time * 0.2;
+            }
+        }
+        scene.moments.push(scene.doc.clone());
+    }
+    scene.camera.end = Some(Mat4::from_translation(Vec3::new(4.0, 0.0, 0.0)) * scene.camera.world);
+    scene.name = "motion";
+    scene
+}
+
+pub fn build(scene: &Scene, aspect: f32) -> RenderScene {
+    let at = |doc: &Document| {
+        let mut evaluated = EvaluatedScene::for_render();
+        evaluated.update(&doc.scene);
+        let texturing = Texturing {
+            materials: doc.scene.materials(),
+            pictures: &scene.pictures,
+            camera: scene.camera,
+            aspect,
+            cameras: &[],
+            displacement_budget: 20_000_000,
+        };
+        RenderScene::textured(&evaluated, &texturing)
+    };
+    if scene.moments.is_empty() {
+        return at(&scene.doc);
+    }
+    let middle = scene.moments.len() / 2;
+    RenderScene::moving(scene.moments.iter().map(at).collect(), middle).0
 }
 
 pub fn options(scene: &Scene, width: u32, height: u32, samples: u32, seed: u32) -> RenderOptions {

@@ -13,8 +13,8 @@ may grow in a minor version and change only in a major one.
   several times sooner than the processor, with the same picture. Preferences ▸
   Render ▸ Render With chooses: Automatic, Graphics Card or Processor. The
   Picture Viewer names what rendered each picture. Materials with pictures,
-  layers, cut-outs, bumps, displacement and vertex colours are included.
-  Scenes with a Sky, an Environment, depth of field, motion blur or
+  layers, cut-outs, bumps, displacement and vertex colours are included, and
+  so are a Sky, an Environment, depth of field and motion blur. Scenes with
   subsurface scattering still go to the processor.
 
 ### Fixed
@@ -23,6 +23,9 @@ may grow in a minor version and change only in a major one.
   final renders hardly ever checked again which pixels were clean. They now
   check at every step as intended and finish sooner, at the noise the
   threshold asks for.
+- Motion blur: the light of a glowing object that grows or shrinks while the
+  shutter is open is worked out from its size at each moment, no longer from
+  its size at the frame.
 - The Picture Viewer's window no longer grows by itself when the line at its
   bottom needs a second row, as with a long file name.
 

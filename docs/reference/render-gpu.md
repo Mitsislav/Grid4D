@@ -5,7 +5,8 @@
 > (R8). The methods are published ones in our own code: Aila and Laine,
 > *Understanding the Efficiency of Ray Traversal on GPUs* (2009), for the
 > order in which boxes and triangles are visited; Möller and Trumbore (1997)
-> for the triangle test. The limits and rules of compute shaders are those of
+> for the triangle test; the polynomial of the arc tangent is the one of
+> Moshier's Cephes library. The limits and rules of compute shaders are those of
 > the [WebGPU](https://www.w3.org/TR/webgpu/) and
 > [WGSL](https://www.w3.org/TR/WGSL/) specifications. Written in our own
 > words.
@@ -91,9 +92,10 @@ the reason, and the list shrinks by step:
 - **Never a card played by software.** It is slower than the renderer written
   for the processor, and the one in Windows gets colours wrong.
 - **The card proves itself** (21.2): each shader that was built renders a small
-  built-in scene (glass, metal, clear coat, glowing surfaces, pictures, every type of
-  light) before anything else, and the processor renders it too. The two are
-  compared by the limits above. A card that fails is not used again until
+  few small built-in scenes before anything else (glass, metal, clear coat, glowing
+  surfaces, pictures, every type of light; a Sky and an Environment through a lens;
+  for the shader of moving things, some that move), and the processor renders them too.
+  The two are compared by the limits above. A card that fails is not used again until
   Grid4D starts anew. Two of the five combinations of card and driver tried in
   21.1 built the shader wrong without reporting anything (see below).
 - **The scene decides per frame.** A frame with something the card cannot
@@ -136,12 +138,44 @@ bend the shading a second time.
 - **Pictures count for the memory** (R19). One picture of 4096 × 4096 takes
   64 MB, 128 MB as half floats.
 
+## What is around the scene, and the camera (21.4)
+
+[`render-environment.md`](render-environment.md) and
+[`render-lens.md`](render-lens.md) say what these do. On the card:
+
+- **Sky:** the shader evaluates the sky's formula itself for each ray. What
+  depends only on the sun and the haze is worked out before and packed.
+- **Environment:** its picture lies in the same table as those of materials,
+  and stays on the card between frames like them.
+- **Both light the scene as on the processor:** one direction per surface, drawn
+  from the same table of brightness, which is packed with the scene (2 MB for a
+  picture 1024 wide or wider).
+- **Angles** are worked out by the shader's own arc tangent. The one built into
+  cards may be off by a texel in a large picture.
+- **Sunlight** is drawn from a disc half a degree wide. Whether a direction lies in
+  it is a question of the seventh digit, so one that was drawn from the disc
+  counts as inside, on both devices. (Until 21.4 the processor asked again,
+  and rounding cost it up to a thousandth of the sunlight.)
+- **Depth of field:** the ray starts at the same point of the aperture, round or
+  with blades.
+- **Motion blur:** each sample has its moment. Triangles that move are packed once
+  more for each moment of the shutter interval, and only those: in a scene
+  where a ball flies past a house, the house is there once.
+- **A shader of its own** renders scenes with moving triangles, so that asking
+  "does this one move?" costs the others nothing. A camera that moves past
+  things that stand still does not need it.
+
 ## Behaviour of a render
 
 - Work is handed over in short dispatches of about 60 ms, so the desktop
   stays responsive and Windows does not reset the card (its limit is 2
   seconds). How much fits is learnt as the render goes: up to 16 samples per
-  pixel at once, over as many rows as there is time for.
+  pixel at once, over as many pixels as there is time for.
+- **Every dispatch gets pixels from all over the picture** (21.4), in pieces of
+  4 096 neighbours. From top to bottom, a dispatch over empty sky would be
+  followed by one of the same size over glass: 340 ms where 60 were meant, and
+  in a large picture more than Windows allows. This costs about 5 % of the time,
+  up to 15 % where things move.
 - Stopping takes effect after the current dispatch.
 - **Passes over time**: the picture sharpens as on the processor. A fast card
   takes more samples between two pictures (about four pictures a second), so
@@ -174,8 +208,8 @@ makes the `Image`, its passes and the denoiser's data.
 - **The list** goes 8 × 8 pixels at a time, so pixels side by side in the
   picture are followed together. A render region and Adaptive are both just a
   shorter list: no work is spent on pixels that are done.
-- **The shader is built once** per depth of hierarchy (in steps of 16) and kept
-  for the session.
+- **The shader is built once** per depth of hierarchy (in steps of 16), with and
+  without moving triangles, and kept for the session.
 - **Traversal:** all the boxes a ray needs until it reaches a leaf, then that
   leaf's triangles, so neighbouring rays do the same work at the same time.
   1.4 – 3.1 times as fast as testing triangles between boxes.
@@ -209,22 +243,31 @@ makes the `Image`, its passes and the denoiser's data.
 | Where | What happened | What we do |
 |-------|---------------|------------|
 | AMD, Vulkan driver of 2022 (31.0.12002) | A comparison folded into a `select` under a second comparison took "tinted" for "clear": glass shadows lost their colour | The questions are asked one after the other in `transmittance` |
+| AMD, DirectX 12 driver of 2022 (31.0.12002) | The shader for things that move does not come back from the trial scenes: Windows resets the card after two seconds. It happens with an idle machine too. The same card is right through Vulkan, and so is an NVIDIA card through DirectX 12 | The trial fails and the processor renders. Vulkan comes first, so nobody gets there without asking for DirectX 12 |
 | Windows' software card (WARP) | The blue channel shows the red one's value; some scenes come out black | Software cards are not used |
 
 ## Tests
 
 - `crates/raytrace/src/pack.rs`: every triangle is reached once, whatever the
   leaves' sizes; empty and tiny scenes; the automatic light.
+  Triangles that move are there once more per moment, those that stand still
+  are not; the lens, the shutter and what surrounds the scene are found where
+  the header says.
+- `crates/raytrace/src/environment.rs`: a direction drawn from the sun's disc
+  always shows the sun.
 - `crates/raytrace/src/details.rs`: which layers are packed and with which
   flags, a picture once, bumps left out where nothing needs them, vertex
   colours.
 - `crates/raytrace-gpu/src/lib.rs`: the shader is valid WGSL, its structs are
-  as long as the packed rows, dispatches settle at the time wanted.
-- `crates/raytrace/src/proof.rs`: the trial scene can be packed, and pictures
-  a little too dark, with specks or with "not a number" do not pass. The scene
-  has a picture on every channel, stored in every way.
+  as long as the packed rows, dispatches settle at the time wanted, and the
+  mixed order holds every pixel once.
+- `crates/raytrace/src/proof.rs`: the trial scenes can be packed and show
+  different things, and pictures a little too dark, with specks or with "not a
+  number" do not pass. The first scene has a picture on every channel, stored in
+  every way.
 - `crates/raytrace-gpu/tests/same_picture.rs` (ignored: needs a card): the
-  render budget's five scenes, the trial scene and the scenes of the
+  render budget's first five scenes, the trial scenes (a Sky, an Environment, a
+  lens, things and a camera that move), a mirrored camera and the scenes of the
   processor's reference pictures of materials and displacement, compared with
   the processor; Adaptive, the passes and the denoiser's data, cut into passes
   at odd places; a render that is stopped; a picture too large for the card;

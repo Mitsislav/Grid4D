@@ -4150,20 +4150,22 @@ The line at the bottom of the Picture Viewer names what rendered the picture:
 the card, or **Processor**. Point at it to read why it was not the card.
 
 **The first render of a session** starts a moment later ("Preparing the
-graphics card…"): Grid4D has the card render a small test scene and compares it
-with the processor's. A card that gets it wrong is not used, and Grid4D tells
-you. A newer driver often helps.
+graphics card…"): Grid4D has the card render a few small test scenes and compares
+them with the processor's. A card that gets them wrong is not used, and Grid4D
+tells you. A newer driver often helps. The first render with
+[motion blur](#31-looking-through-a-camera) prepares the card once more.
 
 Everything about materials is there but subsurface scattering: pictures on
 every channel, layers of materials, cut-outs, bumps, displacement and vertex
 colours. The pictures take room in the card's memory while the render lasts,
 about 64 MB for one of 4096 × 4096, and an animation copies them only once.
 
+A Sky, an Environment and its picture, depth of field and motion blur render on
+the card too.
+
 **These scenes go to the processor for now:**
 
 - materials with subsurface scattering;
-- a Sky or an Environment;
-- depth of field and motion blur;
 - render passes other than Alpha, Depth, Normal and Albedo;
 - scenes or pictures too large for the card's memory.
 

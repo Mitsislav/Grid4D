@@ -10,6 +10,9 @@
 //! | A material | [`MATERIAL_ROWS`] | the surface as an object has it (3 rows); the coat's roughness, opacity, threshold, emission strength; normal strength, bump height; then 3 per channel |
 //! | A channel's slot | 3 | tiling, offset; range, strength, the picture's channel; the picture's first word, width, height, kind |
 //! | Per triangle | 2, 3, 3 | the corners' coordinates (two to a row), tangents, colours |
+//!
+//! What surrounds the scene ([`crate::environment`]) and the way of a camera
+//! that moves ([`crate::pack`]) lie in the same table.
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
@@ -206,12 +209,6 @@ impl Details {
                 let (Some(slot), Some(picture)) = (slot, picture) else {
                     return [[0; 4]; 3];
                 };
-                let kind = match picture.texels() {
-                    Texels::Srgb8(_) => SRGB,
-                    Texels::Linear8(_) => LINEAR,
-                    Texels::Half(_) => HALF,
-                };
-                let (width, height) = picture.size();
                 [
                     pair(slot.tiling.into(), slot.offset.into()),
                     [
@@ -220,12 +217,7 @@ impl Details {
                         slot.strength.to_bits(),
                         count(slot.source.index()),
                     ],
-                    [
-                        self.picture(picture),
-                        width,
-                        height,
-                        kind | if picture.is_grey() { GREY } else { 0 },
-                    ],
+                    self.picture(picture),
                 ]
             })
             .collect();
@@ -244,10 +236,24 @@ impl Details {
         first
     }
 
-    /// The first word of `picture`, which takes its place in the table the
-    /// first time. (Beyond what a word can count, the table is too large for
-    /// any card, and the renderer says so.)
-    fn picture(&mut self, picture: &Arc<Picture>) -> u32 {
+    /// `values`, four to a row; returns the first row.
+    pub fn floats(&mut self, values: &[f32]) -> u32 {
+        let first = count(self.rows.len());
+        let whole = values.chunks(4).map(|four| {
+            let mut row = [0; 4];
+            for (word, value) in row.iter_mut().zip(four) {
+                *word = value.to_bits();
+            }
+            row
+        });
+        self.rows.extend(whole);
+        first
+    }
+
+    /// The first word, the width, the height and the kind of `picture`, which
+    /// takes its place in the table the first time. (Beyond what a word can
+    /// count, the table is too large for any card, and the renderer says so.)
+    pub fn picture(&mut self, picture: &Arc<Picture>) -> Row {
         let place = self.pictures.iter().position(|p| Arc::ptr_eq(p, picture));
         let first = place.and_then(|place| self.firsts.get(place)).copied();
         let first = first.unwrap_or_else(|| {
@@ -257,7 +263,18 @@ impl Details {
             self.words += picture.words();
             first
         });
-        u32::try_from(first).unwrap_or(u32::MAX)
+        let kind = match picture.texels() {
+            Texels::Srgb8(_) => SRGB,
+            Texels::Linear8(_) => LINEAR,
+            Texels::Half(_) => HALF,
+        };
+        let (width, height) = picture.size();
+        [
+            u32::try_from(first).unwrap_or(u32::MAX),
+            width,
+            height,
+            kind | if picture.is_grey() { GREY } else { 0 },
+        ]
     }
 
     /// The row of a camera pictures are projected from.

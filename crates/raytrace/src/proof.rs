@@ -1,23 +1,23 @@
 //! The trial another renderer passes before its pictures are trusted (the
-//! graphics card, see `docs/reference/render-gpu.md`): a small scene with
-//! every kind of surface and light it renders, and how far apart two pictures
-//! of a scene are. Drivers build a shader wrong now and then without saying
+//! graphics card, see `docs/reference/render-gpu.md`): small scenes with
+//! everything it renders, and how far apart two pictures of a scene are. Drivers build a shader wrong now and then without saying
 //! so, and a picture that is a little wrong is worse than none.
 
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{Mat4, Vec3, camera::rh};
 use grid4d_eval::EvaluatedScene;
 use grid4d_geom::PolyMesh;
 use grid4d_scene::{
-    AreaShape, Channel, Document, LightDetails, LightShadow, LightType, LinkMode, Linking, Material, MaterialTag,
-    MeshHandle, Node, NodeId, ObjectKind, PictureChannel, Projection, Tag, Texture, TextureId, TextureSlot, Transform,
-    VertexColour,
+    AreaShape, Channel, Document, Environment, LightDetails, LightShadow, LightType, LinkMode, Linking, Material,
+    MaterialTag, MeshHandle, Node, NodeId, ObjectKind, PictureChannel, Projection, Sky, SunPlacement, Tag, Texture,
+    TextureId, TextureSlot, Transform, VertexColour,
 };
 use half::f16;
 
 use crate::{
-    Adaptive, Image, PassLayer, Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels, Texturing,
+    Adaptive, CameraProjection, Image, PassLayer, Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels,
+    Texturing, ThinLens,
 };
 
 /// How far apart two pictures of the same scene are.
@@ -92,6 +92,19 @@ fn values_apart(a: &PassLayer, b: &PassLayer) -> f64 {
     share(apart.count(), b.values.len())
 }
 
+/// All the trials: [`scene`]; under a Sky, seen by a camera that moves,
+/// through a lens with blades; inside an Environment's picture, through a round
+/// lens; the same with things that move.
+#[must_use]
+pub fn scenes() -> Vec<(RenderScene, RenderCamera, RenderOptions)> {
+    vec![
+        scene(),
+        surrounded(true, false),
+        surrounded(false, false),
+        surrounded(false, true),
+    ]
+}
+
 /// Every kind of light with every shape and shadow, one of them not lighting
 /// an object, over a matte floor, glass, metal, coated plastic, a glowing ball
 /// and one that is cut out; and pictures on every channel, stored and
@@ -126,6 +139,160 @@ pub fn scene() -> (RenderScene, RenderCamera, RenderOptions) {
         displacement_budget: options.displacement_budget,
     };
     (RenderScene::textured(&evaluated, &texturing), camera, options)
+}
+
+/// A few things under a Sky or inside an Environment's picture, without any
+/// other light but a glowing ball. If they are `moving`: a block with holes
+/// that turns, a ring that rolls by, and the ball, which grows on its way.
+#[must_use]
+pub fn surrounded(sky: bool, moving: bool) -> (RenderScene, RenderCamera, RenderOptions) {
+    let mut doc = Document::new("proof");
+    let mut pictures = Pictures::new();
+    let mut picture = |doc: &mut Document, picture: Option<Picture>| {
+        let id = doc.scene.textures_mut().insert(Texture::linked("trial.exr".into()));
+        if let Some(picture) = picture {
+            pictures.insert(id, Arc::new(picture));
+        }
+        id
+    };
+    let around = if sky {
+        ObjectKind::Sky(Sky {
+            placement: SunPlacement::Angles,
+            elevation: 0.7,
+            azimuth: 2.4,
+            ..Sky::default()
+        })
+    } else {
+        // Dim patches and a lamp, on a floor that is nearly black.
+        let values = (0..16u32).flat_map(|y| {
+            (0..32u32).flat_map(move |x| {
+                let dim = |salt| f32::from(noise(x / 3, y / 2, salt)) / if y < 9 { 400.0 } else { 4000.0 };
+                let lamp = (20..23).contains(&x) && (4..6).contains(&y);
+                let color = if lamp {
+                    [14.0, 13.0, 11.0]
+                } else {
+                    [dim(1), dim(2), dim(3)]
+                };
+                [color[0], color[1], color[2], 1.0].map(f16::from_f32)
+            })
+        });
+        let panorama = Picture::new(32, 16, Texels::Half(values.collect()));
+        ObjectKind::Environment(Environment {
+            texture: Some(picture(&mut doc, panorama)),
+            rotation: 0.8,
+            // Things that move are seen before nothing.
+            visible: !moving,
+            ..Environment::default()
+        })
+    };
+    let holes = texels(4, 4, |x, y| [if (x + y) % 2 == 0 { 0 } else { 255 }; 4]);
+    let holes = picture(&mut doc, Picture::new(4, 4, Texels::Linear8(holes.into())));
+    doc.scene.insert(Node::new("Around", around));
+
+    let mut add = |kind: ObjectKind, at: Vec3, edit: &dyn Fn(&mut Material)| {
+        let mut material = Material::new("Material");
+        material.color = [0.6, 0.6, 0.6];
+        material.roughness = 0.6;
+        edit(&mut material);
+        let id = doc.scene.materials_mut().insert(material);
+        let mut node = Node::new("Object", kind).with_position(at);
+        node.data.tags = vec![Tag::Material(MaterialTag::new(Some(id)))];
+        doc.scene.insert(node)
+    };
+    let sphere = |radius: f32| ObjectKind::Sphere { radius, segments: 32 };
+    let floor = ObjectKind::Plane {
+        width: 700.0,
+        depth: 500.0,
+        width_segments: 1,
+        depth_segments: 1,
+    };
+    add(floor, Vec3::ZERO, &|_| {});
+    add(sphere(45.0), Vec3::new(-120.0, 46.0, 40.0), &|m| {
+        m.color = [0.6, 0.9, 0.95];
+        m.roughness = 0.1;
+        m.transmission = 1.0;
+    });
+    add(sphere(40.0), Vec3::new(120.0, 41.0, -60.0), &|m| {
+        m.color = [0.9, 0.75, 0.5];
+        m.roughness = 0.2;
+        m.metallic = 1.0;
+    });
+    let block = ObjectKind::Cube {
+        size: Vec3::new(70.0, 80.0, 50.0),
+        segments: [1; 3],
+    };
+    let block = add(block, Vec3::new(-10.0, 48.0, -70.0), &|m| {
+        m.color = [0.75, 0.2, 0.15];
+        *m.map_mut(Channel::Opacity) = Some(TextureSlot {
+            tiling: [1.5, 1.0],
+            ..TextureSlot::new(holes)
+        });
+    });
+    let ring = ObjectKind::Torus {
+        ring_radius: 32.0,
+        pipe_radius: 11.0,
+        ring_segments: 32,
+        pipe_segments: 16,
+    };
+    let ring = add(ring, Vec3::new(20.0, 60.0, 70.0), &|m| {
+        m.color = [0.2, 0.35, 0.8];
+        m.clearcoat = 1.0;
+    });
+    let lamp = add(sphere(12.0), Vec3::new(100.0, 25.0, 90.0), &|m| {
+        m.emission = [2.0, 1.4, 0.6];
+    });
+
+    let place = |doc: &mut Document, id: NodeId, change: &dyn Fn(&mut Transform)| {
+        if let Some(node) = doc.scene.get_mut(id) {
+            change(&mut node.data.transform);
+        }
+    };
+    let eye = |x: f32| {
+        let eye = Vec3::new(x, 150.0, 420.0);
+        rh::view::look_at_mat4(eye, Vec3::new(0.0, 40.0, 0.0), Vec3::Y).inverse()
+    };
+    let camera = RenderCamera {
+        lens: Some(ThinLens {
+            radius: 4.0,
+            focus_distance: 380.0,
+            blades: if sky { 6 } else { 0 },
+            rotation: 0.3,
+        }),
+        end: (sky || moving).then(|| eye(12.0) * Mat4::from_rotation_z(0.03)),
+        ..RenderCamera::still(eye(0.0), CameraProjection::Perspective { fov_y: 0.6 })
+    };
+    let options = RenderOptions {
+        width: 160,
+        height: 90,
+        samples: 16,
+        bounces: 2,
+        ..RenderOptions::default()
+    };
+    let times: &[f32] = if moving { &[0.0, 0.5, 1.0] } else { &[0.5] };
+    let moments = times.iter().map(|&time| {
+        place(&mut doc, block, &|t| t.rotation.x = 0.3 + 0.5 * time);
+        place(&mut doc, ring, &|t| {
+            t.position.x = 20.0 + 40.0 * time;
+            t.rotation.y = 0.4 + time;
+        });
+        place(&mut doc, lamp, &|t| {
+            t.position.y = 25.0 + 30.0 * time;
+            t.scale = Vec3::splat(1.0 + time);
+        });
+        let mut evaluated = EvaluatedScene::for_render();
+        evaluated.update(&doc.scene);
+        let texturing = Texturing {
+            materials: doc.scene.materials(),
+            pictures: &pictures,
+            camera,
+            aspect: 16.0 / 9.0,
+            cameras: &[],
+            displacement_budget: options.displacement_budget,
+        };
+        RenderScene::textured(&evaluated, &texturing)
+    });
+    let (scene, _) = RenderScene::moving(moments.collect(), times.len() / 2);
+    (scene, camera, options)
 }
 
 /// The objects; returns the red one, which some lights leave out.
@@ -450,6 +617,26 @@ fn add_lights(doc: &mut Document, red: NodeId) {
 mod tests {
     use super::*;
     use crate::render;
+
+    #[test]
+    fn every_trial_can_be_packed_and_shows_something_else() {
+        let trials: Vec<_> = scenes()
+            .iter()
+            .map(|(scene, camera, options)| {
+                let packed = scene.packed(camera, options);
+                (packed.is_ok_and(|p| p.moving), render(scene, camera, options))
+            })
+            .collect();
+        assert_eq!(
+            trials.iter().map(|t| t.0).collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+        for (i, (_, a)) in trials.iter().enumerate() {
+            for (_, b) in &trials[i + 1..] {
+                assert!(Apart::of(a, b).off > 0.2);
+            }
+        }
+    }
 
     #[test]
     fn a_picture_is_itself_and_a_small_fault_is_not_rounding() {

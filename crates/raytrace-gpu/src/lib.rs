@@ -14,7 +14,7 @@
 //! It follows the same paths with the same random numbers as the processor,
 //! which stays the reference and the fallback: what has no packed form yet
 //! ([`Unsupported`]) is rendered there. A shader is trusted only after it has
-//! rendered a small scene as the processor does ([`proof`]).
+//! rendered a few small scenes as the processor does ([`proof`]).
 
 use std::{
     collections::HashMap,
@@ -36,12 +36,18 @@ use wgpu::util::DeviceExt as _;
 const SHADER: &str = include_str!("path.wgsl");
 /// The line of the shader that sets it.
 const STACK_LINE: &str = "const STACK: u32 = 64u;";
+/// The line that says whether triangles move.
+const MOVING_LINE: &str = "const MOVING: bool = false;";
 /// Pixels in a workgroup: 8 × 8 of the picture.
 const GROUP: u32 = 64;
 /// The most workgroups in a dispatch every card is sure to allow.
 const MOST_GROUPS: u32 = 65_535;
 /// Pixels that keep a card busy: fewer get more samples at once instead.
 const BATCH: u32 = 160 * GROUP;
+/// Neighbouring pixels that stay together in the order they are rendered in: 64
+/// workgroups. Smaller pieces keep the dispatches more alike, larger ones are a
+/// little faster.
+const PIECE: usize = 64 * 64;
 /// Where a part of the pixels' buffer starts that is not there.
 const NONE: u32 = u32::MAX;
 /// How long one dispatch should keep the card busy. The desktop is drawn in
@@ -124,9 +130,10 @@ pub struct GpuRenderer {
     pipeline_layout: wgpu::PipelineLayout,
     /// What went wrong outside a render's own checks (a reset, unplugged).
     failure: Arc<Mutex<Option<String>>>,
-    trial: Trial,
-    /// The shaders built so far, each proven, by their `STACK`.
-    shaders: Mutex<HashMap<u32, wgpu::ComputePipeline>>,
+    trials: Vec<Trial>,
+    /// The shaders built so far, each proven, by their `STACK` and whether
+    /// they are for triangles that move.
+    shaders: Mutex<HashMap<(u32, bool), wgpu::ComputePipeline>>,
     /// The pictures of the last frame, for the next one.
     album: Mutex<Option<Album>>,
 }
@@ -154,7 +161,7 @@ impl std::fmt::Debug for GpuRenderer {
     }
 }
 
-/// The trial scene and how the processor renders it.
+/// A trial scene and how the processor renders it.
 struct Trial {
     packed: Packed,
     options: RenderOptions,
@@ -165,8 +172,7 @@ struct Trial {
 }
 
 impl Trial {
-    fn new() -> Result<Self, Unsupported> {
-        let (scene, camera, options) = proof::scene();
+    fn new((scene, camera, options): (RenderScene, RenderCamera, RenderOptions)) -> Result<Self, Unsupported> {
         let mut passes = Passes::NONE;
         for pass in [Pass::Depth, Pass::Normal, Pass::Albedo] {
             passes.set(pass, true);
@@ -215,9 +221,11 @@ fn rounded(stack: u32) -> u32 {
     stack.max(1).next_multiple_of(16)
 }
 
-/// The shader with room for `stack` boxes.
-fn source(stack: u32) -> String {
-    SHADER.replace(STACK_LINE, &format!("const STACK: u32 = {stack}u;"))
+/// The shader with room for `stack` boxes, for triangles that move or for none.
+fn source(stack: u32, moving: bool) -> String {
+    SHADER
+        .replace(STACK_LINE, &format!("const STACK: u32 = {stack}u;"))
+        .replace(MOVING_LINE, &format!("const MOVING: bool = {moving};"))
 }
 
 /// The bytes of `rows` rows.
@@ -236,8 +244,8 @@ fn failed(error: impl std::fmt::Display) -> GpuError {
 
 impl GpuRenderer {
     /// The graphics card `choice`, through Vulkan or Metal if there is one,
-    /// else through DirectX 12: there Windows' own shader compiler takes 15
-    /// to 50 seconds for what the others build in one to three.
+    /// else through DirectX 12: there Windows' own shader compiler takes a
+    /// minute or more for what the others build in one to three seconds.
     ///
     /// # Errors
     ///
@@ -315,7 +323,7 @@ impl GpuRenderer {
             layout,
             pipeline_layout,
             failure,
-            trial: Trial::new()?,
+            trials: proof::scenes().into_iter().map(Trial::new).collect::<Result<_, _>>()?,
             shaders: Mutex::default(),
             album: Mutex::default(),
         }))
@@ -378,7 +386,7 @@ impl GpuRenderer {
         let packed = scene.packed(camera, options)?;
         let pack = started.elapsed();
         let started = Instant::now();
-        let shader = self.shader(packed.stack)?;
+        let shader = self.shader(packed.stack, packed.moving)?;
         let compile = started.elapsed();
         let started = Instant::now();
         let loaded = self.guarded(|| {
@@ -483,18 +491,20 @@ impl GpuRenderer {
         Ok(())
     }
 
-    /// The shader for scenes that need `stack`: built and tried once.
-    fn shader(self: &Arc<Self>, stack: u32) -> Result<wgpu::ComputePipeline, GpuError> {
-        // Deep enough for the trial scene too.
-        let stack = rounded(stack.max(self.trial.packed.stack));
+    /// The shader for scenes that need `stack`, with triangles that move or
+    /// without: built and tried once.
+    fn shader(self: &Arc<Self>, stack: u32, moving: bool) -> Result<wgpu::ComputePipeline, GpuError> {
+        // Deep enough for the trial scenes too.
+        let deepest = self.trials.iter().map(|trial| trial.packed.stack).fold(stack, u32::max);
+        let stack = rounded(deepest);
         let mut shaders = self.shaders.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(shader) = shaders.get(&stack) {
+        if let Some(shader) = shaders.get(&(stack, moving)) {
             return Ok(shader.clone());
         }
         let shader = self.guarded(|| {
             let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("path.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(source(stack).into()),
+                source: wgpu::ShaderSource::Wgsl(source(stack, moving).into()),
             });
             Ok(self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("path tracer"),
@@ -505,30 +515,36 @@ impl GpuRenderer {
                 cache: None,
             }))
         })?;
-        let apart = self.trial_of(shader.clone())?;
-        if !apart.is_rounding() {
-            return Err(GpuError::Wrong(format!(
-                "{:.2} % of the trial scene's pixels are off, {:+.3} % brighter, {:.2} % of a pass",
-                apart.off * 100.0,
-                apart.brighter * 100.0,
-                apart.passes * 100.0
-            )));
+        // One made for triangles that move renders the others as well.
+        for (number, trial) in (1..)
+            .zip(&self.trials)
+            .filter(|(_, trial)| moving || !trial.packed.moving)
+        {
+            let apart = self.tried(shader.clone(), trial)?;
+            if !apart.is_rounding() {
+                return Err(GpuError::Wrong(format!(
+                    "{:.2} % of the pixels of trial scene {number} are off, {:+.3} % brighter, {:.2} % of a pass",
+                    apart.off * 100.0,
+                    apart.brighter * 100.0,
+                    apart.passes * 100.0
+                )));
+            }
         }
-        shaders.insert(stack, shader.clone());
+        shaders.insert((stack, moving), shader.clone());
         Ok(shader)
     }
 
-    /// How far the trial scene rendered with `shader` is from what it should be.
-    fn trial_of(self: &Arc<Self>, shader: wgpu::ComputePipeline) -> Result<Apart, GpuError> {
-        let options = &self.trial.options;
-        let mut picture = self.trial.empty.clone();
-        let packed = &self.trial.packed;
+    /// How far `trial` rendered with `shader` is from what it should be.
+    fn tried(self: &Arc<Self>, shader: wgpu::ComputePipeline, trial: &Trial) -> Result<Apart, GpuError> {
+        let options = &trial.options;
+        let mut picture = trial.empty.clone();
+        let packed = &trial.packed;
         let mut frame = self.guarded(|| {
             let texels = self.copied(&packed.pictures)?;
             self.load(shader, packed, &texels, options, &picture)
         })?;
         frame.add_samples(&mut picture, options, u32::MAX, &RenderControl::default())?;
-        Ok(Apart::of(&picture.image(), &self.trial.expected))
+        Ok(Apart::of(&picture.image(), &trial.expected))
     }
 
     /// What `work` asks of the card, and what the card says about it.
@@ -748,7 +764,7 @@ impl Frame {
         let card = Arc::clone(&self.card);
         // Adaptive sampling only ever takes pixels off the list.
         if self.listed != Some(picture.sampled_count()) {
-            let list = picture.sampled();
+            let list = mixed(&picture.sampled());
             card.queue
                 .write_buffer(&self.pixels, row_bytes(self.parts.list), bytemuck::cast_slice(&list));
             self.listed = Some(list.len());
@@ -839,6 +855,30 @@ fn whole<T: bytemuck::Pod>(bytes: &[u8]) -> &[T] {
     }
 }
 
+/// The pixels of `list` in another order: pieces from all over the picture
+/// follow each other. In their own order, a dispatch over nothing but sky would
+/// teach [`Pace`] to do so much at once that the next one, over nothing but
+/// glass, could take a hundred times as long.
+fn mixed(list: &[u32]) -> Vec<u32> {
+    let pieces = list.len() / PIECE;
+    // Steps of about the golden section spread any few that follow each other
+    // evenly; without a common divisor they come by every piece once.
+    let mut step = (pieces * 618 / 1000).max(1);
+    while common_divisor(step, pieces) > 1 {
+        step += 1;
+    }
+    let whole = (0..pieces).flat_map(|k| {
+        let first = k * step % pieces * PIECE;
+        &list[first..first + PIECE]
+    });
+    // The rest comes last: it would push others off their workgroups.
+    whole.chain(&list[pieces * PIECE..]).copied().collect()
+}
+
+fn common_divisor(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { common_divisor(b, a % b) }
+}
+
 /// How much one dispatch does, found as a render goes: samples of pixels that
 /// take about [`DISPATCH`].
 #[derive(Clone, Copy, Debug)]
@@ -911,23 +951,25 @@ mod tests {
 
     #[test]
     fn shaders_validate() {
-        for stack in [16, 48, 96] {
+        for (stack, moving) in [(16, false), (48, true), (96, false)] {
+            let source = source(stack, moving);
             let module =
-                naga::front::wgsl::parse_str(&source(stack)).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+                naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             // Half floats in pictures: every card through Vulkan, Metal and
             // DirectX 12 reads them.
             let needed = naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
             naga::valid::Validator::new(naga::valid::ValidationFlags::all(), needed)
                 .validate(&module)
-                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
         }
     }
 
     #[test]
-    fn the_stack_follows_the_scene() {
-        assert!(SHADER.contains(STACK_LINE));
+    fn the_shader_follows_the_scene() {
+        assert!(SHADER.contains(STACK_LINE) && SHADER.contains(MOVING_LINE));
         assert_eq!([3, 33, 96, 97].map(rounded), [16, 48, 96, 112]);
-        assert!(source(112).contains("const STACK: u32 = 112u;"));
+        assert!(source(112, false).contains("const STACK: u32 = 112u;"));
+        assert!(source(16, true).contains("const MOVING: bool = true;") && source(16, false).contains(MOVING_LINE));
     }
 
     #[test]
@@ -961,6 +1003,32 @@ mod tests {
         // However fast: no more workgroups than every card takes.
         pace.work = u64::MAX;
         assert_eq!(pace.pixels(1), MOST_GROUPS * GROUP);
+    }
+
+    #[test]
+    fn every_dispatch_gets_pixels_from_all_over_the_picture() {
+        for n in [0, 1, PIECE - 1, PIECE, PIECE * 2 + 5, 1280 * 720, 3840 * 2160 + 77] {
+            let list: Vec<u32> = (0..u32::try_from(n).unwrap()).collect();
+            let order = mixed(&list);
+            // Workgroups stay whole, but for the last.
+            for pixels in order.as_chunks::<64>().0 {
+                assert!(pixels.windows(2).all(|pair| pair[1] == pair[0] + 1), "{n}");
+            }
+            // A run of 8 pieces reaches every quarter.
+            for run in order[..n / PIECE * PIECE].as_chunks::<{ PIECE * 8 }>().0 {
+                let mut quarters: Vec<usize> = run
+                    .iter()
+                    .step_by(PIECE)
+                    .map(|&i| usize::try_from(i).unwrap() * 4 / n)
+                    .collect();
+                quarters.sort_unstable();
+                quarters.dedup();
+                assert_eq!(quarters.len(), 4, "{n}");
+            }
+            let mut sorted = order;
+            sorted.sort_unstable();
+            assert_eq!(sorted, list, "{n}");
+        }
     }
 
     /// The shader's structs are as long as the rows packed for them.

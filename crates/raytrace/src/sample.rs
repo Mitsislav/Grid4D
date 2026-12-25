@@ -78,7 +78,12 @@ pub(crate) fn in_ball(rng: &mut Rng) -> Vec3 {
 /// A direction within `angle` (radians) of `axis` (unit), spread evenly over
 /// the cone's cap.
 pub(crate) fn in_cone(axis: Vec3, angle: f32, u: f32, v: f32) -> Vec3 {
-    let cos_max = angle.cos();
+    in_cap(axis, angle.cos(), u, v)
+}
+
+/// A direction whose cosine to `axis` (unit) is at least `cos_max`, spread
+/// evenly over that cap.
+pub(crate) fn in_cap(axis: Vec3, cos_max: f32, u: f32, v: f32) -> Vec3 {
     let cos_theta = 1.0 - u * (1.0 - cos_max);
     let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
     let phi = TAU * v;

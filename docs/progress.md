@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 21 — GPU rendering (v1.7), from 2026-12-24 |
 | Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
-| Current step | 21.3 — materials with pictures, layers, cut-outs, bumps and vertex colours render on the graphics card. R12 and R13 remain open |
-| Next implementation | 21.4 — the surroundings and the camera on the card: Sky, Environment, depth of field, motion blur |
-| Tests | 1337 workspace tests passed, 61 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.3 on two cards through Vulkan, and one of them through DirectX 12 on both. Clippy, rustfmt and `cargo deny` clean. |
+| Current step | 21.4 — a Sky, an Environment, depth of field and motion blur render on the graphics card. R12 and R13 remain open |
+| Next implementation | 21.5 — the rest on the card: subsurface scattering, all render passes, light groups and IDs |
+| Tests | 1342 workspace tests passed, 65 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.4 on two cards through Vulkan. Through DirectX 12 the new scenes passed on NVIDIA; on AMD those with moving things failed (a fault of its driver of 2022, see 21.4). Clippy, rustfmt and `cargo deny` clean. |
 
 ---
 
@@ -4505,6 +4505,52 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
 - **Not checked:** macOS, Linux on a real card and Intel cards; pictures larger
   than the card's memory (the refusal is the one tested for large pictures to
   render).
+
+**21.4 — Surroundings and the camera on the card (2026-12-25)**
+
+- **Built:** a Sky, an Environment with its picture, depth of field (round and
+  bladed apertures) and motion blur of objects and of the camera render on the
+  graphics card. For the user there is nothing to set: such scenes no longer go
+  to the processor.
+- **How:** the shader evaluates the sky's formula itself and draws directions
+  from the same table of brightness as the processor. Only triangles that move
+  are packed once more per moment of the shutter. Scenes where some do get a
+  shader of their own, so the question "does this one move?" costs the others
+  nothing: the five scenes of 21.3 take the same time as before.
+- **Four trial scenes** instead of one: a Sky through a bladed lens from a moving
+  camera, an Environment through a round one, and things that move.
+- **Angles by our own arc tangent.** The one built into cards may be off by a
+  texel in a large picture, so the shader has its own polynomial.
+- **Sunlight lost to rounding.** Whether a direction lies in the sun's disc,
+  half a degree wide, is decided in the seventh digit. The processor drew
+  directions from the disc and then asked whether they were in it: up to about
+  one in a thousand was not. What was drawn from the disc now counts as inside, on both
+  devices.
+- **A small fault of the processor's** found on the way: a glowing object that
+  grows while the shutter is open was weighed by its size at the frame. It is
+  weighed by its size at each moment now.
+- **One dispatch took 340 ms instead of 60.** Pixels went to the card from top
+  to bottom. Empty sky taught it to take a lot at once, and the next lot was
+  glass. On the slower card a 4K picture could have reached the two seconds
+  after which Windows resets a card. The weakness was there since 21.1. The
+  pixels now go in pieces from all over the picture: 60 to 150 ms, for about
+  5 % more time ([measurements](performance.md#surroundings-lens-and-motion-step-214)).
+- **AMD's DirectX 12 driver of 2022** does not come back from the shader for
+  moving things, and Windows resets the card (twice out of two, once with
+  nothing else running). Through Vulkan, which Grid4D prefers, the same card
+  passes every comparison. The trial catches it and the processor renders. The
+  cause inside the driver was not looked for, since each try resets the card.
+- **Out of memory while building** the interface's tests with eight jobs, once
+  more: four are enough.
+- **Checked:** all seventeen comparisons on an NVIDIA and an AMD card through
+  Vulkan, at most 0.10 % of the pixels off and 0.02 % in the new scenes; the new
+  scenes on the NVIDIA card through DirectX 12; two animations through the
+  program, one with a Sky, a lens and a camera that moves. All tests of the
+  workspace, Clippy, rustfmt, `cargo deny` and the licence list. On GitHub, the
+  checks of 21.3 passed, its comparisons on a software Vulkan among them; the
+  new scenes are compared there too from now on.
+- **Not checked:** the 4K case above was worked out, not provoked; macOS, Linux
+  on a real card and Intel cards.
 
 ---
 

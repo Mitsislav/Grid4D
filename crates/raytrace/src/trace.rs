@@ -987,7 +987,7 @@ impl Job<'_> {
                 let weight = match last_pdf {
                     Some(bsdf) => {
                         let distance2 = reach * reach;
-                        let light = self.triangle_density(hit.triangle, geometric.dot(v), distance2);
+                        let light = self.triangle_density(hit.triangle, geometric.dot(v), distance2, time);
                         // The ray past the last bounce brings only light
                         // that was also sampled directly.
                         if completing && light <= 0.0 {
@@ -1364,9 +1364,9 @@ impl Job<'_> {
 
     /// The density per solid angle with which direct sampling picks the point
     /// of `triangle` seen at `distance2` (squared) and at cosine `cos` to its
-    /// normal (0 when it is not in the table).
-    fn triangle_density(&self, triangle: usize, cos: f32, distance2: f32) -> f32 {
-        let area = self.scene.triangle_area(triangle);
+    /// normal, at `time` (0 when it is not in the table).
+    fn triangle_density(&self, triangle: usize, cos: f32, distance2: f32, time: f32) -> f32 {
+        let area = self.scene.triangle_area(triangle, time);
         let cos = cos.abs();
         if area <= f32::MIN_POSITIVE || cos <= 1e-6 {
             return 0.0;

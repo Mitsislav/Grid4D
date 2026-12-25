@@ -21,13 +21,13 @@ use glam::Vec3;
 use grid4d_eval::EvaluatedScene;
 use grid4d_raytrace::{
     Adaptive, CameraProjection, Image, Pictures, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene,
-    Texturing, ThinLens, denoise,
+    Texturing, denoise,
     pack::Unsupported,
     proof::{self, Apart},
     render,
 };
 use grid4d_raytrace_gpu::{Choice, GpuError, GpuRenderer};
-use grid4d_scene::{Document, Material, MaterialTag, Node, NodeId, ObjectKind, Pass, Passes, Sky, Tag};
+use grid4d_scene::{Document, Material, MaterialTag, Node, NodeId, ObjectKind, Pass, Passes, Tag};
 
 #[path = "../../raytrace/examples/shared/scenes.rs"]
 #[allow(dead_code, reason = "shared with the examples")]
@@ -258,17 +258,12 @@ fn proof_bytes() -> u64 {
     pictures.iter().map(|picture| picture.words() * 4).sum()
 }
 
-/// Bricks raised by their height picture, which then bends nothing more.
+/// Bricks under a Sky, raised by their height picture, which then bends
+/// nothing more.
 #[test]
 #[ignore = "needs a graphics card"]
 fn displaced_bricks() {
-    let (mut doc, pictures) = shared::bricks_scene();
-    let sky = doc
-        .scene
-        .iter()
-        .find(|(_, node)| matches!(node.data.kind, ObjectKind::Sky(_)));
-    let sky = sky.unwrap().0;
-    doc.scene.remove(sky);
+    let (doc, pictures) = shared::bricks_scene();
     let camera = RenderCamera::framing(Vec3::new(-150.0, 0.0, -60.0), Vec3::new(150.0, 90.0, 120.0), 0.7);
     let mut evaluated = EvaluatedScene::for_render();
     evaluated.update(&doc.scene);
@@ -290,6 +285,74 @@ fn displaced_bricks() {
         ..RenderOptions::default()
     };
     assert_same(&scene, &camera, &options, "displaced");
+}
+
+/// A Sky and an Environment's picture as lights and background, through a lens,
+/// from a camera that moves, with and without things that move: the scenes a
+/// card is tried with, larger.
+#[test]
+#[ignore = "needs a graphics card"]
+fn surroundings_a_lens_and_the_shutter() {
+    for (sky, moving, name) in [
+        (true, false, "sky"),
+        (false, false, "environment"),
+        (false, true, "environment, moving"),
+        (true, true, "sky, moving"),
+    ] {
+        let (scene, camera, options) = proof::surrounded(sky, moving);
+        let options = RenderOptions {
+            width: 320,
+            height: 180,
+            ..options
+        };
+        assert_same(&scene, &camera, &options, name);
+    }
+}
+
+/// An Environment without a picture, seen by a mirrored camera that turns.
+#[test]
+#[ignore = "needs a graphics card"]
+fn grey_all_round_and_a_mirrored_camera() {
+    let mut doc = Document::new("grey");
+    add(&mut doc, sphere(50.0), Vec3::ZERO, |m| m.metallic = 0.5);
+    let grey = ObjectKind::Environment(grid4d_scene::Environment::default());
+    doc.scene.insert(Node::new("Grey", grey));
+    let still = RenderCamera::framing(Vec3::splat(-60.0), Vec3::splat(60.0), 0.75);
+    let turned = |angle: f32| still.world * glam::Mat4::from_rotation_y(angle);
+    let mirrored = glam::Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+    let camera = RenderCamera {
+        world: still.world * mirrored,
+        end: Some(turned(0.4) * mirrored),
+        ..still
+    };
+    let options = RenderOptions {
+        width: 320,
+        height: 180,
+        samples: 16,
+        bounces: 2,
+        ..RenderOptions::default()
+    };
+    assert_same(&build(&doc, camera), &camera, &options, "grey, mirrored");
+}
+
+/// The denoiser's data and Adaptive where nothing stands still: depth and
+/// normals are those of each sample's moment.
+#[test]
+#[ignore = "needs a graphics card"]
+fn adaptive_sampling_of_things_that_move() {
+    let (scene, camera, options) = proof::surrounded(true, true);
+    let options = RenderOptions {
+        width: 320,
+        height: 180,
+        samples: 64,
+        adaptive: Some(Adaptive {
+            min_samples: 16,
+            threshold: 0.05,
+        }),
+        ..options
+    };
+    let (got, expected) = both(&scene, &camera, &options, data_passes(), true, 13);
+    assert_apart(&got, &expected, "adaptive, moving");
 }
 
 #[test]
@@ -443,27 +506,9 @@ fn what_the_card_cannot_render_yet_is_refused() {
     let options = RenderOptions::default();
     let refused = |doc: &Document, camera: &RenderCamera| build(doc, *camera).packed(camera, &options).err();
     assert_eq!(refused(&doc, &camera), Some(Unsupported::Subsurface));
-    let mut doc = Document::new("sky");
-    assert_eq!(refused(&doc, &camera), None);
-    let lens = RenderCamera {
-        lens: Some(ThinLens {
-            radius: 1.0,
-            focus_distance: 100.0,
-            blades: 0,
-            rotation: 0.0,
-        }),
-        ..camera
-    };
-    assert_eq!(refused(&doc, &lens), Some(Unsupported::DepthOfField));
-    let moving = RenderCamera {
-        end: Some(camera.world),
-        ..camera
-    };
-    assert_eq!(refused(&doc, &moving), Some(Unsupported::MotionBlur));
-    doc.scene.insert(Node::new("Sky", ObjectKind::Sky(Sky::default())));
-    assert_eq!(refused(&doc, &camera), Some(Unsupported::Environment));
     assert_eq!(
-        GpuError::from(Unsupported::Environment).to_string(),
-        "not rendered on the graphics card yet: Environment"
+        GpuError::from(Unsupported::Subsurface).to_string(),
+        "not rendered on the graphics card yet: Subsurface"
     );
+    assert_eq!(refused(&Document::new("nothing"), &camera), None);
 }

@@ -38,7 +38,7 @@ references, no `unsafe`, no `unwrap`, exhaustive `match`, and
     · [Phase 13 — Extensibility](#phase-13--extensibility-v013)
     · [Phase 14 — Stabilisation](#phase-14--stabilisation-v10)
 17. [After 1.0 — the road to a complete suite](#after-10--the-road-to-a-complete-suite)
-    · [Phase 15 — Materials, UVs and textures](#phase-15--materials-uvs-and-textures-v11)
+    · [Phase 15 — Materials, UVs and textures](#phase-15--materials-uvs-and-textures-v11-)
     · Phases 16 – 19 (in detail): render quality, modelling 2, fields and motion graphics 2, sculpting and painting
     · Phases 20 – 24 (outlines): characters and animation 2, simulation 2, nodes, GPU rendering, pipeline
 18. [Cross-cutting: testing, performance, CI, docs](#cross-cutting-testing-performance-ci-docs)
@@ -2314,7 +2314,7 @@ processor does, and the picture is the same.
 | 21.4 | M | **Surroundings and the camera**: Sky, Environment, depth of field, motion blur |
 | 21.5 | M | **The rest**: subsurface scattering, all render passes, light groups and IDs. Every scene renders on the card |
 | 21.6 | M | **The Render View on the card**, changed materials and lights without packing the whole scene again; the decision about a rasterised preview |
-| 21.7 | S | The manual's chapter, an acceptance test, the budget re-measured (foliage: D68); release v1.7 |
+| 21.7 | S | The manual's chapter, an acceptance test, the budget re-measured (foliage: D68; things that move); release v1.7 |
 
 ### Acceptance
 
@@ -2593,5 +2593,7 @@ prototype against the processor and wrote the plan and its
 the program: final renders use it when it can render the scene, after it has
 rendered a trial scene right, and go on with the processor if it fails. Step
 21.3 (2026-12-25) taught it materials: pictures, layers, cut-outs, bumps and
-vertex colours. **Next action:** 21.4, the surroundings and the camera (Sky,
-Environment, depth of field, motion blur).
+vertex colours. Step 21.4 (2026-12-25) added the surroundings and the camera:
+Sky, Environment, depth of field and motion blur. **Next action:** 21.5, the
+rest (subsurface scattering, all render passes, light groups and IDs), after
+which every scene renders on the card.
