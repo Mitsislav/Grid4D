@@ -2285,8 +2285,9 @@ processor does, and the picture is the same.
   card follows the same paths with the same random numbers (D67), so tests
   compare pixels, not noise, and an animation can change device unseen.
 * **One shader with the boxes first, then the triangles** (D68). Queues by
-  kind of work (a wavefront) come only if the measurements of 21.3 ask for
-  them: pictures and layers make the shader longer.
+  kind of work (a wavefront) would come only if the measurements of 21.3 asked
+  for them. They did not: see the
+  [measurements](performance.md#pictures-on-the-card-step-213).
 * **Vulkan or Metal, else DirectX 12; never software** (D69).
 * **The card proves itself** (D70) on a small scene before its first use with
   a driver. Two of the five combinations tried in 21.1 were wrong in silence.
@@ -2313,7 +2314,7 @@ processor does, and the picture is the same.
 | 21.4 | M | **Surroundings and the camera**: Sky, Environment, depth of field, motion blur |
 | 21.5 | M | **The rest**: subsurface scattering, all render passes, light groups and IDs. Every scene renders on the card |
 | 21.6 | M | **The Render View on the card**, changed materials and lights without packing the whole scene again; the decision about a rasterised preview |
-| 21.7 | S | The manual's chapter, an acceptance test, the budget re-measured; release v1.7 |
+| 21.7 | S | The manual's chapter, an acceptance test, the budget re-measured (foliage: D68); release v1.7 |
 
 ### Acceptance
 
@@ -2499,7 +2500,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D65 | Starter scenes | Our own documents, built into the program and opened as untitled copies; no downloads | Phase 20 |
 | D66 | Where GPU rendering lives | A crate of its own, `grid4d-raytrace-gpu`, on `grid4d-raytrace` and wgpu; the renderer itself only packs its scene into plain tables. Its own device, apart from the viewport's | Phase 21 |
 | D67 | The same paths | The shader draws the processor's random numbers in the same order: pictures equal but for rounding, tests with narrow limits, a change of device unseen. Our own hierarchy in the shader: wgpu's hardware ray tracing needs `unsafe` | Phase 21 |
-| D68 | One shader, no queues | A path is followed in one shader, boxes first and then triangles (1.4 – 3.1 times as fast as mixed). A wavefront only if pictures and layers (21.3) slow it down by more than a quarter | Phase 21 |
+| D68 | One shader, no queues | A path is followed in one shader, boxes first and then triangles (1.4 – 3.1 times as fast as mixed). A wavefront only if pictures and layers (21.3) slow it down by more than a quarter. Measured in 21.3: pictures and layers cost 24 %, holes in surfaces 2.2 × (the processor 1.5 ×), even with a walk through the hierarchy that stops, asks and goes on. The holes' cost lies in the walk, which queues by kind of material would not shorten. No wavefront; foliage is looked at again in 21.7 | Phase 21 |
 | D69 | Which interface | Vulkan or Metal first, DirectX 12 only without them (its shader compiler takes 15 – 50 s), never a card played by software | Phase 21 |
 | D70 | The card proves itself | A small scene rendered by both devices before the first use with a driver; one that differs is not used | Phase 21 |
 | D71 | Render With | A preference of the machine (Automatic, Graphics Card, Processor), not document data | Phase 21 |
@@ -2517,7 +2518,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R16 | Encoding speed | Without assembly the encoder is slower: 230 ms for a 1280 × 720 frame on 16 threads (2026-12-22), small beside a path-traced frame; tiles keep it parallel. Watch it when Phase 21 makes frames fast | Phase 20 |
 | R17 | Sound on three systems | Output needs system interfaces (ALSA headers to build on Linux) and has no device in CI; the spike of 20.5 decides, and a missing device must never stop Grid4D | Phase 20 |
 | R18 | Faulty shader compilers | Drivers build a shader wrong without an error (found in 21.1: AMD's Vulkan of 2022, Windows' software card). The self-test (D70), narrow limits and the processor as fallback; every fault noted in [render-gpu.md](reference/render-gpu.md#known-compiler-faults) | Phase 21 |
-| R19 | Memory on the card | The whole scene must fit, pictures included; a scene that does not goes to the processor. Watch pictures (21.3), the largest part | Phase 21 |
+| R19 | Memory on the card | The whole scene must fit, pictures included; a scene that does not goes to the processor. Watch pictures (21.3), the largest part: each is there once, only while a render lasts, and counts against the card's largest buffer in one table | Phase 21 |
 | R20 | One computer to measure on | Only an NVIDIA and an AMD card under Windows here: Metal, Linux and Intel cards are untried until someone runs `compare` on them | Phase 21 |
 
 ---
@@ -2590,5 +2591,7 @@ Phase 21 (GPU rendering, v1.7) started on 2026-12-24. Step 21.1 measured a
 prototype against the processor and wrote the plan and its
 [spec](reference/render-gpu.md). Step 21.2 (2026-12-25) brought the card into
 the program: final renders use it when it can render the scene, after it has
-rendered a trial scene right, and go on with the processor if it fails.
-**Next action:** 21.3, materials with pictures on the card.
+rendered a trial scene right, and go on with the processor if it fails. Step
+21.3 (2026-12-25) taught it materials: pictures, layers, cut-outs, bumps and
+vertex colours. **Next action:** 21.4, the surroundings and the camera (Sky,
+Environment, depth of field, motion blur).

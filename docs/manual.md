@@ -4141,7 +4141,7 @@ render part of an animation on another one.
 | Choice | Effect |
 |--------|--------|
 | **Automatic** | The graphics card when it can render the scene, else the processor |
-| **Graphics Card** | The same, and the Picture Viewer writes why when it could not. On Windows it also tries DirectX 12, whose first render can take up to a minute to start |
+| **Graphics Card** | The same, and the Picture Viewer writes why when it could not. On Windows it also tries DirectX 12, whose first render can take one to two minutes to start |
 | **Processor** | Always the processor. Choose it to keep the card free for another program |
 
 ![A render in the Picture Viewer, whose last line names the graphics card, beside the Preferences with Render With on Automatic](images/manual/render-with.png)
@@ -4154,9 +4154,14 @@ graphics card…"): Grid4D has the card render a small test scene and compares i
 with the processor's. A card that gets it wrong is not used, and Grid4D tells
 you. A newer driver often helps.
 
+Everything about materials is there but subsurface scattering: pictures on
+every channel, layers of materials, cut-outs, bumps, displacement and vertex
+colours. The pictures take room in the card's memory while the render lasts,
+about 64 MB for one of 4096 × 4096, and an animation copies them only once.
+
 **These scenes go to the processor for now:**
 
-- materials with pictures, or with subsurface scattering, and vertex colours;
+- materials with subsurface scattering;
 - a Sky or an Environment;
 - depth of field and motion blur;
 - render passes other than Alpha, Depth, Normal and Albedo;

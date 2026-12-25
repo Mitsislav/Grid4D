@@ -6,11 +6,12 @@
 //! cargo run --release -p grid4d-raytrace-gpu --example compare -- [scene …] [option …]
 //! ```
 //!
-//! Scenes: `demo`, `studio`, `interior`, `dense` (all when none is named).
-//! Options: `--samples <n>` (16), `--size <w>x<h>` (1280x720), `--vulkan`,
-//! `--dx12`, `--metal` (what Grid4D would choose when none is given),
-//! `--economical` (the card that saves power), `--software` (the system's
-//! rasteriser), `--pictures <folder>`.
+//! Scenes: `demo`, `studio`, `interior`, `dense`, `pictures` (all when none is
+//! named). Options: `--samples <n>` (16), `--size <w>x<h>` (1280x720),
+//! `--plain` (materials without their pictures), `--vulkan`, `--dx12`,
+//! `--metal` (what Grid4D would choose when none is given), `--economical`
+//! (the card that saves power), `--software` (the system's rasteriser),
+//! `--pictures <folder>`.
 //!
 //! Both follow the same paths with the same random numbers, so what differs
 //! is rounding: "Apart" is the root mean square difference of the 8-bit sRGB
@@ -20,13 +21,13 @@
 
 use std::{error::Error, path::PathBuf, time::Instant};
 
-use grid4d_raytrace::{Image, RenderControl, render};
+use grid4d_raytrace::{Image, Pictures, RenderControl, render};
 use grid4d_raytrace_gpu::{Choice, GpuRenderer, Rendered};
 
 #[path = "../../raytrace/examples/shared/scenes.rs"]
 mod scenes;
 
-use scenes::{build, demo, dense, interior, ms, options, rmse, save, studio};
+use scenes::{build, demo, dense, interior, ms, options, pictured, rmse, save, studio};
 
 /// The share of pixels whose 8-bit values are more than 2 apart, in percent.
 fn off(a: &Image, b: &Image) -> f64 {
@@ -60,6 +61,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut samples = 16;
     let mut size = (1280, 720);
     let mut pictures: Option<PathBuf> = None;
+    let mut plain = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -68,6 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--metal" => backends |= wgpu::Backends::METAL,
             "--economical" => choice = Choice::Economical,
             "--software" => choice = Choice::Software,
+            "--plain" => plain = true,
             "--samples" => samples = args.next().unwrap_or_default().parse()?,
             "--size" => {
                 let text = args.next().unwrap_or_default();
@@ -99,10 +102,19 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!(
         "|-------|-----------|------|--------|-------|-----|----------|------|--------|--------|----------------------|"
     );
-    for make in [demo, studio, interior, dense] {
-        let scene = make();
-        if !names.is_empty() && !names.iter().any(|n| n == scene.name) {
+    for (name, make) in [
+        ("demo", demo as fn() -> scenes::Scene),
+        ("studio", studio),
+        ("interior", interior),
+        ("dense", dense),
+        ("pictures", pictured),
+    ] {
+        if !names.is_empty() && !names.iter().any(|n| n == name) {
             continue;
+        }
+        let mut scene = make();
+        if plain {
+            scene.pictures = Pictures::new();
         }
         let built = build(&scene, 16.0 / 9.0);
         let options = options(&scene, size.0, size.1, samples, 0);

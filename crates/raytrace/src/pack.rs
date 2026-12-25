@@ -7,12 +7,16 @@
 //! described where they are made and mirrored by the structs at the top of
 //! `path.wgsl`. Triangles are in the order the hierarchy's leaves count them.
 
+use std::sync::Arc;
+
 use glam::Vec3;
 use grid4d_geom::BvhNode;
 use grid4d_scene::{AreaShape, Falloff, LightShadow, LightType};
 
+pub use crate::details::{EVERYWHERE, GREY, HALF, LINEAR, MATERIAL_ROWS, PARALLEL, SRGB, VALUE_ROWS};
 use crate::{
-    CameraProjection, RenderCamera, RenderOptions, RenderScene,
+    CameraProjection, Picture, RenderCamera, RenderOptions, RenderScene,
+    details::{Details, Look},
     lights::Entry,
     scene::{Light, Surface},
     trace::automatic_light,
@@ -27,10 +31,6 @@ pub const NONE: u32 = u32::MAX;
 /// Why a render cannot be packed yet: it is rendered by the processor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsupported {
-    /// Materials that read pictures.
-    Pictures,
-    /// Materials multiplied by a vertex colour.
-    VertexColours,
     /// Light scattering inside a material.
     Subsurface,
     /// A Sky or an Environment.
@@ -53,15 +53,23 @@ pub struct Packed {
     /// triangles), its highest corner and 0.
     pub nodes: Vec<Row>,
     /// 3 rows each: the corners, with the triangle's number in the scene, its
-    /// object and its [`SOLID`] / [`OPAQUE`] flags.
+    /// object and its [`SOLID`] / [`OPAQUE`] / [`PARTLY`] flags.
     pub triangles: Vec<Row>,
     /// 3 rows each: the corners' smoothed normals; with the first, the
     /// chance that the triangle is chosen as a light.
     pub normals: Vec<Row>,
-    /// 4 rows each: colour, roughness; emission, metallic; specular,
+    /// 5 rows each: colour, roughness; emission, metallic; specular,
     /// transmission, index of refraction, clear coat; the coat's roughness,
-    /// flags, and the bits of the linked lights that do not light it.
+    /// flags, and the bits of the linked lights that do not light it; for
+    /// one that does not look the same all over, the row of its top layer in
+    /// [`Self::details`], how many it has, and its first triangle in the scene.
     pub objects: Vec<Row>,
+    /// Layers, their materials and what corners have for them, found by row
+    /// numbers.
+    pub details: Vec<Row>,
+    /// The pictures the materials read. Their texels follow each other in one
+    /// table of 32-bit words.
+    pub pictures: Vec<Arc<Picture>>,
     /// 4 rows each: position, type; direction, shadow (0 none, 1 hard,
     /// 2 soft); colour, link; the cone's cosines (outer, inner), radius,
     /// falloff.
@@ -79,10 +87,13 @@ pub struct Packed {
 /// The rows of [`Packed::globals`].
 pub const GLOBAL_ROWS: usize = 6;
 
-/// Triangle and object flags: the surface is there (not cut out).
+/// Triangle and object flags: the surface is there, at least at some points
+/// (0: it is cut out everywhere).
 pub const SOLID: u32 = 1;
-/// The surface is there and lets no light through.
+/// Where the surface is there it lets no light through.
 pub const OPAQUE: u32 = 2;
+/// The surface is there at some points and cut out at others.
+pub const PARTLY: u32 = 4;
 
 /// Set where a box leads to triangles: 3 bits for how many (less one) and 28
 /// for the first follow.
@@ -93,7 +104,7 @@ const LEAF_TRIANGLES: u32 = 8;
 /// Render flags (in the globals): light after a bounce is capped.
 pub const CLAMP: u32 = 1;
 
-fn row(v: Vec3, w: u32) -> Row {
+pub(crate) fn row(v: Vec3, w: u32) -> Row {
     [v.x.to_bits(), v.y.to_bits(), v.z.to_bits(), w]
 }
 
@@ -101,7 +112,7 @@ fn row_f(v: Vec3, w: f32) -> Row {
     row(v, w.to_bits())
 }
 
-fn count(n: usize) -> u32 {
+pub(crate) fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
@@ -123,11 +134,14 @@ impl RenderScene {
         }
         let mut packed = Packed::default();
         let mut flags = Vec::new();
-        for (surface, unlit) in self.object_surfaces()? {
-            let (rows, flag) = pack_object(surface, unlit);
-            packed.objects.extend(rows);
-            flags.push(flag);
+        let mut details = Details::default();
+        for (object, triangles) in self.objects() {
+            let look = details.look(self, object, &triangles)?;
+            packed.objects.extend(pack_object(&look, object.unlit, triangles.start));
+            flags.push(look.flags);
         }
+        packed.details = details.rows;
+        packed.pictures = details.pictures;
         self.pack_triangles(&mut packed, &flags, options);
         self.pack_lights(&mut packed, camera, options);
         packed.globals = self.pack_globals(&packed, camera, options);
@@ -313,17 +327,9 @@ fn lead_to(rows: &mut Vec<Row>, leaf: &BvhNode) -> (u32, u32) {
     (count(place / 4), below + 1)
 }
 
-/// An object's surface as rows, and its flags.
-fn pack_object(surface: Option<Surface>, unlit: u64) -> ([Row; 4], u32) {
-    let flags = match &surface {
-        None => 0,
-        Some(s) if s.transmitted() > 0.0 => SOLID,
-        Some(_) => SOLID | OPAQUE,
-    };
-    let s = surface.unwrap_or(Surface::plain(Vec3::ZERO, 1.0, 0.0, Vec3::ZERO));
-    // The low and the high half of the mask.
-    let [a, b, c, d, e, f, g, h] = unlit.to_le_bytes();
-    let rows = [
+/// The first rows of a surface: all but its coat's roughness.
+pub(crate) fn surface_rows(s: &Surface) -> [Row; 3] {
+    [
         row_f(s.color, s.roughness),
         row_f(s.emission, s.metallic),
         [
@@ -332,14 +338,27 @@ fn pack_object(surface: Option<Surface>, unlit: u64) -> ([Row; 4], u32) {
             s.ior.to_bits(),
             s.clearcoat.to_bits(),
         ],
+    ]
+}
+
+fn pack_object(look: &Look, unlit: u64, first_triangle: usize) -> [Row; 5] {
+    let s = look.surface.unwrap_or(Surface::plain(Vec3::ZERO, 1.0, 0.0, Vec3::ZERO));
+    // The low and the high half of the mask.
+    let [a, b, c, d, e, f, g, h] = unlit.to_le_bytes();
+    let [color, emission, rest] = surface_rows(&s);
+    let (layers, how_many) = look.layers;
+    [
+        color,
+        emission,
+        rest,
         [
             s.clearcoat_roughness.to_bits(),
-            flags,
+            look.flags,
             u32::from_le_bytes([a, b, c, d]),
             u32::from_le_bytes([e, f, g, h]),
         ],
-    ];
-    (rows, flags)
+        [layers, how_many, count(first_triangle), 0],
+    ]
 }
 
 fn pack_light(light: &Light) -> [Row; 4] {

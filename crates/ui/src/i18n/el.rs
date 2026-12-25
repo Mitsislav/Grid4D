@@ -3417,7 +3417,6 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "δεν υπάρχει κάρτα γραφικών που να μπορεί να χρησιμοποιηθεί",
     ),
     ("no limit (180°)", "χωρίς όριο (180°)"),
-    ("pictures on materials", "εικόνες σε υλικά"),
     (
         "render passes other than Alpha, Depth, Normal and Albedo",
         "render passes εκτός από Άλφα, Βάθος, Κάθετα και Albedo",
@@ -3449,7 +3448,6 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("unexpected {0}", "απρόσμενο {0}"),
     ("unknown function `{0}`", "άγνωστη συνάρτηση `{0}`"),
     ("unknown name `{0}`", "άγνωστο όνομα `{0}`"),
-    ("vertex colours", "χρώματα κορυφών"),
     ("write `&&` for “and”", "γράψτε `&&` για το «και»"),
     ("write `==` to compare", "γράψτε `==` για σύγκριση"),
     ("write `||` for “or”", "γράψτε `||` για το «ή»"),

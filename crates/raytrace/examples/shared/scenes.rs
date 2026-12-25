@@ -1,13 +1,16 @@
 //! The render budget's scenes and how pictures are compared: shared by the
 //! `budget` example here and `compare` in `grid4d-raytrace-gpu`.
 
-use std::{error::Error, fs::File, io::BufWriter, path::Path, time::Duration};
+use std::{error::Error, fs::File, io::BufWriter, path::Path, sync::Arc, time::Duration};
 
 use glam::{Vec3, camera::rh};
 use grid4d_eval::EvaluatedScene;
-use grid4d_raytrace::{CameraProjection, Image, Pictures, RenderCamera, RenderOptions, RenderScene, Texturing};
+use grid4d_raytrace::{
+    CameraProjection, Image, Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels, Texturing,
+};
 use grid4d_scene::{
-    Document, Falloff, LightDetails, LightShadow, LightType, Material, MaterialTag, Node, ObjectKind, Tag, Transform,
+    Channel, Document, Falloff, LightDetails, LightShadow, LightType, Material, MaterialTag, Node, ObjectKind,
+    Projection, Tag, Texture, TextureId, TextureSlot, Transform,
 };
 
 /// A reference scene: its document, camera and bounces.
@@ -16,6 +19,8 @@ pub struct Scene {
     pub doc: Document,
     pub camera: RenderCamera,
     pub bounces: u32,
+    /// The pictures its materials read.
+    pub pictures: Pictures,
 }
 
 fn looking(eye: Vec3, target: Vec3, fov_y_deg: f32) -> RenderCamera {
@@ -92,6 +97,7 @@ pub fn demo() -> Scene {
         doc,
         camera,
         bounces: 2,
+        pictures: Pictures::new(),
     }
 }
 
@@ -193,6 +199,7 @@ pub fn studio() -> Scene {
         doc,
         camera: looking(Vec3::new(40.0, 170.0, 520.0), Vec3::new(10.0, 50.0, 0.0), 35.0),
         bounces: 4,
+        pictures: Pictures::new(),
     }
 }
 
@@ -251,6 +258,7 @@ pub fn interior() -> Scene {
         doc,
         camera: looking(Vec3::new(330.0, 170.0, 330.0), Vec3::new(-60.0, 70.0, -120.0), 60.0),
         bounces: 4,
+        pictures: Pictures::new(),
     }
 }
 
@@ -294,16 +302,221 @@ pub fn dense() -> Scene {
         doc,
         camera: looking(Vec3::new(180.0, 200.0, 320.0), Vec3::new(0.0, 80.0, 0.0), 40.0),
         bounces: 2,
+        pictures: Pictures::new(),
     }
+}
+
+/// A side of the pictures of [`pictured`], in texels.
+const SIDE: u32 = 2048;
+
+/// Adds a [`SIDE`] × [`SIDE`] picture made by `texel(x, y)`.
+fn painted(scene: &mut Scene, srgb: bool, texel: impl Fn(u32, u32) -> [u8; 4]) -> TextureId {
+    let places = (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y)));
+    let bytes: Vec<u8> = places.flat_map(|(x, y)| texel(x, y)).collect();
+    let texels = if srgb {
+        Texels::Srgb8(bytes.into())
+    } else {
+        Texels::Linear8(bytes.into())
+    };
+    let id = scene
+        .doc
+        .scene
+        .textures_mut()
+        .insert(Texture::linked("painted.png".into()));
+    if let Some(picture) = Picture::new(SIDE, SIDE, texels) {
+        scene.pictures.insert(id, Arc::new(picture));
+    }
+    id
+}
+
+/// A courtyard full of pictures of 2048 × 2048: a floor of planks (colour,
+/// roughness and bends, tiled), a plastered wall (bumps), a coated ball, a
+/// crate with a label that has holes, and 1 500 leaves cut out of squares, in
+/// the sun.
+pub fn pictured() -> Scene {
+    let mut scene = Scene {
+        name: "pictures",
+        doc: Document::new("pictures"),
+        camera: looking(Vec3::new(260.0, 190.0, 520.0), Vec3::new(-10.0, 80.0, -40.0), 42.0),
+        bounces: 3,
+        pictures: Pictures::new(),
+    };
+    let speck = |x: u32, y: u32| {
+        let mixed = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263)).wrapping_mul(1_274_126_177);
+        u32::from((mixed ^ (mixed >> 15)).to_le_bytes()[2])
+    };
+    let byte = |v: u32| u8::try_from(v).unwrap_or(u8::MAX);
+    // Specks `cell` texels wide that run into each other, 0 to 255.
+    let soft = |x: u32, y: u32, cell: u32| {
+        let mix = |a: u32, b: u32, at: u32| (a * (cell - at) + b * at) / cell;
+        let (i, j) = (x / cell, y / cell);
+        let row = |j: u32| mix(speck(i, j), speck(i + 1, j), x % cell);
+        mix(row(j), row(j + 1), y % cell)
+    };
+    let wood = painted(&mut scene, true, |x, y| {
+        let gap = y % 256 < 6;
+        let shade = if gap {
+            30
+        } else {
+            110 + (y / 256 % 3) * 25 + speck(x / 64, y) / 8
+        };
+        [byte(shade), byte(shade * 3 / 4), byte(shade / 2), 255]
+    });
+    let worn = painted(&mut scene, false, |x, y| {
+        let v = byte(90 + soft(x, y, 40) / 2);
+        [v, v, v, 255]
+    });
+    let grooves = painted(&mut scene, false, |_, y| {
+        let up = match y % 256 {
+            0..6 => 40,
+            6..12 => 215,
+            _ => 128,
+        };
+        [128, up, 230, 255]
+    });
+    let plaster = painted(&mut scene, false, |x, y| {
+        let v = byte(soft(x, y, 24) / 3 + soft(x, y, 90) * 2 / 3);
+        [v, v, v, 255]
+    });
+    let round = |x: u32, y: u32| i64::from(x).pow(2) + i64::from(y).pow(2);
+    let holes = painted(&mut scene, false, |x, y| {
+        let inside = round((x % 512).abs_diff(256), (y % 512).abs_diff(256)) < 180 * 180;
+        let v = if inside { 0 } else { 255 };
+        [v, v, v, 255]
+    });
+    let leaf = painted(&mut scene, true, |x, y| {
+        // Two arcs that meet: a leaf from corner to corner.
+        let inside = round(x, SIDE - y) < 1900 * 1900 && round(SIDE - x, y) < 1900 * 1900;
+        [
+            40,
+            byte(110 + speck(x / 8, y / 8) / 4),
+            30,
+            if inside { 255 } else { 0 },
+        ]
+    });
+    let slot = |texture: TextureId, tiling: f32| TextureSlot {
+        tiling: [tiling; 2],
+        ..TextureSlot::new(texture)
+    };
+    let mut place = |kind: ObjectKind, transform: Transform, tags: Vec<(Projection, Material)>| {
+        let tags = tags.into_iter().map(|(projection, material)| {
+            let id = scene.doc.scene.materials_mut().insert(material);
+            Tag::Material(MaterialTag {
+                projection,
+                ..MaterialTag::new(Some(id))
+            })
+        });
+        let tags = tags.collect();
+        let mut node = Node::new("Object", kind).with_transform(transform);
+        node.data.tags = tags;
+        scene.doc.scene.insert(node);
+    };
+    let plane = |width: f32, depth: f32| ObjectKind::Plane {
+        width,
+        depth,
+        width_segments: 1,
+        depth_segments: 1,
+    };
+    place(
+        plane(1400.0, 1400.0),
+        at(Vec3::ZERO),
+        vec![(
+            Projection::Uv,
+            material("Planks", [1.0; 3], 0.5, |m| {
+                *m.map_mut(Channel::BaseColor) = Some(slot(wood, 6.0));
+                *m.map_mut(Channel::Roughness) = Some(slot(worn, 6.0));
+                *m.map_mut(Channel::Normal) = Some(slot(grooves, 6.0));
+            }),
+        )],
+    );
+    place(
+        plane(1400.0, 500.0),
+        at(Vec3::new(0.0, 250.0, -260.0)).with_rotation_deg(Vec3::new(0.0, 90.0, 0.0)),
+        vec![(
+            Projection::Uv,
+            material("Plaster", [0.75, 0.7, 0.62], 0.9, |m| {
+                m.bump_height = 1.0;
+                *m.map_mut(Channel::Bump) = Some(slot(plaster, 1.0));
+            }),
+        )],
+    );
+    place(
+        ObjectKind::Sphere {
+            radius: 60.0,
+            segments: 64,
+        },
+        at(Vec3::new(120.0, 61.0, 60.0)),
+        vec![(
+            Projection::Uv,
+            material("Coated", [0.6, 0.12, 0.08], 0.5, |m| {
+                m.clearcoat = 1.0;
+                *m.map_mut(Channel::Roughness) = Some(slot(worn, 1.0));
+                *m.map_mut(Channel::Metallic) = Some(slot(holes, 2.0));
+            }),
+        )],
+    );
+    place(
+        ObjectKind::Cube {
+            size: Vec3::new(130.0, 110.0, 110.0),
+            segments: [1, 1, 1],
+        },
+        at(Vec3::new(-150.0, 56.0, -20.0)).with_rotation_deg(Vec3::new(20.0, 0.0, 0.0)),
+        vec![
+            (
+                Projection::Box,
+                material("Crate", [1.0; 3], 0.6, |m| {
+                    *m.map_mut(Channel::BaseColor) = Some(slot(wood, 1.0));
+                }),
+            ),
+            (
+                Projection::Uv,
+                material("Label", [0.1, 0.25, 0.5], 0.3, |m| {
+                    *m.map_mut(Channel::Opacity) = Some(slot(holes, 1.0));
+                }),
+            ),
+        ],
+    );
+    let green = scene
+        .doc
+        .scene
+        .materials_mut()
+        .insert(material("Leaf", [1.0; 3], 0.5, |m| {
+            *m.map_mut(Channel::BaseColor) = Some(slot(leaf, 1.0));
+            *m.map_mut(Channel::Opacity) = Some(TextureSlot {
+                source: grid4d_scene::PictureChannel::Alpha,
+                ..slot(leaf, 1.0)
+            });
+        }));
+    for i in 0..1500u32 {
+        let chance = |salt: u32| speck(i, salt) as f32 / 255.0;
+        let turned = Vec3::new(chance(1) * 360.0, chance(2) * 180.0, 0.0);
+        let (angle, height) = (chance(3) * std::f32::consts::TAU, chance(4));
+        let reach = 90.0 * (1.0 - height * 0.7) * chance(5).sqrt();
+        let to = Vec3::new(
+            angle.cos() * reach - 10.0,
+            40.0 + height * 190.0,
+            angle.sin() * reach - 110.0,
+        );
+        let mut node = Node::new("Leaf", plane(22.0, 22.0)).with_transform(at(to).with_rotation_deg(turned));
+        node.data.tags = vec![Tag::Material(MaterialTag::new(Some(green)))];
+        scene.doc.scene.insert(node);
+    }
+    scene.doc.scene.insert(
+        Node::new(
+            "Sun",
+            light(LightType::Infinite, 1.6, LightShadow::Area, LightDetails::default()),
+        )
+        .with_transform(Transform::default().with_rotation_deg(Vec3::new(35.0, -48.0, 0.0))),
+    );
+    scene
 }
 
 pub fn build(scene: &Scene, aspect: f32) -> RenderScene {
     let mut evaluated = EvaluatedScene::for_render();
     evaluated.update(&scene.doc.scene);
-    let pictures = Pictures::new();
     let texturing = Texturing {
         materials: scene.doc.scene.materials(),
-        pictures: &pictures,
+        pictures: &scene.pictures,
         camera: scene.camera,
         aspect,
         cameras: &[],

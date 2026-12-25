@@ -21,16 +21,40 @@ const TINY: f32 = 1.17549435e-38;
 
 // Light picked up after a bounce is capped at this.
 const BOUNCE_CAP: f32 = 2.0;
-// The most cut-out surfaces a ray passes through.
-const MAX_CUT_OUTS: u32 = 64u;
 const EDGE_TOLERANCE: f32 = 1e-5;
 const SOFT_LIGHT_RADIUS: f32 = 2.5;
 const SOFT_SUN_ANGLE: f32 = 0.0043633;
 const COAT_F0: f32 = 0.04;
 
+// A triangle's flags: where its surface is there it stops the light of a
+// lamp that glass throws no light through, it always does, and it may be cut
+// out (to be looked up where the ray meets it). 0: it is nowhere there.
 const SOLID: u32 = 1u;
 const OPAQUE: u32 = 2u;
+const PARTLY: u32 = 4u;
 const CLAMP: u32 = 1u;
+
+// A layer's flag, above a bit for each channel with a picture: it is there
+// everywhere.
+const EVERYWHERE: u32 = 0x80000000u;
+const BASE_COLOR: u32 = 1u;
+const METALLIC: u32 = 2u;
+const ROUGHNESS: u32 = 4u;
+const SPECULAR: u32 = 8u;
+const NORMAL: u32 = 16u;
+const BUMP: u32 = 32u;
+const EMISSION: u32 = 64u;
+const OPACITY: u32 = 128u;
+const TRANSMISSION: u32 = 256u;
+const CLEARCOAT: u32 = 512u;
+// The channels that make a surface; the others cut it out or bend it.
+const SURFACE: u32 = 847u;
+
+// How a picture is stored, and whether it is grey.
+const SRGB: u32 = 0u;
+const HALF: u32 = 2u;
+const KIND: u32 = 3u;
+const GREY: u32 = 4u;
 
 struct Globals {
     eye: vec3<f32>,
@@ -108,6 +132,44 @@ struct Object {
     flags: u32,
     // The linked lights that do not light it, a bit each.
     unlit: vec2<u32>,
+    // Its layers in `details`, the top one first, and how many; 0: it looks
+    // the same all over, as above.
+    layers: u32,
+    layer_count: u32,
+    // The scene's number of its first triangle.
+    first_triangle: u32,
+    unused: u32,
+}
+
+// One Material tag of an object: rows of `details`.
+struct Layer {
+    material: u32,
+    // The channels whose pictures count, and EVERYWHERE.
+    channels: u32,
+    // Where its pictures lie: the corners' coordinates (2 rows for each of
+    // the object's triangles) or a camera they are seen through, or NONE.
+    coordinates: u32,
+    camera: u32,
+    // 3 rows for each of the object's triangles, or NONE.
+    tangents: u32,
+    colors: u32,
+}
+
+// A picture on a channel.
+struct Slot {
+    tiling: vec2<f32>,
+    offset: vec2<f32>,
+    // What black and white mean, how much the picture counts, and which of
+    // its channels a number is read from.
+    low: f32,
+    high: f32,
+    strength: f32,
+    source: u32,
+    // Its first word in `texels`.
+    first: u32,
+    width: u32,
+    height: u32,
+    kind: u32,
 }
 
 struct Light {
@@ -157,14 +219,75 @@ struct Entry {
 @group(0) @binding(2) var<storage, read> triangles: array<Triangle>;
 @group(0) @binding(3) var<storage, read> normals: array<Normals>;
 @group(0) @binding(4) var<storage, read> objects: array<Object>;
-@group(0) @binding(5) var<storage, read> lights: array<Light>;
-@group(0) @binding(6) var<storage, read> areas: array<Area>;
-@group(0) @binding(7) var<storage, read> entries: array<Entry>;
+// The lights, then the area lights, then the table they are chosen from.
+@group(0) @binding(5) var<storage, read> lamps: array<vec4<u32>>;
+// Layers, cameras, materials and what corners have for them: see
+// `grid4d_raytrace`'s `details.rs`.
+@group(0) @binding(6) var<storage, read> details: array<vec4<u32>>;
+@group(0) @binding(7) var<storage, read> texels: array<u32>;
 // Per pixel, one part after the other: the sum of its samples' colours, and
 // how many met a surface; the same of its odd-numbered samples (`halves`);
 // what its samples met first, two rows each (`firsts`: depth and normal,
 // colour and how many). Then the numbers of the pixels to sample (`list`).
 @group(0) @binding(8) var<storage, read_write> pixels: array<vec4<u32>>;
+
+// ── Rows as what they stand for ─────────────────────────────────────────────
+
+fn light_of(index: u32) -> Light {
+    let row = index * 4u;
+    let a = lamps[row];
+    let b = lamps[row + 1u];
+    let c = lamps[row + 2u];
+    let d = lamps[row + 3u];
+    return Light(
+        bitcast<vec3<f32>>(a.xyz), a.w,
+        bitcast<vec3<f32>>(b.xyz), b.w,
+        bitcast<vec3<f32>>(c.xyz), c.w,
+        bitcast<f32>(d.x), bitcast<f32>(d.y), bitcast<f32>(d.z), d.w,
+    );
+}
+
+fn area_of(index: u32) -> Area {
+    let row = g.lights * 4u + index * 6u;
+    let a = lamps[row];
+    let b = lamps[row + 1u];
+    let c = lamps[row + 2u];
+    let d = lamps[row + 3u];
+    let e = lamps[row + 4u];
+    let f = lamps[row + 5u];
+    return Area(
+        bitcast<vec3<f32>>(a.xyz), a.w,
+        bitcast<vec3<f32>>(b.xyz), b.w,
+        bitcast<vec3<f32>>(c.xyz), c.w,
+        bitcast<vec3<f32>>(d.xyz), d.w,
+        bitcast<vec3<f32>>(e.xyz), e.w,
+        bitcast<f32>(f.x), bitcast<f32>(f.y), bitcast<f32>(f.z), f.w,
+    );
+}
+
+fn entry_of(index: u32) -> Entry {
+    let row = lamps[g.lights * 4u + g.areas * 6u + index];
+    return Entry(bitcast<f32>(row.x), row.y, row.z, row.w);
+}
+
+fn layer_of(row: u32) -> Layer {
+    let a = details[row];
+    let b = details[row + 1u];
+    return Layer(a.x, a.y, a.z, a.w, b.x, b.y);
+}
+
+// The slot of the channel with number `channel` of the material at `row`.
+fn slot_of(row: u32, channel: u32) -> Slot {
+    let first = row + 5u + channel * 3u;
+    let a = bitcast<vec4<f32>>(details[first]);
+    let b = details[first + 1u];
+    let c = details[first + 2u];
+    return Slot(a.xy, a.zw, bitcast<f32>(b.x), bitcast<f32>(b.y), bitcast<f32>(b.z), b.w, c.x, c.y, c.z, c.w);
+}
+
+fn row3(row: u32) -> vec3<f32> {
+    return bitcast<vec3<f32>>(details[row].xyz);
+}
 
 // ── Small things ────────────────────────────────────────────────────────────
 
@@ -361,21 +484,71 @@ fn past(t: f32) -> f32 {
 var<private> waiting: array<u32, STACK>;
 var<private> entered: array<f32, STACK>;
 
-// The nearest triangle the ray meets. Boxes are crossed until a leaf is
-// reached, then its triangles tested: neighbouring rays do the same kind of
-// work at the same time (Aila and Laine, 2009).
-fn closest(origin: vec3<f32>, dir: vec3<f32>) -> Found {
-    var best = Found(FAR, NONE, NONE);
-    if g.triangles == 0u {
-        return best;
-    }
+// Where a walk through the hierarchy is: how many boxes wait, the leaf it is
+// in and the leaf's triangles still to be tested, a bit each. A walk stops at
+// a surface that must be looked up (one with holes, or one light passes
+// through) and goes on from there with the answer: looked up on the way, it
+// would slow down every ray of every scene, and starting the ray again behind
+// each hole costs several times more.
+var<private> walk_length: u32;
+var<private> walk_leaf: u32;
+var<private> walk_left: u32;
+
+fn walk_begins() {
+    waiting[0] = 0u;
+    entered[0] = 0.0;
+    walk_length = select(0u, 1u, g.triangles > 0u);
+    walk_left = 0u;
+}
+
+// The triangles of `leaf`, a bit each.
+fn all_of(leaf: u32) -> u32 {
+    return (2u << ((leaf >> 28u) & 7u)) - 1u;
+}
+
+// Goes on to the nearest triangle the ray meets, in `best`: until it is found
+// (NONE) or a nearer one may be cut out where it is met (that one). Boxes are
+// crossed until a leaf is reached, then its triangles tested: neighbouring
+// rays do the same kind of work at the same time (Aila and Laine, 2009).
+fn walk_to_nearest(origin: vec3<f32>, dir: vec3<f32>, best: ptr<function, Found>) -> Found {
     let inverse = inverse_of(dir);
-    var length = 0u;
-    var at = 0u;
+    var found = *best;
+    var length = walk_length;
+    var at = walk_leaf;
+    var left = walk_left;
     loop {
+        let first = at & 0x0fffffffu;
+        while left != 0u {
+            let i = first + firstTrailingBit(left);
+            left &= left - 1u;
+            let t = ray_triangle(origin, dir, triangles[i].a, triangles[i].b, triangles[i].c);
+            if t >= 0.0 && t <= found.t {
+                let face = triangles[i].face;
+                let flags = triangles[i].flags;
+                // Equal distances go to the lower number, whatever the order
+                // the boxes were visited in.
+                if (t < found.t || face < found.face) && flags != 0u {
+                    if (flags & PARTLY) != 0u {
+                        walk_length = length;
+                        walk_leaf = at;
+                        walk_left = left;
+                        *best = found;
+                        return Found(t, i, face);
+                    }
+                    found = Found(t, i, face);
+                }
+            }
+        }
+        at = NONE;
+        let limit = past(found.t);
+        while at == NONE && length > 0u {
+            length--;
+            if entered[length] <= limit {
+                at = waiting[length];
+            }
+        }
         while at < LEAF {
             let pair = nodes[at];
-            let limit = past(best.t);
             let ea = box_entry(pair.a_min, pair.a_max, origin, inverse, limit);
             let eb = box_entry(pair.b_min, pair.b_max, origin, inverse, limit);
             let a = pair.a_to;
@@ -407,29 +580,24 @@ fn closest(origin: vec3<f32>, dir: vec3<f32>) -> Found {
         if at == NONE {
             break;
         }
-        let first = at & 0x0fffffffu;
-        let last = first + ((at >> 28u) & 7u);
-        for (var i = first; i <= last; i++) {
-            let t = ray_triangle(origin, dir, triangles[i].a, triangles[i].b, triangles[i].c);
-            if t >= 0.0 && t <= best.t {
-                let face = triangles[i].face;
-                // Equal distances go to the lower number, whatever the order
-                // the boxes were visited in.
-                if t < best.t || face < best.face {
-                    best = Found(t, i, face);
-                }
-            }
-        }
-        at = NONE;
-        let limit = past(best.t);
-        while at == NONE && length > 0u {
-            length--;
-            if entered[length] <= limit {
-                at = waiting[length];
-            }
-        }
-        if at == NONE {
+        left = all_of(at);
+    }
+    *best = found;
+    return Found(FAR, NONE, NONE);
+}
+
+// The nearest triangle the ray meets where it is not cut out.
+fn closest(origin: vec3<f32>, dir: vec3<f32>) -> Found {
+    var best = Found(FAR, NONE, NONE);
+    walk_begins();
+    loop {
+        let asked = walk_to_nearest(origin, dir, &best);
+        if asked.triangle == NONE {
             break;
+        }
+        let triangle = triangles[asked.triangle];
+        if shown_at(objects[triangle.object], triangle, origin + dir * asked.t).there {
+            best = asked;
         }
     }
     return best;
@@ -444,22 +612,43 @@ fn lit_by(object: u32, link: u32) -> bool {
     return ((select(mask.x, mask.y, link >= 32u) >> (link & 31u)) & 1u) == 0u;
 }
 
-const CLEAR: u32 = 0u;
-const BLOCKED: u32 = 1u;
-const TINTED: u32 = 2u;
+// What a shadow ray's walk ends with, in place of a triangle.
+const BLOCKED: u32 = 0xfffffffeu;
 
-// What is in the way before `reach`: nothing, something that stops the light
-// (looked for in any order, so most shadow rays end early), or only surfaces
-// that let some of it through.
-fn in_the_way(origin: vec3<f32>, dir: vec3<f32>, reach: f32, stops: u32, link: u32) -> u32 {
-    var found = CLEAR;
-    if g.triangles == 0u {
-        return found;
-    }
+// Goes on to a triangle in the way before `reach`, in any order: one that
+// stops the light everywhere (BLOCKED), one that may be cut out or let light
+// through where the ray meets it, or none (NONE).
+fn walk_to_any(origin: vec3<f32>, dir: vec3<f32>, reach: f32, stops: u32, link: u32) -> Found {
     let inverse = inverse_of(dir);
-    var length = 0u;
-    var at = 0u;
+    var length = walk_length;
+    var at = walk_leaf;
+    var left = walk_left;
     loop {
+        let first = at & 0x0fffffffu;
+        while left != 0u {
+            let i = first + firstTrailingBit(left);
+            left &= left - 1u;
+            let t = ray_triangle(origin, dir, triangles[i].a, triangles[i].b, triangles[i].c);
+            if t < 0.0 || t >= reach {
+                continue;
+            }
+            let flags = triangles[i].flags;
+            if flags == 0u || !lit_by(triangles[i].object, link) {
+                continue;
+            }
+            if (flags & (stops | PARTLY)) == stops {
+                return Found(t, BLOCKED, NONE);
+            }
+            walk_length = length;
+            walk_leaf = at;
+            walk_left = left;
+            return Found(t, i, NONE);
+        }
+        at = NONE;
+        if length > 0u {
+            length--;
+            at = waiting[length];
+        }
         while at < LEAF {
             let pair = nodes[at];
             let ea = box_entry(pair.a_min, pair.a_max, origin, inverse, reach);
@@ -487,68 +676,414 @@ fn in_the_way(origin: vec3<f32>, dir: vec3<f32>, reach: f32, stops: u32, link: u
         if at == NONE {
             break;
         }
-        let first = at & 0x0fffffffu;
-        let last = first + ((at >> 28u) & 7u);
-        for (var i = first; i <= last; i++) {
-            let t = ray_triangle(origin, dir, triangles[i].a, triangles[i].b, triangles[i].c);
-            if t < 0.0 || t >= reach {
-                continue;
-            }
-            let flags = triangles[i].flags;
-            if flags == 0u || !lit_by(triangles[i].object, link) {
-                continue;
-            }
-            if (flags & stops) != 0u {
-                return BLOCKED;
-            }
-            found = TINTED;
+        left = all_of(at);
+    }
+    return Found(FAR, NONE, NONE);
+}
+
+// ── Pictures: `picture.rs` ──────────────────────────────────────────────────
+
+fn linear_of(c: vec3<f32>) -> vec3<f32> {
+    let curved = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(curved, c / 12.92, c <= vec3<f32>(0.04045));
+}
+
+fn texel(slot: Slot, x: u32, y: u32) -> vec4<f32> {
+    let index = y * slot.width + x;
+    let kind = slot.kind & KIND;
+    if kind == HALF {
+        let word = slot.first + index * 2u;
+        return vec4<f32>(unpack2x16float(texels[word]), unpack2x16float(texels[word + 1u]));
+    }
+    let value = unpack4x8unorm(texels[slot.first + index]);
+    if kind == SRGB {
+        return vec4<f32>(linear_of(value.rgb), value.a);
+    }
+    return value;
+}
+
+// The column or row `i`, a whole number, in a picture of `n` that repeats.
+fn repeated(i: f32, n: f32) -> f32 {
+    // The division rounds: a whole turn may come out just below one.
+    var r = i - n * floor(i / n);
+    if r >= n {
+        r -= n;
+    }
+    if r < 0.0 {
+        r += n;
+    }
+    return clamp(r, 0.0, n - 1.0);
+}
+
+// The picture at `uv` (through the slot's tiling and offset), between the
+// four nearest texels.
+fn sampled(slot: Slot, uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(f32(slot.width), f32(slot.height));
+    let at = (uv * slot.tiling + slot.offset) * size - 0.5;
+    let whole = floor(at);
+    let between = at - whole;
+    let x0 = u32(repeated(whole.x, size.x));
+    let y0 = u32(repeated(whole.y, size.y));
+    let x1 = select(x0 + 1u, 0u, x0 + 1u >= slot.width);
+    let y1 = select(y0 + 1u, 0u, y0 + 1u >= slot.height);
+    let top = mix(texel(slot, x0, y0), texel(slot, x1, y0), between.x);
+    let bottom = mix(texel(slot, x0, y1), texel(slot, x1, y1), between.x);
+    return mix(top, bottom, between.y);
+}
+
+// What a number channel's picture says: its value on the slot's range.
+fn ranged(slot: Slot, value: vec4<f32>) -> f32 {
+    var number = value.x;
+    if slot.source == 1u {
+        number = value.y;
+    } else if slot.source == 2u {
+        number = value.z;
+    } else if slot.source == 3u {
+        number = value.w;
+    }
+    return slot.low + (slot.high - slot.low) * number;
+}
+
+// ── Materials: `scene.rs` and `channels.rs` ─────────────────────────────────
+
+struct Surface {
+    color: vec3<f32>,
+    roughness: f32,
+    emission: vec3<f32>,
+    metallic: f32,
+    specular: f32,
+    transmission: f32,
+    ior: f32,
+    clearcoat: f32,
+    clearcoat_roughness: f32,
+}
+
+// The layer seen at a point of an object that does not look the same all over.
+struct Shown {
+    // Every layer is cut out there if not; the rest tells of the last one.
+    there: bool,
+    layer: u32,
+    material: u32,
+    // The channels whose pictures are read there.
+    channels: u32,
+    // Where in them.
+    uv: vec2<f32>,
+}
+
+// How much each corner of the triangle counts at `position`.
+fn weights_of(triangle: Triangle, position: vec3<f32>) -> vec3<f32> {
+    let e1 = triangle.b - triangle.a;
+    let e2 = triangle.c - triangle.a;
+    let p = position - triangle.a;
+    let d00 = dot(e1, e1);
+    let d01 = dot(e1, e2);
+    let d11 = dot(e2, e2);
+    let d20 = dot(p, e1);
+    let d21 = dot(p, e2);
+    let denominator = d00 * d11 - d01 * d01;
+    var wb = 0.0;
+    var wc = 0.0;
+    if abs(denominator) > TINY {
+        wb = (d11 * d20 - d01 * d21) / denominator;
+        wc = (d00 * d21 - d01 * d20) / denominator;
+    }
+    return vec3<f32>(1.0 - wb - wc, wb, wc);
+}
+
+// Where the camera at `row` sees `p` in its picture, turned, tiled and moved
+// by the tag; z is 0 where it cannot (at its own plane).
+fn projected(row: u32, p: vec3<f32>) -> vec3<f32> {
+    let d = p - row3(row);
+    var at = vec2<f32>(dot(d, row3(row + 1u)), dot(d, row3(row + 2u)));
+    let turn = bitcast<vec4<f32>>(details[row + 4u]);
+    let rest = bitcast<vec4<f32>>(details[row + 5u]);
+    let sees = rest.zw;
+    var seen = sees.y > 0.0;
+    if details[row].w == 0u {
+        let depth = dot(d, row3(row + 3u));
+        if abs(depth) <= TINY {
+            seen = false;
+        } else {
+            at /= depth;
         }
-        if length == 0u {
+    }
+    if !seen {
+        return vec3<f32>(0.0);
+    }
+    let on = vec2<f32>(0.5 + at.x / sees.x * 0.5, 0.5 - at.y / sees.y * 0.5);
+    return vec3<f32>(turn.xy * on.x + turn.zw * on.y + rest.xy, 1.0);
+}
+
+// The layer's coordinates at the corners of the object's triangle number
+// `local`.
+struct Coordinates {
+    a: vec2<f32>,
+    b: vec2<f32>,
+    c: vec2<f32>,
+}
+
+fn coordinates_of(layer: Layer, local: u32) -> Coordinates {
+    let row = layer.coordinates + local * 2u;
+    let ab = bitcast<vec4<f32>>(details[row]);
+    let c = bitcast<vec4<f32>>(details[row + 1u]);
+    return Coordinates(ab.xy, ab.zw, c.xy);
+}
+
+// From the top layer down, the first one that is there at `position`.
+fn shown_at(object: Object, triangle: Triangle, position: vec3<f32>) -> Shown {
+    let weights = weights_of(triangle, position);
+    let local = triangle.face - object.first_triangle;
+    var shown = Shown(false, object.layers, 0u, 0u, vec2<f32>(0.0));
+    for (var i = 0u; i < object.layer_count; i++) {
+        let row = object.layers + i * 2u;
+        let layer = layer_of(row);
+        var channels = layer.channels;
+        var uv = vec2<f32>(0.0);
+        if layer.coordinates != NONE {
+            let at = coordinates_of(layer, local);
+            uv = at.a * weights.x + at.b * weights.y + at.c * weights.z;
+        } else if layer.camera != NONE {
+            let at = projected(layer.camera, position);
+            uv = at.xy;
+            if at.z == 0.0 {
+                channels = 0u;
+            }
+        }
+        if (layer.channels & EVERYWHERE) == 0u {
+            let values = bitcast<vec4<f32>>(details[layer.material + 3u]);
+            var opacity = values.y;
+            if (channels & OPACITY) != 0u {
+                let slot = slot_of(layer.material, 7u);
+                opacity += (ranged(slot, sampled(slot, uv)) - opacity) * slot.strength;
+            }
+            shown.there = opacity >= values.z;
+        } else {
+            shown.there = true;
+        }
+        shown.layer = row;
+        shown.material = layer.material;
+        shown.channels = channels;
+        shown.uv = uv;
+        if shown.there {
             break;
         }
-        length--;
-        at = waiting[length];
     }
-    return found;
+    return shown;
+}
+
+// The surface of an object that looks the same all over.
+fn plain(object: Object) -> Surface {
+    return Surface(
+        object.color, object.roughness, object.emission, object.metallic, object.specular, object.transmission,
+        object.ior, object.clearcoat, object.clearcoat_roughness,
+    );
+}
+
+// The surface at a point where `shown` is seen, with the pictures of the
+// channels `wanted`.
+fn surface_of(object: Object, triangle: Triangle, position: vec3<f32>, shown: Shown, wanted: u32) -> Surface {
+    let a = bitcast<vec4<f32>>(details[shown.material]);
+    let b = bitcast<vec4<f32>>(details[shown.material + 1u]);
+    let c = bitcast<vec4<f32>>(details[shown.material + 2u]);
+    let d = bitcast<vec4<f32>>(details[shown.material + 3u]);
+    var s = Surface(a.xyz, a.w, b.xyz, b.w, c.x, c.y, c.z, c.w, d.x);
+    // A picture at a time, whichever channel it is on: neighbouring paths on
+    // different materials still do the same work.
+    var left = shown.channels & wanted;
+    while left != 0u {
+        let channel = firstTrailingBit(left);
+        left &= left - 1u;
+        let slot = slot_of(shown.material, channel);
+        let value = sampled(slot, shown.uv);
+        let grey = (slot.kind & GREY) != 0u;
+        let number = ranged(slot, value);
+        switch channel {
+            // A grey picture scales a colour, a coloured one is it.
+            case 0u: {
+                s.color = mix(s.color, select(value.rgb, s.color * value.rgb, grey), slot.strength);
+            }
+            case 1u: {
+                s.metallic += (number - s.metallic) * slot.strength;
+            }
+            case 2u: {
+                s.roughness += (number - s.roughness) * slot.strength;
+            }
+            case 3u: {
+                s.specular += (number - s.specular) * slot.strength;
+            }
+            case 6u: {
+                s.emission = mix(s.emission, select(value.rgb * d.w, s.emission * value.rgb, grey), slot.strength);
+            }
+            case 8u: {
+                s.transmission += (number - s.transmission) * slot.strength;
+            }
+            case 9u: {
+                s.clearcoat += (number - s.clearcoat) * slot.strength;
+            }
+            default: {}
+        }
+    }
+    let colors = details[shown.layer + 1u].y;
+    if colors != NONE && (wanted & BASE_COLOR) != 0u {
+        let weights = weights_of(triangle, position);
+        let row = colors + (triangle.face - object.first_triangle) * 3u;
+        let tint = bitcast<vec4<f32>>(details[row]) * weights.x
+            + bitcast<vec4<f32>>(details[row + 1u]) * weights.y
+            + bitcast<vec4<f32>>(details[row + 2u]) * weights.z;
+        s.color *= mix(vec3<f32>(1.0), tint.rgb, tint.a);
+    }
+    return s;
+}
+
+// How a triangle's points change along its pictures' u and v.
+struct Derivatives {
+    pu: vec3<f32>,
+    pv: vec3<f32>,
+    // Its coordinates have an area.
+    found: bool,
+}
+
+fn derivatives(triangle: Triangle, at: Coordinates) -> Derivatives {
+    let dp1 = triangle.b - triangle.a;
+    let dp2 = triangle.c - triangle.a;
+    let d1 = at.b - at.a;
+    let d2 = at.c - at.a;
+    let determinant = d1.x * d2.y - d1.y * d2.x;
+    if !(abs(determinant) > 1e-12 && abs(determinant) < FAR) {
+        return Derivatives(vec3<f32>(0.0), vec3<f32>(0.0), false);
+    }
+    return Derivatives(
+        (dp1 * d2.y - dp2 * d1.y) / determinant,
+        (dp2 * d1.x - dp1 * d2.x) / determinant,
+        true,
+    );
+}
+
+// `n` (turned towards the viewer) bent by the Normal or the Bump picture of
+// the layer shown.
+fn bent(object: Object, triangle: Triangle, position: vec3<f32>, shown: Shown, n: vec3<f32>) -> vec3<f32> {
+    let layer = layer_of(shown.layer);
+    let local = triangle.face - object.first_triangle;
+    let strengths = bitcast<vec4<f32>>(details[shown.material + 4u]);
+    let normal_map = (shown.channels & NORMAL) != 0u;
+    var tangent = vec4<f32>(0.0);
+    var change = Derivatives(vec3<f32>(0.0), vec3<f32>(0.0), false);
+    if normal_map && layer.tangents != NONE {
+        let weights = weights_of(triangle, position);
+        let row = layer.tangents + local * 3u;
+        tangent = bitcast<vec4<f32>>(details[row]) * weights.x
+            + bitcast<vec4<f32>>(details[row + 1u]) * weights.y
+            + bitcast<vec4<f32>>(details[row + 2u]) * weights.z;
+    } else {
+        var at: Coordinates;
+        if layer.coordinates != NONE {
+            at = coordinates_of(layer, local);
+        } else {
+            let a = projected(layer.camera, triangle.a);
+            let b = projected(layer.camera, triangle.b);
+            let c = projected(layer.camera, triangle.c);
+            if a.z * b.z * c.z == 0.0 {
+                return n;
+            }
+            at = Coordinates(a.xy, b.xy, c.xy);
+        }
+        change = derivatives(triangle, at);
+        if !change.found {
+            return n;
+        }
+        if normal_map {
+            // The triangle's own tangent; up the picture is decreasing v.
+            let along = normalize_or(change.pu, vec3<f32>(0.0));
+            let normal = cross(triangle.b - triangle.a, triangle.c - triangle.a);
+            tangent = vec4<f32>(along, select(1.0, -1.0, dot(cross(normal, along), -change.pv) < 0.0));
+        }
+    }
+    if normal_map {
+        let slot = slot_of(shown.material, 4u);
+        let picture = sampled(slot, shown.uv).xyz * 2.0 - 1.0;
+        let scale = strengths.x * slot.strength;
+        let flat = tangent.xyz - n * dot(n, tangent.xyz);
+        let t = normalize_or(flat, vec3<f32>(0.0));
+        if dot(t, t) == 0.0 {
+            return n;
+        }
+        let b = cross(n, t) * tangent.w;
+        return normalize_or(t * (picture.x * scale) + b * (picture.y * scale) + n * max(picture.z, 0.001), n);
+    }
+    // Half a texel either way: the picture's slope where it is read.
+    let slot = slot_of(shown.material, 5u);
+    let texel_size = 1.0
+        / (vec2<f32>(f32(slot.width), f32(slot.height)) * max(abs(slot.tiling), vec2<f32>(1e-3)));
+    var slope = vec2<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let side = select(-1.0, 1.0, (i & 1u) == 0u);
+        let axis = select(vec2<f32>(side, 0.0), vec2<f32>(0.0, side), i >= 2u);
+        let height = ranged(slot, sampled(slot, shown.uv + texel_size * 0.5 * axis)) * strengths.y * slot.strength;
+        slope += axis * height;
+    }
+    slope /= texel_size;
+    let area = cross(change.pu, change.pv);
+    let size = length(area);
+    if size <= TINY {
+        return n;
+    }
+    let side = select(1.0, -1.0, dot(area, n) < 0.0);
+    let tilt = (cross(n, change.pv) * slope.x + cross(change.pu, n) * slope.y) * (side / size);
+    return normalize_or(n + tilt, n);
+}
+
+// The light a triangle gives off at `position`.
+fn emission_at(index: u32, position: vec3<f32>) -> vec3<f32> {
+    let triangle = triangles[index];
+    let object = objects[triangle.object];
+    if object.layer_count == 0u {
+        return object.emission;
+    }
+    let shown = shown_at(object, triangle, position);
+    if !shown.there {
+        return vec3<f32>(0.0);
+    }
+    return surface_of(object, triangle, position, shown, EMISSION).emission;
 }
 
 // How much light passes along the ray before `reach`: none through an opaque
 // surface, tinted through glass if `through_glass`.
 fn transmittance(origin: vec3<f32>, dir: vec3<f32>, reach: f32, through_glass: bool, link: u32) -> vec3<f32> {
-    let way = in_the_way(origin, dir, reach, select(SOLID, OPAQUE, through_glass), link);
-    // One question at a time: folded into `way != TINTED` with a `select`,
-    // AMD's 2022 Vulkan driver takes tinted for clear.
-    if way == BLOCKED {
-        return vec3<f32>(0.0);
-    }
-    if way == CLEAR {
-        return vec3<f32>(1.0);
-    }
-    var start = origin;
-    var left = reach;
+    let stops = select(SOLID, OPAQUE, through_glass);
     var passed = vec3<f32>(1.0);
-    for (var i = 0u; i < MAX_CUT_OUTS; i++) {
-        let hit = closest(start, dir);
-        if hit.triangle == NONE || hit.t >= left {
-            return passed;
+    walk_begins();
+    loop {
+        let met = walk_to_any(origin, dir, reach, stops, link);
+        if met.triangle == NONE {
+            break;
         }
-        let position = start + dir * hit.t;
-        let object = triangles[hit.triangle].object;
-        if triangles[hit.triangle].flags != 0u && lit_by(object, link) {
-            let through = transmitted(objects[object]);
-            if through <= 0.0 {
+        if met.triangle == BLOCKED {
+            return vec3<f32>(0.0);
+        }
+        let position = origin + dir * met.t;
+        let triangle = triangles[met.triangle];
+        let object = objects[triangle.object];
+        var surface = plain(object);
+        if object.layer_count > 0u {
+            let shown = shown_at(object, triangle, position);
+            if !shown.there {
+                continue;
+            }
+            if (triangle.flags & stops) != 0u {
                 return vec3<f32>(0.0);
             }
-            passed *= objects[object].color * through;
-            if largest(passed) <= 1e-4 {
-                return vec3<f32>(0.0);
-            }
+            surface = surface_of(object, triangle, position, shown, BASE_COLOR | TRANSMISSION | METALLIC);
         }
-        let step = offset_at(position);
-        start = position + dir * step;
-        left -= hit.t + step;
+        let through = transmitted(surface);
+        if through <= 0.0 {
+            return vec3<f32>(0.0);
+        }
+        passed *= surface.color * through;
+        if largest(passed) <= 1e-4 {
+            return vec3<f32>(0.0);
+        }
     }
-    return vec3<f32>(0.0);
+    return passed;
 }
 
 struct Hit {
@@ -559,47 +1094,36 @@ struct Hit {
     // The triangle's own normal and the smoothed one there.
     geometric: vec3<f32>,
     shading: vec3<f32>,
+    // The layer seen there, if the object has any.
+    shown: Shown,
 }
 
-// The nearest surface the ray meets, passing where surfaces are cut out.
+// The nearest surface the ray meets.
 fn intersect(origin: vec3<f32>, dir: vec3<f32>) -> Hit {
     var hit: Hit;
-    hit.triangle = NONE;
-    var start = origin;
-    for (var i = 0u; i < MAX_CUT_OUTS; i++) {
-        let found = closest(start, dir);
-        if found.triangle == NONE {
-            return hit;
-        }
-        let position = start + dir * found.t;
-        let triangle = triangles[found.triangle];
-        if triangle.flags == 0u {
-            start = position + dir * offset_at(position);
-            continue;
-        }
-        let e1 = triangle.b - triangle.a;
-        let e2 = triangle.c - triangle.a;
-        let p = position - triangle.a;
-        let d00 = dot(e1, e1);
-        let d01 = dot(e1, e2);
-        let d11 = dot(e2, e2);
-        let d20 = dot(p, e1);
-        let d21 = dot(p, e2);
-        let denominator = d00 * d11 - d01 * d01;
-        var wb = 0.0;
-        var wc = 0.0;
-        if abs(denominator) > TINY {
-            wb = (d11 * d20 - d01 * d21) / denominator;
-            wc = (d00 * d21 - d01 * d20) / denominator;
-        }
-        let corner = normals[found.triangle];
-        hit.triangle = found.triangle;
-        hit.object = triangle.object;
-        hit.position = position;
-        hit.geometric = normalize_or(cross(e1, e2), vec3<f32>(0.0, 1.0, 0.0));
-        hit.shading = normalize_or(corner.a * (1.0 - wb - wc) + corner.b * wb + corner.c * wc, hit.geometric);
+    let found = closest(origin, dir);
+    hit.triangle = found.triangle;
+    if found.triangle == NONE {
         return hit;
     }
+    let position = origin + dir * found.t;
+    let triangle = triangles[found.triangle];
+    let object = objects[triangle.object];
+    if object.layer_count > 0u {
+        hit.shown = shown_at(object, triangle, position);
+    }
+    let weights = weights_of(triangle, position);
+    let corner = normals[found.triangle];
+    hit.object = triangle.object;
+    hit.position = position;
+    hit.geometric = normalize_or(
+        cross(triangle.b - triangle.a, triangle.c - triangle.a),
+        vec3<f32>(0.0, 1.0, 0.0),
+    );
+    hit.shading = normalize_or(
+        corner.a * weights.x + corner.b * weights.y + corner.c * weights.z,
+        hit.geometric,
+    );
     return hit;
 }
 
@@ -616,11 +1140,11 @@ struct Material {
     coat_alpha: f32,
 }
 
-fn transmitted(s: Object) -> f32 {
+fn transmitted(s: Surface) -> f32 {
     return saturate(s.transmission) * (1.0 - saturate(s.metallic));
 }
 
-fn material_of(s: Object) -> Material {
+fn material_of(s: Surface) -> Material {
     let metallic = saturate(s.metallic);
     let roughness = clamp(s.roughness, 0.05, 1.0);
     let glass = transmitted(s);
@@ -1035,13 +1559,13 @@ fn choose_light(u: f32) -> Entry {
     var high = g.entries;
     while low < high {
         let middle = (low + high) / 2u;
-        if entries[middle].cumulative <= u {
+        if entry_of(middle).cumulative <= u {
             low = middle + 1u;
         } else {
             high = middle;
         }
     }
-    return entries[min(low, g.entries - 1u)];
+    return entry_of(min(low, g.entries - 1u));
 }
 
 // ── Paths: `trace.rs` ───────────────────────────────────────────────────────
@@ -1122,9 +1646,9 @@ fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
             normals[entry.index].chance / area,
             normal / (2.0 * area),
         );
-        emitted = objects[triangle.object].emission;
+        emitted = emission_at(entry.index, point.position);
     } else {
-        let light = areas[entry.index];
+        let light = area_of(entry.index);
         if !lit_by(at.object, light.link) {
             return nothing;
         }
@@ -1146,7 +1670,7 @@ fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
     }
     var cos_light = abs(dot(point.normal, l));
     if entry.kind == 1u {
-        cos_light = area_emits(areas[entry.index], point.normal, -l);
+        cos_light = area_emits(area_of(entry.index), point.normal, -l);
     }
     if cos_light <= 1e-6 || largest(emitted) <= 0.0 {
         return nothing;
@@ -1183,7 +1707,7 @@ fn sample_surface_lights(at: At, m: Material) -> vec3<f32> {
 fn light_at(at: At, m: Material, throughput: vec3<f32>, depth: u32) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < g.lights; i++) {
-        let light = lights[i];
+        let light = light_of(i);
         if !lit_by(at.object, light.link) {
             continue;
         }
@@ -1213,10 +1737,11 @@ fn area_seen(path: Path, reach: f32) -> vec4<f32> {
     var nearest = vec4<f32>(0.0, 0.0, 0.0, FAR);
     var index = NONE;
     for (var i = 0u; i < g.areas; i++) {
-        if areas[i].is_visible == 0u {
+        let light = area_of(i);
+        if light.is_visible == 0u {
             continue;
         }
-        let met = area_met(areas[i], path.origin, path.dir);
+        let met = area_met(light, path.origin, path.dir);
         if met.w > 0.0 && met.w < reach && met.w < nearest.w {
             nearest = met;
             index = i;
@@ -1225,7 +1750,7 @@ fn area_seen(path: Path, reach: f32) -> vec4<f32> {
     if index == NONE {
         return vec4<f32>(0.0);
     }
-    let light = areas[index];
+    let light = area_of(index);
     let normal = nearest.xyz;
     let t = nearest.w;
     let cosine = area_emits(light, normal, -path.dir);
@@ -1282,11 +1807,22 @@ fn step(path: ptr<function, Path>) -> u32 {
     if dot(at.n, v) <= 0.0 {
         at.n = at.geometric;
     }
+    var surface = plain(object);
+    if object.layer_count > 0u {
+        let triangle = triangles[hit.triangle];
+        surface = surface_of(object, triangle, hit.position, hit.shown, SURFACE);
+        if (hit.shown.channels & (NORMAL | BUMP)) != 0u {
+            let n = bent(object, triangle, hit.position, hit.shown, at.n);
+            if dot(n, v) > 0.0 {
+                at.n = n;
+            }
+        }
+    }
     if depth == 0u {
         first_place = vec4<f32>(dot(hit.position - g.eye, g.forward), at.n);
-        first_color = vec4<f32>(object.color, 1.0);
+        first_color = vec4<f32>(surface.color, 1.0);
     }
-    if largest(object.emission) > 0.0 {
+    if largest(surface.emission) > 0.0 {
         var weight = 1.0;
         if (*path).density >= 0.0 {
             // The density with which direct sampling picks this point.
@@ -1303,12 +1839,12 @@ fn step(path: ptr<function, Path>) -> u32 {
                 weight = power_heuristic((*path).density, density);
             }
         }
-        (*path).radiance += capped((*path).throughput * object.emission * weight, depth);
+        (*path).radiance += capped((*path).throughput * surface.emission * weight, depth);
     }
     if completing {
         return ENDED;
     }
-    let material = material_of(object);
+    let material = material_of(surface);
     at.lift = offset_at(hit.position);
     at.lifted = hit.position + at.geometric * at.lift;
     (*path).radiance += light_at(at, material, (*path).throughput, depth);

@@ -8,6 +8,7 @@
 //!
 //! `GRID4D_GPU` picks another than the fastest: `vulkan`, `dx12` or `metal`,
 //! with `software` or `economical` after it (`dx12 software`).
+//! `GRID4D_PICTURES=<folder>` keeps both pictures of each scene there.
 
 #![allow(clippy::unwrap_used, reason = "test code")]
 
@@ -31,6 +32,9 @@ use grid4d_scene::{Document, Material, MaterialTag, Node, NodeId, ObjectKind, Pa
 #[path = "../../raytrace/examples/shared/scenes.rs"]
 #[allow(dead_code, reason = "shared with the examples")]
 mod scenes;
+#[path = "../../raytrace/tests/shared/mod.rs"]
+#[allow(dead_code, reason = "shared with the reference pictures")]
+mod shared;
 
 fn card() -> Arc<GpuRenderer> {
     let wanted = std::env::var("GRID4D_GPU").unwrap_or_default();
@@ -91,6 +95,10 @@ fn both(
 /// Both pictures of `scene`, compared.
 fn assert_same(scene: &RenderScene, camera: &RenderCamera, options: &RenderOptions, name: &str) {
     let (got, expected) = both(scene, camera, options, Passes::NONE, false, u32::MAX);
+    if let Some(folder) = std::env::var_os("GRID4D_PICTURES").map(std::path::PathBuf::from) {
+        scenes::save(&expected, &folder.join(format!("{name}-processor.png"))).unwrap();
+        scenes::save(&got, &folder.join(format!("{name}-card.png"))).unwrap();
+    }
     assert_apart(&got, &expected, name);
 }
 
@@ -188,6 +196,100 @@ fn every_light() -> (RenderScene, RenderCamera, RenderOptions) {
 fn every_kind_of_light() {
     let (scene, camera, options) = every_light();
     assert_same(&scene, &camera, &options, "lights");
+}
+
+#[test]
+#[ignore = "needs a graphics card"]
+fn large_pictures_and_leaves_cut_out() {
+    budget_scene(scenes::pictured);
+}
+
+/// The reference picture of materials: tiles, planks from the sides of a box
+/// under a label with holes, a bump picture under a clear coat, glass.
+#[test]
+#[ignore = "needs a graphics card"]
+fn the_textured_reference() {
+    let (mut doc, pictures) = shared::textured_scene();
+    // The glass block stands in the floor's plane there: which of the two a
+    // ray meets first is a matter of rounding, on the processor as well.
+    let block = doc
+        .scene
+        .iter()
+        .find(|(_, node)| matches!(node.data.kind, ObjectKind::Cube { size, .. } if size.x < 100.0));
+    let block = block.unwrap().0;
+    doc.scene.get_mut(block).unwrap().data.transform.position.y += 0.5;
+    let (scene, camera, options) = shared::textured_view(&doc, &pictures);
+    let options = RenderOptions {
+        width: 320,
+        height: 180,
+        ..options
+    };
+    assert_same(&scene, &camera, &options, "textured");
+}
+
+/// The pictures of a scene are copied once for all frames of a render.
+#[test]
+#[ignore = "needs a graphics card"]
+fn pictures_stay_on_the_card_until_it_rests() {
+    let (doc, pictures) = shared::textured_scene();
+    let (scene, camera, options) = shared::textured_view(&doc, &pictures);
+    let card = card();
+    let copied = |scene: &RenderScene| {
+        let picture = Progressive::new(&options);
+        let frame = card.frame(scene, &camera, &options, &picture).unwrap();
+        frame.timing().pictures
+    };
+    let first = copied(&scene);
+    assert_eq!(first, (8 * 8 + 3 * 16 * 16) * 4);
+    // The next frame's scene is another one, its pictures are not.
+    let (next, ..) = shared::textured_view(&doc, &pictures);
+    assert_eq!(copied(&next), 0);
+    // Others take their place, and come back.
+    assert_eq!(copied(&proof::scene().0), proof_bytes());
+    assert_eq!(copied(&scene), first);
+    card.rest();
+    assert_eq!(copied(&scene), first);
+}
+
+/// The bytes the pictures of the trial scene take.
+fn proof_bytes() -> u64 {
+    let (scene, camera, options) = proof::scene();
+    let pictures = scene.packed(&camera, &options).unwrap().pictures;
+    pictures.iter().map(|picture| picture.words() * 4).sum()
+}
+
+/// Bricks raised by their height picture, which then bends nothing more.
+#[test]
+#[ignore = "needs a graphics card"]
+fn displaced_bricks() {
+    let (mut doc, pictures) = shared::bricks_scene();
+    let sky = doc
+        .scene
+        .iter()
+        .find(|(_, node)| matches!(node.data.kind, ObjectKind::Sky(_)));
+    let sky = sky.unwrap().0;
+    doc.scene.remove(sky);
+    let camera = RenderCamera::framing(Vec3::new(-150.0, 0.0, -60.0), Vec3::new(150.0, 90.0, 120.0), 0.7);
+    let mut evaluated = EvaluatedScene::for_render();
+    evaluated.update(&doc.scene);
+    let texturing = Texturing {
+        materials: doc.scene.materials(),
+        pictures: &pictures,
+        camera,
+        aspect: 16.0 / 9.0,
+        cameras: &[],
+        displacement_budget: 1_000_000,
+    };
+    let scene = RenderScene::textured(&evaluated, &texturing);
+    assert!(scene.triangle_count() > 100_000);
+    let options = RenderOptions {
+        width: 320,
+        height: 180,
+        samples: 16,
+        bounces: 3,
+        ..RenderOptions::default()
+    };
+    assert_same(&scene, &camera, &options, "displaced");
 }
 
 #[test]

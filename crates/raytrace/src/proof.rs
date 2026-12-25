@@ -4,14 +4,21 @@
 //! of a scene are. Drivers build a shader wrong now and then without saying
 //! so, and a picture that is a little wrong is worse than none.
 
+use std::sync::Arc;
+
 use glam::Vec3;
 use grid4d_eval::EvaluatedScene;
+use grid4d_geom::PolyMesh;
 use grid4d_scene::{
-    AreaShape, Document, LightDetails, LightShadow, LightType, LinkMode, Linking, Material, MaterialTag, Node, NodeId,
-    ObjectKind, Tag, Transform,
+    AreaShape, Channel, Document, LightDetails, LightShadow, LightType, LinkMode, Linking, Material, MaterialTag,
+    MeshHandle, Node, NodeId, ObjectKind, PictureChannel, Projection, Tag, Texture, TextureId, TextureSlot, Transform,
+    VertexColour,
 };
+use half::f16;
 
-use crate::{Adaptive, Image, PassLayer, Pictures, RenderCamera, RenderOptions, RenderScene, Texturing};
+use crate::{
+    Adaptive, Image, PassLayer, Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels, Texturing,
+};
 
 /// How far apart two pictures of the same scene are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -87,11 +94,14 @@ fn values_apart(a: &PassLayer, b: &PassLayer) -> f64 {
 
 /// Every kind of light with every shape and shadow, one of them not lighting
 /// an object, over a matte floor, glass, metal, coated plastic, a glowing ball
-/// and one that is cut out. Rendered with adaptive sampling at a small size.
+/// and one that is cut out; and pictures on every channel, stored and
+/// projected in every way ([`add_pictured`]). Rendered with adaptive sampling
+/// at a small size.
 #[must_use]
 pub fn scene() -> (RenderScene, RenderCamera, RenderOptions) {
     let mut doc = Document::new("proof");
     let red = add_objects(&mut doc);
+    let pictures = add_pictured(&mut doc);
     add_lights(&mut doc, red);
     let camera = RenderCamera::framing(Vec3::new(-200.0, 0.0, -160.0), Vec3::new(220.0, 110.0, 120.0), 0.75);
     let options = RenderOptions {
@@ -109,7 +119,7 @@ pub fn scene() -> (RenderScene, RenderCamera, RenderOptions) {
     evaluated.update(&doc.scene);
     let texturing = Texturing {
         materials: doc.scene.materials(),
-        pictures: &Pictures::new(),
+        pictures: &pictures,
         camera,
         aspect: 16.0 / 9.0,
         cameras: &[],
@@ -158,6 +168,195 @@ fn add_objects(doc: &mut Document) -> NodeId {
     // In front of everything, but not there.
     add(sphere(60.0), Vec3::new(40.0, 60.0, 150.0), &|m| m.opacity = 0.0);
     red
+}
+
+/// A number from 0 to 255 that looks like chance.
+fn noise(x: u32, y: u32, salt: u32) -> u8 {
+    let mixed = (x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ salt.wrapping_mul(2_147_483_647))
+        .wrapping_mul(1_274_126_177);
+    (mixed ^ (mixed >> 15)).to_le_bytes()[2]
+}
+
+/// The bytes of a `width` × `height` picture made by `texel(x, y)`.
+fn texels(width: u32, height: u32, texel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let places = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+    places.flat_map(|(x, y)| texel(x, y)).collect()
+}
+
+/// Objects whose materials read pictures: each channel, colour and grey, as
+/// sRGB, data and half floats, wider than high, through the object's own
+/// coordinates, a Box and a camera; layers that let the ones below show;
+/// Normal and Bump pictures; a vertex colour.
+fn add_pictured(doc: &mut Document) -> Pictures {
+    let mut pictures = Pictures::new();
+    let mut add = |doc: &mut Document, width: u32, height: u32, texels: Texels| -> TextureId {
+        let id = doc.scene.textures_mut().insert(Texture::linked("trial.png".into()));
+        if let Some(picture) = Picture::new(width, height, texels) {
+            pictures.insert(id, Arc::new(picture));
+        }
+        id
+    };
+    let of = |v: Vec<u8>| -> Arc<[u8]> { v.into() };
+    // Patches of colour, 8 × 4.
+    let patches = texels(8, 4, |x, y| {
+        [noise(x, y, 1), noise(x, y, 2) / 2 + 60, noise(x, y, 3), 255]
+    });
+    let patches = add(doc, 8, 4, Texels::Srgb8(of(patches)));
+    // Different data in each channel.
+    let data = texels(6, 7, |x, y| [4, 5, 6, 7].map(|salt| noise(x, y, salt)));
+    let data = add(doc, 6, 7, Texels::Linear8(of(data)));
+    // Spots of grey light brighter than white, as half floats.
+    let bright = (0..25u32).flat_map(|i| {
+        let v = f16::from_f32(if i % 3 == 0 { 3.0 } else { 0.05 });
+        [v, v, v, f16::ONE]
+    });
+    let bright = add(doc, 5, 5, Texels::Half(bright.collect()));
+    // Bends to all sides.
+    let bends = texels(5, 5, |x, y| {
+        [noise(x, y, 8) / 2 + 64, noise(x, y, 9) / 2 + 64, 220, 255]
+    });
+    let bends = add(doc, 5, 5, Texels::Linear8(of(bends)));
+
+    let slot = |texture: TextureId, tiling: [f32; 2], source: PictureChannel| TextureSlot {
+        tiling,
+        source,
+        ..TextureSlot::new(texture)
+    };
+    let (red, green) = (PictureChannel::Red, PictureChannel::Green);
+    let (blue, alpha) = (PictureChannel::Blue, PictureChannel::Alpha);
+    let material = |doc: &mut Document, slots: &[(Channel, TextureSlot)], edit: &dyn Fn(&mut Material)| {
+        let mut material = Material::new("Pictured");
+        for &(channel, slot) in slots {
+            *material.map_mut(channel) = Some(slot);
+        }
+        edit(&mut material);
+        MaterialTag::new(Some(doc.scene.materials_mut().insert(material)))
+    };
+    // Patches of colour that shine differently, coated and bent.
+    let glazed = material(
+        doc,
+        &[
+            (Channel::BaseColor, slot(patches, [3.0, 2.0], red)),
+            (Channel::Roughness, slot(data, [2.0, 2.0], green)),
+            (Channel::Metallic, slot(data, [1.0, 1.0], blue)),
+            (Channel::Specular, slot(data, [-1.0, 1.0], alpha)),
+            (Channel::Clearcoat, slot(data, [1.5, 1.0], red)),
+            (Channel::Normal, slot(bends, [4.0, 3.0], red)),
+        ],
+        &|_| {},
+    );
+    // Holes in it, a bumpy layer with holes of its own below it.
+    let holes = |texture, source| TextureSlot {
+        offset: [0.2, 0.1],
+        ..slot(texture, [2.0, 2.0], source)
+    };
+    let sheet = material(doc, &[(Channel::Opacity, holes(data, green))], &|m| {
+        m.color = [0.2, 0.5, 0.8];
+        m.roughness = 0.4;
+    });
+    let bumpy = material(
+        doc,
+        &[
+            (Channel::Bump, slot(data, [2.0, 1.0], red)),
+            (Channel::Opacity, holes(data, alpha)),
+        ],
+        &|m| {
+            m.color = [0.8, 0.75, 0.6];
+            m.bump_height = 4.0;
+        },
+    );
+    // Glass in patches, half as clear as its picture says.
+    let window = TextureSlot {
+        strength: 0.5,
+        range: [1.0, 0.1],
+        ..slot(data, [2.0, 2.0], red)
+    };
+    let window = material(doc, &[(Channel::Transmission, window)], &|m| {
+        m.color = [0.95, 0.7, 0.6];
+        m.roughness = 0.2;
+        m.transmission = 1.0;
+    });
+    let lamp = material(doc, &[(Channel::Emission, slot(bright, [1.0, 1.0], red))], &|m| {
+        m.color = [0.1, 0.1, 0.1];
+        m.emission = [0.9, 0.6, 0.3];
+    });
+    let screen = material(doc, &[(Channel::Emission, slot(patches, [1.0, 1.0], red))], &|m| {
+        m.emission_strength = 0.8;
+    });
+    let bent = material(doc, &[(Channel::Normal, slot(bends, [6.0, 4.0], red))], &|m| {
+        m.normal_strength = 0.7;
+        m.roughness = 0.3;
+    });
+    let painted = material(doc, &[], &|m| m.vertex_colour = VertexColour::DEFAULT_NAME.to_owned());
+
+    let through = |tag: MaterialTag, projection: Projection| MaterialTag { projection, ..tag };
+    let mut place = |kind: ObjectKind, at: Transform, tags: Vec<Tag>| {
+        let mut node = Node::new("Pictured", kind).with_transform(at);
+        node.data.tags = tags;
+        doc.scene.insert(node);
+    };
+    let at = |x: f32, y: f32, z: f32| Transform::from_position(Vec3::new(x, y, z));
+    let cube = |x: f32, y: f32, z: f32| ObjectKind::Cube {
+        size: Vec3::new(x, y, z),
+        segments: [1; 3],
+    };
+    let ball = ObjectKind::Sphere {
+        radius: 30.0,
+        segments: 24,
+    };
+    // Nothing touches the floor: which of two surfaces in one place a ray
+    // meets first is a matter of rounding, which differs between devices.
+    place(ball, at(-175.0, 31.0, 80.0), vec![Tag::Material(glazed)]);
+    place(
+        cube(70.0, 90.0, 40.0),
+        at(-40.0, 46.0, -50.0).with_rotation_deg(Vec3::new(25.0, 0.0, 0.0)),
+        vec![
+            Tag::Material(through(bumpy, Projection::Box)),
+            Tag::Material(through(sheet, Projection::Camera)),
+        ],
+    );
+    place(
+        cube(50.0, 70.0, 12.0),
+        at(185.0, 36.0, 60.0),
+        vec![Tag::Material(window)],
+    );
+    place(cube(30.0, 30.0, 30.0), at(60.0, 16.0, 100.0), vec![Tag::Material(lamp)]);
+    place(
+        cube(60.0, 34.0, 4.0),
+        at(30.0, 110.0, -90.0),
+        vec![Tag::Material(through(screen, Projection::Flat))],
+    );
+    place(
+        cube(60.0, 60.0, 60.0),
+        at(190.0, 31.0, -50.0).with_rotation_deg(Vec3::new(-30.0, 0.0, 0.0)),
+        vec![Tag::Material(through(bent, Projection::Camera))],
+    );
+    // A tent with a colour at each point.
+    let points = [
+        (-30.0, 0.0, 30.0),
+        (30.0, 0.0, 30.0),
+        (0.0, 0.0, -30.0),
+        (0.0, 55.0, 0.0),
+    ];
+    let faces = [[0u32, 1, 3], [1, 2, 3], [2, 0, 3]];
+    if let Ok(tent) = PolyMesh::from_faces(points.map(Vec3::from).to_vec(), faces) {
+        let mut colours = VertexColour::white(4);
+        for (i, colour) in [[1.0, 0.1, 0.1, 1.0], [0.1, 1.0, 0.2, 0.8], [0.2, 0.2, 1.0, 1.0]]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(value) = colours.values.get_mut(i) {
+                *value = colour;
+            }
+        }
+        let tent = ObjectKind::polygon(MeshHandle::new(tent));
+        place(
+            tent,
+            at(-120.0, 1.0, 130.0),
+            vec![Tag::VertexColour(colours), Tag::Material(painted)],
+        );
+    }
+    pictures
 }
 
 fn add_lights(doc: &mut Document, red: NodeId) {

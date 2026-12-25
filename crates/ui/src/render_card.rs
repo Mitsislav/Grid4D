@@ -81,6 +81,8 @@ pub trait Card: Send + Sync {
     ///
     /// When it cannot render them.
     fn frame(self: Arc<Self>, shot: Shot<'_>, picture: &Progressive) -> Result<Box<dyn CardFrame>, GpuError>;
+    /// A render is over: gives back the memory kept from frame to frame.
+    fn rest(&self);
 }
 
 /// A frame a card renders.
@@ -115,6 +117,10 @@ impl Card for GpuRenderer {
     fn frame(self: Arc<Self>, shot: Shot<'_>, picture: &Progressive) -> Result<Box<dyn CardFrame>, GpuError> {
         let frame = Self::frame(&self, shot.scene, shot.camera, shot.options, picture)?;
         Ok(Box::new(frame))
+    }
+
+    fn rest(&self) {
+        Self::rest(self);
     }
 }
 
@@ -286,6 +292,16 @@ pub(crate) struct Device {
     failed: Option<GpuError>,
     /// The way to the card the current frame is rendered on.
     way: usize,
+    /// The card that rendered the last frame a card did.
+    card: Option<Arc<dyn Card>>,
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        if let Some(card) = &self.card {
+            card.rest();
+        }
+    }
 }
 
 impl Device {
@@ -295,6 +311,7 @@ impl Device {
             with,
             failed: None,
             way: 0,
+            card: None,
         }
     }
 
@@ -323,10 +340,11 @@ impl Device {
             let error = match self.cards.card(way) {
                 Ok((card, _)) => {
                     let name = card.name();
-                    match card.frame(shot, picture) {
+                    match Arc::clone(&card).frame(shot, picture) {
                         Ok(frame) => {
                             self.cards.proven(way);
                             self.way = way;
+                            self.card = Some(card);
                             return (Some(frame), RenderedBy::Card(name));
                         }
                         Err(error @ (GpuError::Unsupported(_) | GpuError::TooLarge { .. } | GpuError::OutOfMemory)) => {
@@ -355,6 +373,7 @@ impl Device {
     /// again, and the frames after it.
     pub fn fail(&mut self, error: GpuError) -> RenderedBy {
         self.cards.refuse(self.way, &error);
+        self.card = None;
         self.failed = Some(error.clone());
         RenderedBy::Processor(Some(error))
     }
@@ -367,8 +386,6 @@ pub fn reason(error: &GpuError) -> String {
         GpuError::Unsupported(what) => trf(
             "the graphics card cannot render this yet: {0}",
             &[&tr(match what {
-                Unsupported::Pictures => key("pictures on materials"),
-                Unsupported::VertexColours => key("vertex colours"),
                 Unsupported::Subsurface => key("subsurface scattering"),
                 Unsupported::Environment => key("a Sky or an Environment"),
                 Unsupported::MotionBlur => key("motion blur"),
@@ -403,6 +420,8 @@ pub(crate) fn alert(error: &GpuError) -> crate::file::Alert {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
 
     /// A card played by the processor: fails when `left` samples per pixel
@@ -411,6 +430,8 @@ pub(crate) mod tests {
         pub left: Arc<Mutex<u32>>,
         /// What its trial says.
         pub trial: Result<(), GpuError>,
+        /// Renders that ended.
+        pub rests: Arc<AtomicU32>,
     }
 
     struct PlayedFrame(Arc<Mutex<u32>>);
@@ -431,6 +452,10 @@ pub(crate) mod tests {
             shot.scene.packed(shot.camera, shot.options)?;
             self.trial.clone()?;
             Ok(Box::new(PlayedFrame(Arc::clone(&self.left))))
+        }
+
+        fn rest(&self) {
+            self.rests.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -462,6 +487,7 @@ pub(crate) mod tests {
         Played {
             left: Arc::new(Mutex::new(samples)),
             trial: Ok(()),
+            rests: Arc::default(),
         }
     }
 
@@ -522,6 +548,28 @@ pub(crate) mod tests {
         }
         let mut device = Device::new(cards, RenderWith::Automatic);
         assert_eq!(frame(&mut device), RenderedBy::Processor(Some(failed())));
+    }
+
+    #[test]
+    fn a_card_rests_when_its_render_is_over() {
+        let rests = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&rests);
+        let cards = played(move |_| {
+            Ok(Played {
+                rests: Arc::clone(&counted),
+                ..working(100)
+            })
+        });
+        let mut device = Device::new(cards.clone(), RenderWith::Automatic);
+        for _ in 0..3 {
+            assert!(matches!(frame(&mut device), RenderedBy::Card(_)));
+        }
+        assert_eq!(rests.load(Ordering::Relaxed), 0, "not between frames");
+        drop(device);
+        assert_eq!(rests.load(Ordering::Relaxed), 1);
+        // One that rendered nothing on it leaves it alone.
+        drop(Device::new(cards, RenderWith::Automatic));
+        assert_eq!(rests.load(Ordering::Relaxed), 1);
     }
 
     #[test]

@@ -82,6 +82,22 @@ impl Picture {
         (self.width, self.height)
     }
 
+    /// The texels as they are stored, for a renderer that reads them itself.
+    #[must_use]
+    pub const fn texels(&self) -> &Texels {
+        &self.texels
+    }
+
+    /// The 32-bit words its texels take: one each, two as half floats.
+    #[must_use]
+    pub fn words(&self) -> u64 {
+        let each = match &self.texels {
+            Texels::Srgb8(_) | Texels::Linear8(_) => 1,
+            Texels::Half(_) => 2,
+        };
+        u64::from(self.width) * u64::from(self.height) * each
+    }
+
     /// Whether every texel is grey.
     #[must_use]
     pub fn is_grey(&self) -> bool {

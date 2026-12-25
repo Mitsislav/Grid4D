@@ -108,7 +108,10 @@ The scenes (`crates/raytrace/examples/budget.rs`):
 - **interior** — a closed room lit by one small soft lamp, so almost all
   light has bounced, 4 bounces;
 - **dense** — a ball of about a million triangles on a floor in the sun,
-  2 bounces.
+  2 bounces;
+- **pictures** (since 21.3) — a courtyard of materials with pictures and
+  cut-out leaves, 3 bounces
+  ([measured there](#pictures-on-the-card-step-213)).
 
 Build is evaluation, triangles and BVH (best of three); each render is the
 best of two. The error is the root mean square difference of the 8-bit sRGB
@@ -677,6 +680,48 @@ What the numbers show:
   the driver keeps it (about 10 ms). Through DirectX 12 it takes 15 s (demo)
   to 49 s (studio), each time the program starts.
 - **Packing** the scene takes 1 ms, 0.1 s for the million triangles of dense.
+
+### Pictures on the card (step 21.3)
+
+Measured on 2026-12-25 with the same command, no other program at work. A
+fifth scene joined: **pictures**, a courtyard with six pictures of 2048 × 2048
+(100 MB). Its floor of planks has colour, roughness and bends, its wall bumps,
+its crate a label with holes, its ball a clear coat over two pictures, and its
+tree 1 500 leaves cut out of squares.
+
+| Scene | Processor | NVIDIA RTX 3050 Laptop | 21.2 on the same day | AMD Radeon (built in) | 21.2 on the same day |
+|-------|-----------|------------------------|----------------------|-----------------------|----------------------|
+| demo | 0.21 s | 0.014 s (15 ×) | 0.016 s | 0.055 s (4 ×) | 0.051 s |
+| studio | 3.3 s | 0.34 s (10 ×) | 0.49 s | 2.5 s (1.3 ×) | 2.9 s |
+| interior | 4.1 s | 0.19 s (21 ×) | 0.24 s | 1.3 s (3 ×) | 1.2 s |
+| dense | 1.7 s | 0.26 s (6 ×) | 0.31 s | 1.4 s (1.2 ×) | 1.3 s |
+| pictures | 3.5 s | 0.59 s (6 ×) | — | 4.5 s (0.8 ×) | — |
+
+What pictures cost, on the scene of that name:
+
+| | Processor | NVIDIA |
+|-|-----------|--------|
+| Without any | 1.83 s | 0.24 s |
+| Colour, roughness, bends, … but no holes | 2.67 s (1.5 ×) | 0.30 s (1.24 ×) |
+| Holes only | 2.83 s (1.5 ×) | 0.53 s (2.2 ×) |
+| All | 3.48 s (1.9 ×) | 0.59 s (2.5 ×) |
+
+- **Reading pictures** is cheap on the card: a quarter more time, half of what
+  it adds on the processor. That was the question of D68, and the answer is no
+  wavefront.
+- **Holes** are dear. Rays go on through them and meet more surfaces, which
+  slows the processor down too, and neighbouring rays stop at different leaves.
+  It is where a scene full of foliage would gain most from further work.
+- **How the holes are asked about** decides the rest (one version of the scene,
+  8 samples): the ray started again behind each hole 736 ms; asked in the
+  middle of the walk 337 ms, but studio 35 % slower; the walk stopped and went
+  on 268 ms, and studio 27 % faster than before.
+- **A graphics unit built into the processor** is slower than the processor
+  here. *Render With ▸ Processor* is for such machines.
+- **DirectX 12** builds the longer shader in about a minute (57 s and 79 s
+  until the first picture, both cards tried at once).
+- **At most 0.11 % of the pixels** differ from the processor's by more than 2
+  levels.
 
 ## Benchmarks
 

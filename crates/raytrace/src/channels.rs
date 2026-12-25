@@ -43,9 +43,19 @@ impl Channels {
         }
     }
 
-    fn picture(&self, channel: Channel) -> Option<&Picture> {
+    /// The material itself: its values and slots.
+    pub(crate) const fn material(&self) -> &Material {
+        &self.material
+    }
+
+    /// The picture `channel` reads, shared.
+    pub(crate) fn shared_picture(&self, channel: Channel) -> Option<&Arc<Picture>> {
         let i = Channel::ALL.iter().position(|&c| c == channel)?;
-        self.pictures.get(i)?.as_deref()
+        self.pictures.get(i)?.as_ref()
+    }
+
+    fn picture(&self, channel: Channel) -> Option<&Picture> {
+        self.shared_picture(channel).map(Arc::as_ref)
     }
 
     /// Whether any channel reads a picture (the surface needs coordinates).

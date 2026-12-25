@@ -81,7 +81,9 @@ impl Channel {
         }
     }
 
-    const fn index(self) -> usize {
+    /// Its place in [`Self::ALL`].
+    #[must_use]
+    pub const fn index(self) -> usize {
         self as usize
     }
 }

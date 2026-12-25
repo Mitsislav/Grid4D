@@ -19,16 +19,17 @@
 use std::{
     collections::HashMap,
     ops::Range,
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc},
     time::{Duration, Instant},
 };
 
 use grid4d_raytrace::{
-    FirstHits, Image, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene,
+    FirstHits, Image, Picture, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene, Texels,
     pack::{GLOBAL_ROWS, Packed, Row, Unsupported},
     proof::{self, Apart},
 };
 use grid4d_scene::{Pass, Passes};
+use half::slice::HalfFloatSliceExt as _;
 use wgpu::util::DeviceExt as _;
 
 /// The shader; its `STACK` is set to what a scene needs (see [`source`]).
@@ -50,6 +51,8 @@ const DISPATCH: Duration = Duration::from_millis(60);
 /// Many at once over a narrow band beat few over the whole picture: fewer
 /// waits for the longest path.
 const MOST_SAMPLES: u32 = 16;
+/// Bytes of pictures on their way to the card at once.
+const PARCEL: usize = 64 << 20;
 
 /// Held while a card is opened: loading Vulkan's drivers from two threads at
 /// once fails now and then ("could not be loaded").
@@ -124,6 +127,22 @@ pub struct GpuRenderer {
     trial: Trial,
     /// The shaders built so far, each proven, by their `STACK`.
     shaders: Mutex<HashMap<u32, wgpu::ComputePipeline>>,
+    /// The pictures of the last frame, for the next one.
+    album: Mutex<Option<Album>>,
+}
+
+/// Pictures on the card.
+struct Album {
+    pictures: Vec<Weak<Picture>>,
+    texels: wgpu::Buffer,
+}
+
+impl Album {
+    /// Whether it holds just `pictures`, in this order.
+    fn holds(&self, pictures: &[Arc<Picture>]) -> bool {
+        let mut pairs = self.pictures.iter().zip(pictures);
+        self.pictures.len() == pictures.len() && pairs.all(|(own, picture)| own.as_ptr() == Arc::as_ptr(picture))
+    }
 }
 
 impl std::fmt::Debug for GpuRenderer {
@@ -180,6 +199,8 @@ pub struct Timing {
     pub compile: Duration,
     /// Copying the scene to the card.
     pub upload: Duration,
+    /// The bytes of pictures among it: none if they were there already.
+    pub pictures: u64,
     /// Tracing, and reading the picture back.
     pub trace: Duration,
     pub dispatches: u32,
@@ -202,6 +223,11 @@ fn source(stack: u32) -> String {
 /// The bytes of `rows` rows.
 fn row_bytes(rows: u32) -> u64 {
     u64::from(rows) * 16
+}
+
+/// The bytes of the texels of `pictures`.
+fn picture_bytes(pictures: &[Arc<Picture>]) -> u64 {
+    pictures.iter().map(|picture| picture.words() * 4).sum()
 }
 
 fn failed(error: impl std::fmt::Display) -> GpuError {
@@ -291,6 +317,7 @@ impl GpuRenderer {
             failure,
             trial: Trial::new()?,
             shaders: Mutex::default(),
+            album: Mutex::default(),
         }))
     }
 
@@ -354,14 +381,106 @@ impl GpuRenderer {
         let shader = self.shader(packed.stack)?;
         let compile = started.elapsed();
         let started = Instant::now();
-        let mut frame = self.guarded(|| self.load(shader, &packed, options, picture))?;
+        let loaded = self.guarded(|| {
+            self.fits(&packed, options, picture)?;
+            let (texels, copied) = self.kept(&packed.pictures)?;
+            Ok((self.load(shader, &packed, &texels, options, picture)?, copied))
+        });
+        if loaded.is_err() {
+            // What the card had no room for is not there either.
+            self.rest();
+        }
+        let (mut frame, pictures) = loaded?;
         frame.timing = Timing {
             pack,
             compile,
             upload: started.elapsed(),
+            pictures,
             ..Timing::default()
         };
         Ok(frame)
+    }
+
+    /// Gives back what is kept on the card from one frame to the next, the
+    /// pictures: for when a render is over.
+    pub fn rest(&self) {
+        *self.album() = None;
+        // The memory is free once the card has been asked about it.
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
+    fn album(&self) -> MutexGuard<'_, Option<Album>> {
+        self.album.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `pictures` on the card — those of the frame before, if they are the
+    /// same — and how many bytes had to be copied.
+    fn kept(&self, pictures: &[Arc<Picture>]) -> Result<(wgpu::Buffer, u64), GpuError> {
+        let mut album = self.album();
+        if let Some(album) = album.as_ref().filter(|album| album.holds(pictures)) {
+            return Ok((album.texels.clone(), 0));
+        }
+        // Make room first.
+        *album = None;
+        self.wait()?;
+        let texels = self.copied(pictures)?;
+        *album = Some(Album {
+            pictures: pictures.iter().map(Arc::downgrade).collect(),
+            texels: texels.clone(),
+        });
+        Ok((texels, picture_bytes(pictures)))
+    }
+
+    /// The texels of `pictures`, one after the other, copied to the card.
+    fn copied(&self, pictures: &[Arc<Picture>]) -> Result<wgpu::Buffer, GpuError> {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("pictures"),
+            // A buffer must have a size.
+            size: picture_bytes(pictures).max(16),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut offset = 0;
+        for picture in pictures {
+            let bytes: &[u8] = match picture.texels() {
+                Texels::Srgb8(bytes) | Texels::Linear8(bytes) => bytes,
+                Texels::Half(values) => bytemuck::cast_slice(values.reinterpret_cast()),
+            };
+            for parcel in bytes.chunks(PARCEL) {
+                self.queue.write_buffer(&buffer, offset, parcel);
+                offset += u64::try_from(parcel.len()).unwrap_or(u64::MAX);
+                // Each waits in memory of its own until it is there.
+                self.queue.submit([]);
+                self.wait()?;
+            }
+        }
+        Ok(buffer)
+    }
+
+    /// Whether the card has buffers as large as the scene's tables and the
+    /// picture's sums.
+    fn fits(&self, packed: &Packed, options: &RenderOptions, picture: &Progressive) -> Result<(), GpuError> {
+        let limits = self.device.limits();
+        let allowed = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        let bytes = |rows: usize| u64::try_from(rows).unwrap_or(u64::MAX).saturating_mul(16);
+        let lamps = packed.lights.len() + packed.areas.len() + packed.entries.len();
+        let tables = [
+            packed.nodes.len(),
+            packed.triangles.len(),
+            packed.normals.len(),
+            packed.objects.len(),
+            lamps,
+            packed.details.len(),
+        ];
+        let needed = tables
+            .into_iter()
+            .map(bytes)
+            .chain([picture_bytes(&packed.pictures)])
+            .fold(row_bytes(Parts::new(options, picture).rows), u64::max);
+        if needed > allowed {
+            return Err(GpuError::TooLarge { needed, allowed });
+        }
+        Ok(())
     }
 
     /// The shader for scenes that need `stack`: built and tried once.
@@ -403,7 +522,11 @@ impl GpuRenderer {
     fn trial_of(self: &Arc<Self>, shader: wgpu::ComputePipeline) -> Result<Apart, GpuError> {
         let options = &self.trial.options;
         let mut picture = self.trial.empty.clone();
-        let mut frame = self.guarded(|| self.load(shader, &self.trial.packed, options, &picture))?;
+        let packed = &self.trial.packed;
+        let mut frame = self.guarded(|| {
+            let texels = self.copied(&packed.pictures)?;
+            self.load(shader, packed, &texels, options, &picture)
+        })?;
         frame.add_samples(&mut picture, options, u32::MAX, &RenderControl::default())?;
         Ok(Apart::of(&picture.image(), &self.trial.expected))
     }
@@ -429,36 +552,27 @@ impl GpuRenderer {
         }
     }
 
-    /// The scene's tables and room for every pixel's sums on the card.
+    /// The scene's tables and room for every pixel's sums on the card, beside
+    /// its pictures.
     fn load(
         self: &Arc<Self>,
         shader: wgpu::ComputePipeline,
         packed: &Packed,
+        texels: &wgpu::Buffer,
         options: &RenderOptions,
         picture: &Progressive,
     ) -> Result<Frame, GpuError> {
+        // The lights' tables are read seldom: they share a buffer.
+        let lamps = [&packed.lights[..], &packed.areas, &packed.entries].concat();
         let tables = [
             &packed.nodes,
             &packed.triangles,
             &packed.normals,
             &packed.objects,
-            &packed.lights,
-            &packed.areas,
-            &packed.entries,
+            &lamps,
+            &packed.details,
         ];
         let parts = Parts::new(options, picture);
-        let limits = self.device.limits();
-        let allowed = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
-        let largest = tables
-            .iter()
-            .map(|table| u64::try_from(size_of_val(table.as_slice())).unwrap_or(u64::MAX))
-            .fold(row_bytes(parts.rows), u64::max);
-        if largest > allowed {
-            return Err(GpuError::TooLarge {
-                needed: largest,
-                allowed,
-            });
-        }
         let buffer = |label, size, usage| {
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -483,7 +597,7 @@ impl GpuRenderer {
             row_bytes(parts.list),
             wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         );
-        let buffers = std::iter::once(&globals).chain(&tables).chain(std::iter::once(&pixels));
+        let buffers = std::iter::once(&globals).chain(&tables).chain([texels, &pixels]);
         let entries: Vec<wgpu::BindGroupEntry<'_>> = (0u32..)
             .zip(buffers)
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -800,7 +914,10 @@ mod tests {
         for stack in [16, 48, 96] {
             let module =
                 naga::front::wgsl::parse_str(&source(stack)).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
-            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
+            // Half floats in pictures: every card through Vulkan, Metal and
+            // DirectX 12 reads them.
+            let needed = naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), needed)
                 .validate(&module)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
         }
@@ -861,15 +978,7 @@ mod tests {
                 })
         };
         assert_eq!(rows("Globals"), Some(u32::try_from(GLOBAL_ROWS + 2).unwrap()));
-        for (name, expected) in [
-            ("Pair", 4),
-            ("Triangle", 3),
-            ("Normals", 3),
-            ("Object", 4),
-            ("Light", 4),
-            ("Area", 6),
-            ("Entry", 1),
-        ] {
+        for (name, expected) in [("Pair", 4), ("Triangle", 3), ("Normals", 3), ("Object", 5)] {
             assert_eq!(rows(name), Some(expected), "{name}");
         }
     }

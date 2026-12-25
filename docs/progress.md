@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 21 — GPU rendering (v1.7), from 2026-12-24 |
 | Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
-| Current step | 21.2 — final renders use the graphics card when it can render the scene. R12 and R13 remain open |
-| Next implementation | 21.3 — materials on the card: pictures, projections, layers, cut-outs, normal and bump maps, vertex colours |
-| Tests | 1331 workspace tests passed, 57 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.2 on two cards through Vulkan, and two of them through DirectX 12. Clippy, rustfmt and `cargo deny` clean. |
+| Current step | 21.3 — materials with pictures, layers, cut-outs, bumps and vertex colours render on the graphics card. R12 and R13 remain open |
+| Next implementation | 21.4 — the surroundings and the camera on the card: Sky, Environment, depth of field, motion blur |
+| Tests | 1337 workspace tests passed, 61 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.3 on two cards through Vulkan, and one of them through DirectX 12 on both. Clippy, rustfmt and `cargo deny` clean. |
 
 ---
 
@@ -4455,6 +4455,56 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   figures stand); a real card that is lost during a render; macOS, Linux and
   Intel cards. The new job on GitHub that runs the comparison on Linux with a
   software Vulkan has not run yet, so its result does not count for now.
+
+**21.3 — Materials on the card (2026-12-25)**
+
+- **Built:** the card reads everything a material has but subsurface
+  scattering: a picture on each channel with its tiling, range, strength and
+  source, every projection, layers, cut-outs, Normal and Bump pictures,
+  displacement and vertex colours. The scene's layers, materials and corners'
+  coordinates are packed in one table (`details.rs`), the pictures' texels in
+  another. The shader blends the texels itself, so that a cut-out's edge lies
+  where the processor has it.
+- **For the user:** nothing to set. Scenes with pictures now render on the
+  card, and the Picture Viewer says so.
+- **Pictures stay on the card** from frame to frame of an animation, and leave
+  it when the render ends.
+- **Cut-outs were nearly three times slower than need be.** The first version
+  followed the processor: behind each hole the ray starts again. For a tree
+  of 1 500 leaves cut out of squares that is a new walk through the whole
+  hierarchy per leaf. Asking about the hole in the middle of the walk was
+  2.2 times as fast there, but made glass scenes without a hole 35 % slower.
+  What works for both: the walk stops with the question, and goes on where it
+  was with the answer. Shadow rays work the same way, so glass no longer needs
+  its second walk, and the scenes of 21.1 render faster than before too
+  ([measurements](performance.md#pictures-on-the-card-step-213)).
+- **No wavefront** (D68): reading pictures costs the card 24 % more time, less
+  than it adds on the processor. Holes still cost 2.2 × (the processor 1.5 ×),
+  because neighbouring rays stop at different leaves. Queues by kind of
+  material would not change that, so foliage is looked at again in 21.7.
+- **1 % of the pixels off in the first comparison, and nobody wrong.** They
+  lay where a glass block stands in the floor's plane: which of two surfaces
+  in the same place a ray meets first is a matter of rounding. A test with
+  1 024 samples showed that the two devices mix them differently there and
+  agree a pixel further on. The compared scenes no longer have such places.
+- **The same on steep bumps:** with a hard, 1.5 cm deep pattern on a wall
+  2.5 % of the pixels differed at 8 samples. Single samples showed why: the
+  first surface agrees to four digits, but the bounce that leaves it meets
+  another plank of the floor. The brightness is the same to 0.002 %, so it is
+  noise against noise. The new scene for timings has gentler bumps.
+- **The trial scene** grew: a picture on every channel, 8-bit and half-float,
+  through three projections. It caught each of my half-finished shaders.
+- **On GitHub** the comparison with a software Vulkan passed for 21.2, in under
+  two minutes with building. It counts from now on, and compares pictures and
+  displacement too.
+- **Checked:** fourteen comparisons on an NVIDIA and an AMD card through
+  Vulkan, at most 0.11 % of the pixels off; one on each through DirectX 12,
+  where building the shader now takes about a minute; an animation with
+  pictures and holes through the program. All tests of the workspace, Clippy,
+  rustfmt, `cargo deny` and the licence list.
+- **Not checked:** macOS, Linux on a real card and Intel cards; pictures larger
+  than the card's memory (the refusal is the one tested for large pictures to
+  render).
 
 ---
 

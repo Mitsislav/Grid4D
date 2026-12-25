@@ -17,6 +17,7 @@
 mod camera;
 mod channels;
 mod denoise;
+mod details;
 mod environment;
 mod image;
 mod lights;

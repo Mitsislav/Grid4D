@@ -1834,15 +1834,15 @@ pub(crate) mod tests {
         small(&mut doc, 8);
         doc.render.passes = passes;
         doc.render.frames = grid4d_scene::FrameRange::Manual { from: 0, to: 2 };
-        document_by(cards, &doc)
+        document_by(cards, &doc, &Pictures::new())
     }
 
-    fn document_by(cards: Cards, doc: &Document) -> (Vec<Image>, Renders) {
+    fn document_by(cards: Cards, doc: &Document, pictures: &Pictures) -> (Vec<Image>, Renders) {
         let mut renders = Renders {
             cards,
             ..Renders::default()
         };
-        renders.start(doc, Pictures::new(), &OrbitCamera::default(), None, None, None);
+        renders.start(doc, pictures.clone(), &OrbitCamera::default(), None, None, None);
         let job = renders.job.as_ref().unwrap();
         let (control, total) = (Arc::clone(&job.control), job.total);
         let finished = wait(&mut renders);
@@ -1879,6 +1879,46 @@ pub(crate) mod tests {
 
     /// This machine's own card, through everything a render goes through: an
     /// animation with adaptive sampling, the denoiser, passes and a region.
+    /// Gives every object of `doc` a material with a picture: coloured stripes
+    /// with holes between them.
+    fn punched(doc: &mut Document) -> Pictures {
+        let id = doc
+            .scene
+            .textures_mut()
+            .insert(grid4d_scene::Texture::linked("stripes.png".into()));
+        let texels = (0..1024u32).flat_map(|i| {
+            [
+                i.to_le_bytes()[0].wrapping_mul(7),
+                200,
+                90,
+                if i % 32 < 20 { 255 } else { 0 },
+            ]
+        });
+        let texels = grid4d_raytrace::Texels::Srgb8(texels.collect());
+        let picture = grid4d_raytrace::Picture::new(32, 32, texels).unwrap();
+        let slot = grid4d_scene::TextureSlot::new(id);
+        let mut material = grid4d_scene::Material::new("Stripes");
+        *material.map_mut(grid4d_scene::Channel::BaseColor) = Some(slot);
+        *material.map_mut(grid4d_scene::Channel::Opacity) = Some(grid4d_scene::TextureSlot {
+            source: grid4d_scene::PictureChannel::Alpha,
+            ..slot
+        });
+        let material = doc.scene.materials_mut().insert(material);
+        let objects: Vec<_> = doc.scene.iter().map(|(id, _)| id).collect();
+        for id in objects {
+            let tag = grid4d_scene::MaterialTag::new(Some(material));
+            doc.scene
+                .get_mut(id)
+                .unwrap()
+                .data
+                .tags
+                .push(grid4d_scene::Tag::Material(tag));
+        }
+        let mut pictures = Pictures::new();
+        pictures.insert(id, Arc::new(picture));
+        pictures
+    }
+
     #[test]
     #[ignore = "needs a graphics card"]
     fn a_real_card_renders_an_animation_as_the_processor_does() {
@@ -1894,8 +1934,9 @@ pub(crate) mod tests {
         for pass in [Pass::Alpha, Pass::Depth, Pass::Normal] {
             doc.render.passes.set(pass, true);
         }
-        let (expected, _) = document_by(Cards::default(), &doc);
-        let (got, renders) = document_by(Cards::of_this_machine(), &doc);
+        let pictures = punched(&mut doc);
+        let (expected, _) = document_by(Cards::default(), &doc, &pictures);
+        let (got, renders) = document_by(Cards::of_this_machine(), &doc, &pictures);
         let by = &renders.history()[0].by;
         assert!(matches!(by, Some(RenderedBy::Card(_))), "{by:?}");
         assert_eq!((got.len(), expected.len()), (3, 3));

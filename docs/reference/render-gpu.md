@@ -50,10 +50,16 @@ The Render View stays with the processor until 21.6.
   order and follows the same steps. A pixel comes out the same but for
   rounding, not only "within noise".
 - **How close:** at most 0.2 % of the pixels more than 2 levels of 255
-  apart, and the average brightness within 0.05 %. Measured: 0.02 % and
-  0.01 % at worst (an NVIDIA and an AMD card, each through Vulkan and DirectX
-  12), over glass, metal, clear coat, every type of light, linked
-  lights, cut-outs, a parallel camera and a render region.
+  apart, and the average brightness within 0.05 %. Measured: 0.1 % and
+  0.01 % at worst (an NVIDIA and an AMD card), over glass, metal, clear coat,
+  every type of light, linked lights, pictures on every channel, layers,
+  cut-outs, displacement, a parallel camera and a render region.
+- **Where rounding shows more:** steep bumps, and patterns finer than a pixel
+  seen in a reflection or by bounced light. A ray that leaves such a surface a
+  ten-thousandth of a degree aside meets another spot of the pattern far away.
+  Up to 2.5 % of the pixels at 8 samples then differ by a grain of noise, to
+  both sides alike: the brightness stays within 0.01 %, and more samples bring
+  the two together.
 - **Why so strict:** an animation can change device half-way without a
   visible seam, and a mistake shows at once. A looser limit (5 % of the
   pixels) would have let a glass shadow without its tint through.
@@ -80,12 +86,12 @@ the reason, and the list shrinks by step:
 - **The fastest card** the system offers, through **Vulkan** or **Metal**.
 - **DirectX 12** is tried only with Graphics Card, when there is neither of
   the two or the card failed its trial there: Windows' built-in shader compiler
-  takes 15 – 50 seconds for a shader the others build in 1 – 3, too long for
+  takes a minute or more for a shader the others build in 1 – 3 seconds, too long for
   somebody who chose nothing.
 - **Never a card played by software.** It is slower than the renderer written
   for the processor, and the one in Windows gets colours wrong.
 - **The card proves itself** (21.2): each shader that was built renders a small
-  built-in scene (glass, metal, clear coat, a glowing surface, every type of
+  built-in scene (glass, metal, clear coat, glowing surfaces, pictures, every type of
   light) before anything else, and the processor renders it too. The two are
   compared by the limits above. A card that fails is not used again until
   Grid4D starts anew. Two of the five combinations of card and driver tried in
@@ -96,6 +102,39 @@ the reason, and the list shrinks by step:
   rendered again by the processor from its first sample, and so are the rest
   of that render's frames. The next render looks for a card again; after a
   second failure the card is left alone until Grid4D starts anew.
+
+## Materials (21.3)
+
+Every channel of a material is read as [`material-channels.md`](material-channels.md)
+says, through every projection of [`tag-material.md`](tag-material.md): the
+picture on it, its tiling, offset, range, strength and source; layers and
+cut-outs; Normal and Bump pictures; vertex colours. Displacement has moved the
+triangles before they are packed, so nothing is left to do for it but not to
+bend the shading a second time.
+
+- **Pictures lie in one table**, as they were decoded: 4 bytes a texel, 8 for
+  half floats. The shader blends the four nearest texels itself. The card's own
+  texture units would be faster, but they place a point between two texels in
+  steps of 1/256 and need all pictures of one size and format in a group: the
+  edge of a cut-out would come out a little elsewhere than on the processor.
+  Reading several pictures at every surface costs a quarter more time.
+- **A picture is there once**, however many channels, materials and objects read
+  it, and only if something that can be seen reads it. The height picture of a
+  displaced material stays behind: the triangles have it.
+- **Layers** are looked at from the top. The first one that is there everywhere
+  ends the list, so what it covers costs nothing. An object whose surface is the
+  same all over (no picture, no vertex colour that shows) is packed as one
+  surface, as in 21.1.
+- **Cut-outs:** whether the surface is there is asked where a ray meets it, on
+  the way through the hierarchy. The walk stops with the question and goes on
+  with the answer. Starting the ray again behind each hole, as the processor
+  does, took nearly three times as long for a tree with cut-out leaves; asking
+  in the middle of the walk slowed down scenes without a single hole by a third.
+- **Between the frames of a render** the pictures stay on the card, so an
+  animation copies them once. They leave it when the render ends: the card's
+  memory is the viewport's and other programs' too.
+- **Pictures count for the memory** (R19). One picture of 4096 × 4096 takes
+  64 MB, 128 MB as half floats.
 
 ## Behaviour of a render
 
@@ -126,7 +165,9 @@ into the processor's own `Progressive`, which takes the adaptive decisions and
 makes the `Image`, its passes and the denoiser's data.
 
 - **Bindings:** one uniform block and 8 storage buffers, the number every
-  card is sure to allow.
+  card is sure to allow. So tables that are read seldom share a buffer: the
+  three about lights, and everything about layers, materials and their corners'
+  coordinates, tangents and colours (`details`, found by row numbers).
 - **Per pixel**, in one buffer: the sum of the samples, of every other sample
   (Adaptive, the denoiser), what the first surface is (denoiser, passes), and
   the list of the pixels still sampled. Parts not needed take no room.
@@ -138,9 +179,10 @@ makes the `Image`, its passes and the denoiser's data.
 - **Traversal:** all the boxes a ray needs until it reaches a leaf, then that
   leaf's triangles, so neighbouring rays do the same work at the same time.
   1.4 – 3.1 times as fast as testing triangles between boxes.
-- **Shadow rays** first ask whether anything opaque is in the way, in any
-  order. Only those that met glass and nothing else are followed surface by
-  surface for the tint.
+- **Shadow rays** take what is in the way in any order. The first thing that
+  stops the light ends them; each glass surface multiplies the tint. Until
+  21.3 those that met glass were followed a second time from surface to
+  surface: a picture full of glass now takes a quarter less time.
 - **One shader** follows a path from the camera to its end. Beginning the
   next sample inside the same loop was measured and is no faster. Splitting
   the work into queues by kind (a wavefront) is not done: see D68.
@@ -153,30 +195,42 @@ makes the `Image`, its passes and the denoiser's data.
   (a leaf of any size) render as on the processor.
 - Two programs or threads opening Vulkan at once can make its loader fail.
   Cards are opened one at a time.
-- A card built into a weak processor can be slower than the processor itself:
-  that is what *Processor* is for.
+- A graphics unit built into the processor can be slower than the processor
+  itself, most of all with many cut-outs: that is what *Processor* is for.
+- **Two surfaces in exactly the same place** (a box standing in the floor's
+  plane): which one a ray meets first is a matter of rounding, on the processor
+  as on the card, and the two mix them differently there. Lift one a little.
+- Where a surface with holes lies exactly on another one, the card shows the
+  other one through the holes. The processor starts again a hair's breadth
+  behind the hole, and so behind both.
 
 ## Known compiler faults
 
 | Where | What happened | What we do |
 |-------|---------------|------------|
-| AMD, Vulkan driver of 2022 (31.0.12002) | A comparison folded into a `select` under a second comparison took "tinted" for "clear": glass shadows lost their colour | The two questions are asked one after the other in `transmittance` |
+| AMD, Vulkan driver of 2022 (31.0.12002) | A comparison folded into a `select` under a second comparison took "tinted" for "clear": glass shadows lost their colour | The questions are asked one after the other in `transmittance` |
 | Windows' software card (WARP) | The blue channel shows the red one's value; some scenes come out black | Software cards are not used |
 
 ## Tests
 
 - `crates/raytrace/src/pack.rs`: every triangle is reached once, whatever the
   leaves' sizes; empty and tiny scenes; the automatic light.
+- `crates/raytrace/src/details.rs`: which layers are packed and with which
+  flags, a picture once, bumps left out where nothing needs them, vertex
+  colours.
 - `crates/raytrace-gpu/src/lib.rs`: the shader is valid WGSL, its structs are
   as long as the packed rows, dispatches settle at the time wanted.
 - `crates/raytrace/src/proof.rs`: the trial scene can be packed, and pictures
-  a little too dark, with specks or with "not a number" do not pass.
+  a little too dark, with specks or with "not a number" do not pass. The scene
+  has a picture on every channel, stored in every way.
 - `crates/raytrace-gpu/tests/same_picture.rs` (ignored: needs a card): the
-  render budget's four scenes and the trial scene, compared with the
-  processor; Adaptive, the passes and the denoiser's data, cut into passes at
-  odd places; a render that is stopped; a picture too large for the card.
-  `GRID4D_GPU` chooses the card. On GitHub part of it runs on a software
-  Vulkan (Mesa), on trial: its result does not count yet.
+  render budget's five scenes, the trial scene and the scenes of the
+  processor's reference pictures of materials and displacement, compared with
+  the processor; Adaptive, the passes and the denoiser's data, cut into passes
+  at odd places; a render that is stopped; a picture too large for the card;
+  pictures copied once for all frames. `GRID4D_GPU` chooses the card,
+  `GRID4D_PICTURES` keeps the pictures. On GitHub part of it runs on a software
+  Vulkan (Mesa).
 - `crates/ui/src/render_card.rs` and `rendering.rs`, with a card played by the
   processor: one that fails its trial, one that fails on the way (the pictures
   are the processor's, the progress adds up), what the card cannot render, a

@@ -2223,6 +2223,7 @@ dependencies = [
  "grid4d-geom",
  "grid4d-raytrace",
  "grid4d-scene",
+ "half",
  "naga",
  "png",
  "pollster 1.0.1",

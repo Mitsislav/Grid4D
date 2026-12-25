@@ -2,7 +2,7 @@
 //! triangles in one bounding volume hierarchy, with their materials (Material
 //! tags as layers, read at each hit), and the lights.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Range};
 
 use glam::{Affine2, Mat3, Mat4, Vec2, Vec3, Vec4};
 use grid4d_eval::{Drawable, EvaluatedLight, EvaluatedScene, MaterialLayers, MeshKey};
@@ -14,7 +14,6 @@ use crate::{
     RenderCamera,
     channels::Channels,
     lights::{AreaLight, Entry, LightTable, SurfacePoint},
-    pack::Unsupported,
     picture::Pictures,
 };
 
@@ -236,7 +235,7 @@ pub struct Texturing<'a> {
 
 /// Where a layer's texture coordinates come from.
 #[derive(Clone, Copy, Debug)]
-enum Coords {
+pub(crate) enum Coords {
     /// Its material reads no picture.
     None,
     /// Three per triangle of the object, from this index of `uvs`.
@@ -247,27 +246,28 @@ enum Coords {
 
 /// One Material tag on an object.
 #[derive(Clone, Copy, Debug)]
-struct Layer {
+pub(crate) struct Layer {
     /// Into `RenderScene::materials`.
-    material: usize,
-    coords: Coords,
+    pub material: usize,
+    pub coords: Coords,
     /// Three per triangle, from this index of `tangents` (Normal pictures).
-    tangents: Option<usize>,
+    pub tangents: Option<usize>,
     /// Its Bump picture moved the surface (it no longer bends the shading).
-    displaced: bool,
-    colours: Option<usize>,
+    pub displaced: bool,
+    /// Three per triangle, from this index of `colours` (vertex colours).
+    pub colours: Option<usize>,
 }
 
 /// One drawn object or clone.
 #[derive(Clone, Copy, Debug)]
-struct Object {
+pub(crate) struct Object {
     /// Without layers: its drawable's surface.
-    plain: Surface,
+    pub plain: Surface,
     /// Its layers in `RenderScene::layers` (start, end), bottom first.
     layers: (usize, usize),
     first_triangle: usize,
     /// The linked lights that do not light it (bits by their `link`).
-    unlit: u64,
+    pub unlit: u64,
     /// Render passes: its object ID and its top material's ID (0: none).
     object_id: u32,
     material_id: u32,
@@ -923,37 +923,33 @@ impl RenderScene {
         ))
     }
 
-    /// Per object, the surface that shows all over it (`None`: cut out) and
-    /// the linked lights that do not light it; an error where the surface
-    /// differs from point to point.
-    pub(crate) fn object_surfaces(&self) -> Result<Vec<(Option<Surface>, u64)>, Unsupported> {
+    /// The objects, each with its triangles.
+    pub(crate) fn objects(&self) -> impl Iterator<Item = (&Object, Range<usize>)> {
+        let ends = self.objects.iter().skip(1).map(|next| next.first_triangle);
+        let ends = ends.chain(std::iter::once(self.object_of.len()));
         self.objects
             .iter()
-            .map(|object| {
-                let layers = self.layers.get(object.layers.0..object.layers.1).unwrap_or(&[]);
-                let mut surface = layers.is_empty().then_some(object.plain);
-                // From the top layer down, the first one that is there.
-                for layer in layers.iter().rev() {
-                    let Some(channels) = self.materials.get(layer.material) else {
-                        continue;
-                    };
-                    if channels.has_pictures() {
-                        return Err(Unsupported::Pictures);
-                    }
-                    if channels.is_solid(None) {
-                        if layer.colours.is_some() {
-                            return Err(Unsupported::VertexColours);
-                        }
-                        surface = Some(channels.surface(None));
-                        break;
-                    }
-                }
-                if surface.is_some_and(|s| s.subsurface > 0.0) {
-                    return Err(Unsupported::Subsurface);
-                }
-                Ok((surface, object.unlit))
-            })
-            .collect()
+            .zip(ends)
+            .map(|(object, end)| (object, object.first_triangle..end))
+    }
+
+    /// `object`'s layers, bottom first.
+    pub(crate) fn layers_of(&self, object: &Object) -> &[Layer] {
+        self.layers.get(object.layers.0..object.layers.1).unwrap_or(&[])
+    }
+
+    pub(crate) fn material(&self, layer: &Layer) -> Option<&Channels> {
+        self.materials.get(layer.material)
+    }
+
+    /// What layers' `coords`, `tangents` and `colours` start in.
+    pub(crate) fn corner_tables(&self) -> (&[Vec2], &[Vec4], &[Vec4]) {
+        (&self.uvs, &self.tangents, &self.colours)
+    }
+
+    /// The picture's width per unit of height, for Camera projections.
+    pub(crate) const fn aspect(&self) -> f32 {
+        self.aspect
     }
 }
 

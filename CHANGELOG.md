@@ -12,8 +12,9 @@ may grow in a minor version and change only in a major one.
 - Final renders use the graphics card when it can render the scene, often
   several times sooner than the processor, with the same picture. Preferences ▸
   Render ▸ Render With chooses: Automatic, Graphics Card or Processor. The
-  Picture Viewer names what rendered each picture. Scenes with pictures on
-  materials, a Sky, an Environment, depth of field, motion blur or
+  Picture Viewer names what rendered each picture. Materials with pictures,
+  layers, cut-outs, bumps, displacement and vertex colours are included.
+  Scenes with a Sky, an Environment, depth of field, motion blur or
   subsurface scattering still go to the processor.
 
 ### Fixed
