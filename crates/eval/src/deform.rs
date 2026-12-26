@@ -15,7 +15,11 @@ use grid4d_geom::{
     spline::Polyline,
 };
 use grid4d_plugin::DeformerPlugin;
-use grid4d_scene::{FieldList, MeshHandle, NodeData, NodeId, ObjectKind, PluginObject, Scene, SplineHandle, TextureId};
+use grid4d_scene::{
+    FieldList, MeshHandle, NodeData, NodeId, ObjectKind, PluginObject, Scene, Skin, SplineHandle, TextureId, Weights,
+};
+
+use crate::skin::{Carried, Skins};
 
 /// What the editor hands evaluation (see
 /// [`crate::EvaluatedScene::set_pictures`]): the grey pictures Displace
@@ -183,6 +187,9 @@ pub(crate) enum Deformer {
     /// Offsets by point (shared), in the deformed object's space, and their
     /// strength.
     PointOffsets(f32, Arc<[Vec3]>),
+    /// With the deformed object's joints and shares (none: not made for an
+    /// object yet).
+    Skin(Skin, Option<Carried>),
     Plugin(PluginDeformer),
 }
 
@@ -202,6 +209,7 @@ impl Deformer {
             ObjectKind::Smooth(d) => Some(Self::Smooth(*d)),
             ObjectKind::Explode(d) => Some(Self::Explode(*d)),
             ObjectKind::PointOffsets(d) => Some(Self::PointOffsets(d.strength, Arc::clone(&d.offsets))),
+            ObjectKind::Skin(skin) => Some(Self::Skin(*skin, None)),
             ObjectKind::Plugin(object) => grid4d_plugin::registry().deformer(&object.type_id).map(|plugin| {
                 Self::Plugin(PluginDeformer {
                     plugin,
@@ -226,7 +234,8 @@ impl Deformer {
             | Self::Project(..)
             | Self::Smooth(_)
             | Self::Explode(_)
-            | Self::PointOffsets(..) => marker_guide(),
+            | Self::PointOffsets(..)
+            | Self::Skin(..) => marker_guide(),
             Self::Plugin(d) => d.plugin.box_lines(&d.object),
         }
     }
@@ -318,8 +327,8 @@ impl Deformer {
             Self::Project(_, None) => {}
             Self::Smooth(d) => d.apply(mesh),
             Self::Explode(d) => *mesh = d.apply(mesh),
-            // Applied by its link, in the object's space.
-            Self::PointOffsets(..) => {}
+            // Applied by their link, in the object's space.
+            Self::PointOffsets(..) | Self::Skin(..) => {}
             // All at once: a plugin reads its values once per mesh.
             Self::Plugin(d) => {
                 d.plugin.deform_checked(&d.object, mesh.points_mut());
@@ -460,11 +469,32 @@ pub(crate) fn resolve_layers(
 pub(crate) struct Object<'a> {
     pub(crate) scene: &'a Scene,
     pub(crate) tags: &'a [grid4d_scene::Tag],
+    /// Its Weights tag, and the shares of the points it is deformed with.
+    pub(crate) weights: Option<(&'a Weights, Arc<grid4d_geom::skin::Table>)>,
     pub(crate) frame: f64,
     pub(crate) pictures: &'a Pictures,
 }
 
 impl Weighting {
+    /// How strongly the deformer acts at each of `points` (in its space).
+    fn values(&self, points: &[Vec3]) -> Vec<f32> {
+        let mut values = Vec::with_capacity(points.len());
+        let context = Context {
+            count: u32::try_from(points.len()).unwrap_or(u32::MAX),
+            time: self.time,
+            frame: self.frame,
+            uvs: &[],
+        };
+        grid4d_geom::field::sample(
+            &self.layers,
+            points,
+            context,
+            &mut values,
+            &mut grid4d_geom::field::Scratch::default(),
+        );
+        values
+    }
+
     /// The weighting with its Vertex Map layers filled from `object`'s maps
     /// (an object at `world`): stored weights by point, a map made by
     /// fields as a list of its own in the object's space; a missing map
@@ -566,11 +596,50 @@ impl Link {
         }
     }
 
+    /// The deformer for `object` (at `world`): a Skin with its joints and
+    /// shares; `None` for a Skin and an object without weights.
+    fn deformer_for(deformer: &Deformer, object: &Object<'_>, world: Mat4, skins: &mut Skins) -> Option<Deformer> {
+        let Deformer::Skin(skin, _) = deformer else {
+            return Some(deformer.clone());
+        };
+        let (weights, table) = object.weights.as_ref()?;
+        let pose = skins.pose(object.scene, weights, skin.method, (world, object.frame));
+        let table = Arc::clone(table);
+        pose.moves()
+            .then(|| Deformer::Skin(*skin, Some(Carried { table, pose })))
+    }
+
+    /// The same for a mesh whose shares `change` makes from the object's own.
+    pub(crate) fn reshared(&self, change: impl Fn(&grid4d_geom::skin::Table) -> grid4d_geom::skin::Table) -> Self {
+        let mut out = self.clone();
+        if let Deformer::Skin(_, Some(carried)) = &mut out.deformer {
+            carried.table = Arc::new(change(&carried.table));
+        }
+        out
+    }
+
     /// `mesh`, in the object's space, through the deformer and back. A
     /// weighted deformer moves each point by its share: `p + (deformed − p)
     /// × value` (a deformer that changes the point count, Explode, works
     /// fully).
     fn apply(&self, mesh: &mut PolyMesh) {
+        // A Skin: by point number too, from the object's space into itself.
+        if let Deformer::Skin(_, carried) = &self.deformer {
+            let Some(Carried { table, pose }) = carried else {
+                return;
+            };
+            let Some(weighting) = &self.weighting else {
+                pose.apply(table, mesh.points_mut());
+                return;
+            };
+            let before = mesh.points().to_vec();
+            pose.apply(table, mesh.points_mut());
+            let seen: Vec<Vec3> = before.iter().map(|p| self.to.transform_point3(*p)).collect();
+            for ((p, b), w) in mesh.points_mut().iter_mut().zip(&before).zip(weighting.values(&seen)) {
+                *p = *b + (*p - *b) * w;
+            }
+            return;
+        }
         // Point Offsets: in the object's own space, by point number.
         if let Some((strength, offsets)) = self.offsets() {
             for (p, offset) in mesh.points_mut().iter_mut().zip(offsets) {
@@ -586,22 +655,8 @@ impl Link {
         if let (Some(weighting), Some(before)) = (&self.weighting, before)
             && before.len() == mesh.point_count()
         {
-            let mut values = Vec::with_capacity(before.len());
-            let context = Context {
-                count: u32::try_from(before.len()).unwrap_or(u32::MAX),
-                time: weighting.time,
-                frame: weighting.frame,
-                uvs: &[],
-            };
-            grid4d_geom::field::sample(
-                &weighting.layers,
-                &before,
-                context,
-                &mut values,
-                &mut grid4d_geom::field::Scratch::default(),
-            );
-            for ((p, b), w) in mesh.points_mut().iter_mut().zip(&before).zip(&values) {
-                *p = *b + (*p - *b) * *w;
+            for ((p, b), w) in mesh.points_mut().iter_mut().zip(&before).zip(weighting.values(&before)) {
+                *p = *b + (*p - *b) * w;
             }
         }
         mesh.points_mut()
@@ -725,7 +780,7 @@ pub(crate) fn leave(active: &mut Vec<Active>, depth: u32) {
 
 /// The chain for an object at `world` (cleared first): the deepest deformers
 /// first, siblings in Object Manager order.
-pub(crate) fn chain(active: &[Active], (world, object): (Mat4, Object<'_>), out: &mut Vec<Link>) {
+pub(crate) fn chain(active: &[Active], (world, object): (Mat4, Object<'_>), skins: &mut Skins, out: &mut Vec<Link>) {
     out.clear();
     let mut end = active.len();
     while end > 0 {
@@ -734,9 +789,10 @@ pub(crate) fn chain(active: &[Active], (world, object): (Mat4, Object<'_>), out:
         while start > 0 && active[start - 1].depth == depth {
             start -= 1;
         }
-        out.extend(active[start..end].iter().map(|a| {
+        out.extend(active[start..end].iter().filter_map(|a| {
+            let deformer = Link::deformer_for(&a.deformer, &object, world, skins)?;
             let weighting = a.weighting.as_ref().map(|w| w.with_maps(&object, world));
-            Link::new(a.world_inverse, world, a.deformer.clone(), weighting)
+            Some(Link::new(a.world_inverse, world, deformer, weighting))
         }));
         end = start;
     }
@@ -752,8 +808,11 @@ pub(crate) fn input_chain(
     frame: f64,
     pictures: &Pictures,
 ) -> Vec<Link> {
+    use grid4d_scene::Tags;
     let mut links = Vec::new();
     let world = scene.world_matrix_at(node, frame);
+    let tags = scene.get(node).map_or(&[][..], |n| &n.data.tags);
+    let mut skins = Skins::default();
     let mut at = Some(node);
     while let Some(current) = at.filter(|&c| c != generator) {
         for &child in scene.children(current) {
@@ -770,9 +829,13 @@ pub(crate) fn input_chain(
                 let (weighting, _) = weighting(scene, &data.fields, deformer_world, frame, pictures);
                 let object = Object {
                     scene,
-                    tags: scene.get(node).map_or(&[][..], |n| &n.data.tags),
+                    tags,
+                    weights: tags.weights().map(|w| (&**w, Arc::clone(w.table()))),
                     frame,
                     pictures,
+                };
+                let Some(deformer) = Link::deformer_for(&deformer, &object, world, &mut skins) else {
+                    continue;
                 };
                 let weighting = weighting.map(|w| w.with_maps(&object, world));
                 links.push(Link::new(world_inverse, world, deformer, weighting));
@@ -805,8 +868,13 @@ pub(crate) enum Base {
 #[derive(Debug)]
 pub(crate) struct Deformed {
     base: Base,
+    /// The mesh of `base`.
+    rest: MeshHandle,
     links: Vec<Link>,
     pub(crate) mesh: MeshHandle,
+    /// The mesh before this one: its memory serves the next, once the frame
+    /// that shows it is gone.
+    spare: Option<MeshHandle>,
     /// The scene revision of the last update that used it.
     pub(crate) seen: u64,
 }
@@ -820,24 +888,31 @@ pub(crate) fn deformed<'a>(
     links: &[Link],
     revision: u64,
 ) -> Option<&'a Deformed> {
-    let fresh = cache
-        .get(&id)
-        .is_some_and(|entry| entry.base == base && entry.links == links);
-    if !fresh {
-        let source = match &base {
-            Base::Mesh(handle) => handle.mesh().clone(),
-            Base::Primitive(kind) => crate::editable_mesh(kind)?,
-        };
-        let mesh = MeshHandle::new(deform_mesh(&source, links));
-        cache.insert(
-            id,
-            Deformed {
+    let moving = |mesh: &mut PolyMesh| links.iter().for_each(|link| link.apply(mesh));
+    match cache.get_mut(&id).filter(|entry| entry.base == base) {
+        Some(entry) if entry.links == links => {}
+        Some(entry) => {
+            let mesh = MeshHandle::moved(&entry.rest, entry.spare.take(), moving);
+            entry.spare = Some(std::mem::replace(&mut entry.mesh, mesh));
+            entry.links.clear();
+            entry.links.extend_from_slice(links);
+        }
+        None => {
+            let rest = match &base {
+                Base::Mesh(handle) => handle.clone(),
+                Base::Primitive(kind) => MeshHandle::new(crate::editable_mesh(kind)?),
+            };
+            let mesh = MeshHandle::moved(&rest, None, moving);
+            let entry = Deformed {
                 base,
+                rest,
                 links: links.to_vec(),
                 mesh,
+                spare: None,
                 seen: revision,
-            },
-        );
+            };
+            cache.insert(id, entry);
+        }
     }
     let entry = cache.get_mut(&id)?;
     entry.seen = revision;

@@ -279,6 +279,17 @@ pub fn view_palette() -> &'static Palette {
     }
 }
 
+/// The colour of the `index`-th joint of a mesh: neighbours in the list are far
+/// apart around the colour wheel, and every theme's text stays readable
+/// beside it.
+#[must_use]
+pub fn joint_color(index: usize) -> Color32 {
+    // The golden ratio spreads any number of them evenly.
+    let hue = (index % 4096) as f32 * 0.618_034 + 0.08;
+    let shade = if index % 2 == 0 { 0.9 } else { 0.72 };
+    egui::ecolor::Hsva::new(hue.fract(), 0.68, shade, 1.0).into()
+}
+
 /// Standard heights (points) shared by panels so rows line up across managers.
 pub mod metrics {
     pub const MENU_BAR_HEIGHT: f32 = 22.0;

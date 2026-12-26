@@ -680,3 +680,85 @@ fn a_leg_is_drawn_and_mirrored_from_the_character_menu() {
     undo(&mut harness);
     assert_eq!(selected(&harness), ["Joint"]);
 }
+
+#[test]
+fn a_mesh_is_bound_from_the_character_menu_and_posed_on_its_tags_page() {
+    use grid4d_scene::{Joint, Node, TagKind, Tags};
+    let mut harness = harness();
+    let shell = harness.state_mut();
+    let limb = shell.doc.scene.insert(Node::new(
+        "Limb",
+        ObjectKind::Cylinder {
+            radius: 10.0,
+            height: 200.0,
+            rotation_segments: 12,
+            height_segments: 10,
+        },
+    ));
+    let joint = |y: f32| {
+        let mut joint = Node::new("Bone", ObjectKind::Joint(Joint::default()));
+        joint.data.transform.position.y = y;
+        joint
+    };
+    let hip = shell.doc.scene.insert(joint(-100.0));
+    let knee = shell.doc.scene.insert_child(hip, joint(100.0)).unwrap();
+    shell.doc.scene.insert_child(knee, joint(100.0)).unwrap();
+    let bind = |harness: &mut Harness<'static, Shell>, objects: &[NodeId]| {
+        harness.state_mut().editor.selection.set_all(objects.iter().copied());
+        harness.run_steps(2);
+        harness.get_by_label("Character").click();
+        harness.run_steps(2);
+    };
+    bind(&mut harness, &[limb]);
+    assert!(
+        harness.get_by_label("Bind to Joints…").accesskit_node().is_disabled(),
+        "no joint is selected"
+    );
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+
+    bind(&mut harness, &[limb, hip]);
+    harness.get_by_label("Bind to Joints…").click();
+    harness.run_steps(2);
+    let steps = harness.state().editor.history.undo_len();
+    let field = harness.get_by_role_and_label(Role::SpinButton, "Joints per Point");
+    assert!(!field.accesskit_node().is_disabled());
+    harness.get_by_role_and_label(Role::Button, "Nearest Bone").click();
+    harness.run_steps(2);
+    let field = harness.get_by_role_and_label(Role::SpinButton, "Joints per Point");
+    assert!(field.accesskit_node().is_disabled(), "one joint a point");
+    harness.get_by_role_and_label(Role::Button, "OK").click();
+    harness.run_steps(3);
+    let shell = harness.state();
+    assert_eq!(shell.editor.history.undo_len(), steps + 1);
+    let data = |shell: &Shell, id| shell.doc.scene.get(id).unwrap().data.clone();
+    let before = data(shell, limb);
+    let weights = before.tags.weights().unwrap();
+    assert_eq!((weights.influences().len(), weights.points_of(2)), (3, 0));
+    let skin = shell.doc.scene.children(limb)[0];
+    assert!(matches!(data(shell, skin).kind, ObjectKind::Skin(_)));
+
+    // The tag's page: its joints, new weights, the pose it was bound in.
+    let shell = harness.state_mut();
+    shell.editor.selection.set_single(limb);
+    let index = before.tags.tag_index(TagKind::Weights).unwrap();
+    shell.editor.tag_selection = grid4d_ui::TagRef::at(limb, &before.tags, index);
+    shell.doc.scene.get_mut(knee).unwrap().data.transform.rotation.y = 1.0;
+    harness.run_steps(3);
+    harness.get_by_label("3 joints");
+    harness.get_by_label("0 points");
+    harness.get_by_label("Go to Bind Pose").click();
+    harness.run_steps(3);
+    assert_eq!(data(harness.state(), knee).transform.rotation, Vec3::ZERO);
+    harness.get_by_label("Calculate…").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Automatic").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "OK").click();
+    harness.run_steps(3);
+    let shell = harness.state();
+    assert_eq!(shell.editor.history.undo_label(), Some("Calculate Weights"));
+    assert_ne!(data(shell, limb).tags, before.tags, "mixed at the knee now");
+    undo(&mut harness);
+    assert_eq!(data(harness.state(), limb).tags, before.tags);
+}

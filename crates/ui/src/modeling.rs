@@ -123,6 +123,9 @@ pub(crate) fn rebuilt_data(data: &NodeData, rebuilt: Rebuilt, fresh: Fresh) -> O
         Fresh::EdgesSelected | Fresh::Unselected => {}
     }
     let mut data = data.clone();
+    crate::binding::carry(&mut data.tags, &rebuilt.mesh, |p| {
+        crate::binding::origin_in(&rebuilt.point_origin, p)
+    });
     // Stored Vertex Maps follow their points (a new point: 0).
     for tag in &mut data.tags {
         if let grid4d_scene::Tag::VertexColour(layer) = tag {

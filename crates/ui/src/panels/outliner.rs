@@ -325,6 +325,7 @@ impl OutlinerPanel {
                 | Tag::VertexColour(_)
                 | Tag::VertexMap(_)
                 | Tag::Sculpt(_)
+                | Tag::Weights(_)
                 | Tag::CloneSelection(_) => None,
             };
             match material {
@@ -681,6 +682,8 @@ fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
 fn tag_menu() -> impl Iterator<Item = (String, Tag)> {
     TagKind::ALL
         .into_iter()
+        // Made by Character ▸ Bind to Joints….
+        .filter(|&kind| kind != TagKind::Weights)
         .map(|kind| (trf("{0} Tag", &[&tr(kind.label())]), kind.default_tag()))
         .chain(std::iter::once((
             tr("Collider Body Tag").to_owned(),

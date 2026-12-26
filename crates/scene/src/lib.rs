@@ -39,6 +39,7 @@ mod reduce;
 mod render;
 mod scene;
 mod sculpt;
+mod skin;
 mod sky;
 mod sound;
 mod spline;
@@ -83,6 +84,7 @@ pub use render::{
 };
 pub use scene::{Detached, Scene, SceneError, WalkItem};
 pub use sculpt::{BASE_LAYER, MAX_SCULPT_LAYERS, Sculpt, SculptLayer, SculptLevel};
+pub use skin::{Influence, Skin, Weights};
 pub use sky::{Environment, Sky, SunPlacement};
 pub use sound::Sound;
 pub use spline::{SplineHandle, SplineId};

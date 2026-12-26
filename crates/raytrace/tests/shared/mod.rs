@@ -7,8 +7,8 @@ use glam::Vec3;
 use grid4d_eval::EvaluatedScene;
 use grid4d_raytrace::{Kept, Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels, Texturing};
 use grid4d_scene::{
-    Channel, Document, LightDetails, LightShadow, LightType, Material, MaterialTag, Node, ObjectKind, Projection, Sky,
-    Tag, Texture, TextureId, TextureSlot, Transform,
+    Channel, Document, Influence, Joint, LightDetails, LightShadow, LightType, Material, MaterialTag, MeshHandle, Node,
+    NodeId, ObjectKind, ObjectKindTag, Projection, Sky, Tag, Texture, TextureId, TextureSlot, Transform, Weights,
 };
 
 /// A `size` × `size` picture made by `texel(x, y)`.
@@ -30,6 +30,47 @@ pub fn add(doc: &mut Document, pictures: &mut Pictures, name: &str, picture: Arc
     let id = doc.scene.textures_mut().insert(Texture::linked(name.into()));
     pictures.insert(id, picture);
     (id, TextureSlot::new(id))
+}
+
+/// A tube bound to three joints and bent by them, on a floor. Returns the
+/// tube's id too.
+pub fn bent_scene() -> (Document, NodeId) {
+    let mut doc = Document::new("Bent");
+    let mesh = grid4d_geom::primitives::cylinder(18.0, 160.0, 24, 16);
+    let mut above: Option<NodeId> = None;
+    let mut influences = Vec::new();
+    for i in 0..3u8 {
+        let mut joint = Node::new("Joint", ObjectKind::Joint(Joint::default()));
+        joint.data.transform.position = Vec3::Y * if i == 0 { -80.0 } else { 55.0 };
+        // H first: it bends where the others twist.
+        joint.data.transform.rotation = Vec3::new(0.3, 0.6, 0.0);
+        let along = f32::from(i) * 55.0 - 80.0;
+        let id = match above {
+            Some(above) => doc.scene.insert_child(above, joint).ok(),
+            None => Some(doc.scene.insert(joint)),
+        };
+        above = id;
+        let weight = |p: &Vec3| (1.0 - (p.y - along).abs() / 80.0).max(0.0);
+        influences.push(Influence {
+            object: id,
+            bind: glam::Mat4::from_translation(Vec3::Y * -along),
+            weights: mesh.points().iter().map(weight).collect::<Vec<_>>().as_slice().into(),
+        });
+    }
+    let mut tube = Node::new("Tube", ObjectKind::polygon(MeshHandle::new(mesh)));
+    tube.data.tags = vec![Tag::Weights(Weights::new(influences).into())];
+    let tube = doc.scene.insert(tube);
+    let skin = Node::new("Skin", ObjectKindTag::Skin.default_kind());
+    let _ = doc.scene.insert_child(tube, skin);
+    let floor = ObjectKind::Plane {
+        width: 600.0,
+        depth: 600.0,
+        width_segments: 1,
+        depth_segments: 1,
+    };
+    doc.scene
+        .insert(Node::new("Floor", floor).with_position(Vec3::Y * -90.0));
+    (doc, tube)
 }
 
 pub fn tagged(kind: ObjectKind, position: Vec3, tags: Vec<MaterialTag>) -> Node {

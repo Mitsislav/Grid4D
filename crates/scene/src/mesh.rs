@@ -34,6 +34,8 @@ struct Shared {
     /// Built when first needed (component display, picking, conversions);
     /// shared with handles that only moved points ([`MeshHandle::with_points`]).
     topology: OnceLock<Arc<Topology>>,
+    /// The mesh this one is with its points moved ([`MeshHandle::moved`]).
+    rest: Option<MeshHandle>,
 }
 
 impl MeshHandle {
@@ -46,7 +48,50 @@ impl MeshHandle {
             bounds,
             bvh: OnceLock::new(),
             topology: OnceLock::new(),
+            rest: None,
         }))
+    }
+
+    /// `rest` with its points moved by `moving` (a deformer's result): a new
+    /// [`MeshId`], in the memory of `spare` when nothing else holds that and
+    /// it was made from `rest` too, so a shape that changes every frame
+    /// allocates nothing. As long as `moving` keeps the faces the result
+    /// remembers `rest` ([`Self::rest`]) and shares its topology.
+    #[must_use]
+    pub fn moved(rest: &Self, spare: Option<Self>, moving: impl FnOnce(&mut PolyMesh)) -> Self {
+        let mut spare = spare.filter(|s| s.0.rest.as_ref().is_some_and(|r| r.id() == rest.id()));
+        let reused = spare
+            .as_mut()
+            .and_then(|s| Arc::get_mut(&mut s.0))
+            .is_some_and(|shared| {
+                let points = shared.mesh.points_mut();
+                let fits = points.len() == rest.mesh().point_count();
+                if fits {
+                    points.copy_from_slice(rest.mesh().points());
+                }
+                fits
+            });
+        let mut out = match spare {
+            Some(spare) if reused => spare,
+            _ => Self::new(rest.mesh().clone()),
+        };
+        if let Some(shared) = Arc::get_mut(&mut out.0) {
+            moving(&mut shared.mesh);
+            shared.id = MeshId(crate::scene::next_revision());
+            shared.bounds = shared.mesh.bounds().map(|(min, max)| Aabb { min, max });
+            shared.bvh = OnceLock::new();
+            shared.topology = OnceLock::new();
+            shared.rest = shared.mesh.shares_connectivity(rest.mesh()).then(|| rest.clone());
+        }
+        out
+    }
+
+    /// The mesh this one is with only its points moved, if it was made that
+    /// way: the same faces and UVs. Whoever cuts the faces into triangles
+    /// cuts those of `rest`, so they do not change while the points move.
+    #[must_use]
+    pub fn rest(&self) -> Option<&Self> {
+        self.0.rest.as_ref()
     }
 
     #[must_use]
@@ -96,6 +141,9 @@ impl MeshHandle {
     /// The mesh's adjacency, built on first use and shared by every clone.
     #[must_use]
     pub fn topology(&self) -> &Topology {
+        if let Some(rest) = &self.0.rest {
+            return rest.topology();
+        }
         self.0.topology.get_or_init(|| Arc::new(Topology::build(&self.0.mesh)))
     }
 
@@ -225,6 +273,54 @@ mod tests {
     use grid4d_geom::primitives;
 
     use super::*;
+
+    #[test]
+    fn a_moved_mesh_remembers_its_rest_and_uses_spare_memory() {
+        let rest = MeshHandle::new(primitives::cube(Vec3::ONE, [1, 1, 1]));
+        let up = |by: f32| move |mesh: &mut PolyMesh| mesh.points_mut().iter_mut().for_each(|p| p.y += by);
+        let one = MeshHandle::moved(&rest, None, up(1.0));
+        assert_eq!(one.rest().map(MeshHandle::id), Some(rest.id()));
+        assert!(
+            std::ptr::eq(one.topology(), rest.topology()),
+            "one topology for all shapes"
+        );
+        assert!((one.bounds().unwrap().min.y - 0.5).abs() < 1e-6);
+        assert!(
+            one.raycast(Vec3::new(0.1, 5.0, 0.2), -Vec3::Y)
+                .is_some_and(|h| (h.t - 3.5).abs() < 1e-5)
+        );
+        let (id, memory) = (one.id(), one.mesh().points().as_ptr());
+
+        let two = MeshHandle::moved(&rest, Some(one.clone()), up(2.0));
+        assert_ne!(two.mesh().points().as_ptr(), memory, "somebody still holds it");
+        assert_eq!((one.id(), one.bounds().unwrap().min.y), (id, 0.5), "which is as it was");
+        let three = MeshHandle::moved(&rest, Some(one), up(3.0));
+        assert_eq!(three.mesh().points().as_ptr(), memory, "free: used again");
+        assert_ne!(three.id(), id);
+        assert!(
+            (three.bounds().unwrap().min.y - 2.5).abs() < 1e-6,
+            "from the rest, not from what was there"
+        );
+        assert!(
+            three
+                .raycast(Vec3::new(0.1, 9.0, 0.2), -Vec3::Y)
+                .is_some_and(|h| (h.t - 5.5).abs() < 1e-5)
+        );
+
+        // Other faces: no longer the rest with its points moved.
+        let fewer = MeshHandle::moved(&rest, Some(three), |mesh| *mesh = mesh.with_faces_where(|f| f > 0));
+        assert!(fewer.rest().is_none());
+        assert_eq!(
+            (fewer.mesh().face_count(), fewer.topology().boundary_edge_count()),
+            (5, 4)
+        );
+        let other = MeshHandle::new(primitives::cube(Vec3::ONE, [2, 1, 1]));
+        assert_eq!(
+            MeshHandle::moved(&other, Some(two), up(0.0)),
+            other,
+            "a spare of another mesh is no use"
+        );
+    }
 
     #[test]
     fn handles_share_geometry_and_compare_by_content() {

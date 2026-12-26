@@ -120,6 +120,7 @@ impl Shell {
         recovery::show(&ctx, &mut self.editor);
         optimize::show(&ctx, &mut self.editor);
         crate::panels::mirror_joints::show(&ctx, &mut self.editor);
+        crate::panels::bind_joints::show(&ctx, &self.doc, &mut self.editor);
         crate::panels::bake::show(&ctx, &self.doc, &mut self.editor);
         plugin_command::show(&ctx, &mut self.editor);
         script_manager::show(&ctx, &mut self.editor);

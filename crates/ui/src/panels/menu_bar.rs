@@ -570,6 +570,20 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
                 editor.show_mirror_joints = true;
                 ui.close();
             }
+            ui.separator();
+            let bind = ui
+                .add_enabled(
+                    crate::binding::can_bind(&doc.scene, editor.selection.as_slice()),
+                    Button::new(tr("Bind to Joints…")),
+                )
+                .on_hover_text(tr(
+                    "The selected meshes bend with the selected joints and those below them",
+                ))
+                .on_disabled_hover_text(tr("Select one or more meshes and at least one joint."));
+            if bind.clicked() {
+                editor.binding.open = Some(crate::binding::Purpose::Bind);
+                ui.close();
+            }
         });
 
         ui.menu_button(tr("Simulate"), |ui| {

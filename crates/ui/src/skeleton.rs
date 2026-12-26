@@ -65,13 +65,13 @@ impl Default for MirrorSettings {
 /// Edits that need each other's results (an object has no id before it is
 /// inserted), applied one after the other as one undo step.
 #[derive(Default)]
-struct Steps {
+pub(crate) struct Steps {
     inverses: Vec<SceneEdit>,
 }
 
 impl Steps {
     /// Applies `edit`; the node it was about. Nothing is left behind when one fails.
-    fn apply(&mut self, doc: &mut Document, edit: SceneEdit) -> Result<NodeId, SceneError> {
+    pub fn apply(&mut self, doc: &mut Document, edit: SceneEdit) -> Result<NodeId, SceneError> {
         match doc.apply(edit) {
             Ok(inverse) => {
                 let node = inverse.node();
@@ -88,7 +88,7 @@ impl Steps {
     }
 
     /// The inverses, newest first.
-    fn finish(mut self) -> Vec<SceneEdit> {
+    pub fn finish(mut self) -> Vec<SceneEdit> {
         self.inverses.reverse();
         self.inverses
     }

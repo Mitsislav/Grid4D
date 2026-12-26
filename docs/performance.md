@@ -952,6 +952,35 @@ triangulated again, its normals found on one thread, and new buffers made for it
 buffers of a mesh whose points only moved (D84), which also helps the deformers
 that exist.
 
+### With skins (step 22.3)
+
+Measured on 2026-12-27 the same way, twice, while another 3D program kept the card
+60 – 80 % busy, so an idle machine is a little faster. The first row of each size is
+the object under a Bend from the table above. The others are the same mesh bound to
+60 turning joints, at most four a point, with either method of the Skin.
+
+| Polygons | Shape | Evaluation | Drawing | A frame | | Before |
+|----------|-------|------------|---------|---------|-|--------|
+| 10 000 | Bend | 1.0 / 0.8 ms | 2.5 / 2.2 ms | 3.5 / 3.0 ms | 288 – 337 fps | 9.9 / 12.1 ms |
+| | Skin, Linear | 1.0 / 0.8 ms | 2.4 / 2.2 ms | 3.4 / 3.0 ms | 293 – 338 fps | |
+| | Skin, Volume | 1.3 / 1.0 ms | 2.6 / 2.3 ms | 3.9 / 3.3 ms | 256 – 305 fps | |
+| 50 000 | Bend | 2.5 / 2.3 ms | 5.6 / 5.6 ms | 8.2 / 7.9 ms | 123 – 127 fps | 27.6 / 26.2 ms |
+| | Skin, Linear | 1.4 / 1.5 ms | 5.5 / 5.7 ms | 6.9 / 7.2 ms | 139 – 145 fps | |
+| | Skin, Volume | 2.6 / 3.2 ms | 5.8 / 6.0 ms | 8.4 / 9.2 ms | 109 – 119 fps | |
+| 200 000 | Bend | 8.2 / 10.0 ms | 18.2 / 19.2 ms | 26.4 / 29.2 ms | 34 – 38 fps | 90.9 / 95.4 ms |
+| | Skin, Linear | 5.0 / 3.7 ms | 20.0 / 17.4 ms | 25.0 / 21.2 ms | 40 – 47 fps | |
+| | Skin, Volume | 10.3 / 9.2 ms | 19.4 / 18.5 ms | 29.7 / 27.6 ms | 34 – 36 fps | |
+
+The target is met with room: 50 000 polygons and 60 joints take 7 – 9 ms of the
+16.7. A mesh that moves keeps its triangles and buffers, and only its points and
+normals are written, so the Bend plays three times as fast as before. Evaluating a
+skin that plays, and getting its frame ready for the renderer, allocates nothing
+(`crates/render/tests/steady_frame.rs`).
+
+Automatic weights for the 60 joints, found once when a mesh is bound: 0.06 – 0.08 s
+for 10 000 polygons, 0.4 s for 50 000, 2.0 – 2.3 s for 200 000. Meshes of more than
+5 000 points are done beside the window, with a bar and *Cancel*.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

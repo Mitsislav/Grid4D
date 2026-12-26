@@ -19,7 +19,7 @@ use glam::Vec3;
 use grid4d_geom::Component;
 use grid4d_scene::{
     Document, LayerId, Layers, Materials, NodeData, NodeId, ObjectKind, ObjectKindTag, RenderSettings, SceneEdit,
-    SimulationSettings, TagKind, Takes, TimeSettings,
+    SimulationSettings, TagKind, Tags, Takes, TimeSettings,
 };
 
 use crate::commands::{self, EditorCommand, SelectMode, SplineOp};
@@ -145,7 +145,31 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(75) {
+    match rng.below(77) {
+        // Meshes and joints: bound, posed, bound anew.
+        75 | 76 => {
+            let bound = ids
+                .iter()
+                .copied()
+                .find(|&id| doc.scene.get(id).is_some_and(|n| n.data.tags.weights().is_some()));
+            editor.binding.settings.weights = crate::binding::WeightsFrom::ALL[rng.below(3)];
+            editor.binding.settings.joints_per_point = 1 + rng.below(8);
+            match (bound, rng.below(6)) {
+                (Some(node), 0) => EditorCommand::SetBindPose(node),
+                (Some(node), 1) => EditorCommand::GoToBindPose(node),
+                (Some(node), 2) => EditorCommand::CalculateWeights(node),
+                (_, 3) => EditorCommand::FinishBinding,
+                _ => {
+                    let joints = ids
+                        .iter()
+                        .copied()
+                        .filter(|&id| crate::skeleton::is_joint(&doc.scene, id));
+                    let mesh = rng.pick(&ids);
+                    editor.selection.set_all(joints.chain(mesh));
+                    EditorCommand::BindToJoints
+                }
+            }
+        }
         // Joints: drawn, put into bones, aligned, mirrored.
         73 | 74 => {
             let joints: Vec<NodeId> = ids
@@ -213,7 +237,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
             // A Sculpt tag command on a sculpted object (few levels: they grow fast).
             let Some((node, highest)) = ids.iter().find_map(|&id| {
                 let data = &doc.scene.get(id)?.data;
-                let tag = grid4d_scene::Tags::sculpt(data.tags.as_slice())?;
+                let tag = Tags::sculpt(data.tags.as_slice())?;
                 Some((id, tag.highest()))
             }) else {
                 return EditorCommand::MakeEditable;
@@ -817,7 +841,7 @@ fn check(doc: &Document, editor: &EditorState, states: &mut HashMap<u64, Snapsho
         );
     }
     for (_, node) in doc.scene.iter() {
-        if let Some(tag) = grid4d_scene::Tags::sculpt(node.data.tags.as_slice()) {
+        if let Some(tag) = Tags::sculpt(node.data.tags.as_slice()) {
             let ObjectKind::Polygon { mesh, .. } = &node.data.kind else {
                 panic!("{context}: Sculpt on a non-polygon")
             };

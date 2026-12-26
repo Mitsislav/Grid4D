@@ -103,7 +103,7 @@ impl FilterItem {
             | ObjectKindTag::Displace
             | ObjectKindTag::ProjectToSurface
             | ObjectKindTag::Smooth
-            | ObjectKindTag::Explode | ObjectKindTag::PointOffsets
+            | ObjectKindTag::Explode | ObjectKindTag::PointOffsets | ObjectKindTag::Skin
             | ObjectKindTag::Ffd => Some(Self::Deformer),
             ObjectKindTag::PlainEffector | ObjectKindTag::RandomEffector | ObjectKindTag::PictureEffector | ObjectKindTag::FormulaEffector | ObjectKindTag::StepEffector | ObjectKindTag::TimeEffector | ObjectKindTag::LookAtEffector | ObjectKindTag::SpacingEffector | ObjectKindTag::VolumeEffector | ObjectKindTag::AlongSplineEffector | ObjectKindTag::CopyFromEffector | ObjectKindTag::DelayEffector => Some(Self::Effector),
             ObjectKindTag::LinearField

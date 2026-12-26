@@ -22,6 +22,7 @@ use grid4d_geom::field::{
 };
 use grid4d_geom::loops::WalkOptions;
 use grid4d_geom::primitives::MAX_SEGMENTS;
+use grid4d_geom::skin::Method;
 use grid4d_geom::soft::{Falloff as SoftFalloff, SoftDistance, SoftSelection};
 use grid4d_geom::spline::{
     ArcType, Interpolation, SplinePlane, SplinePrimitive, SplineShape, SplineType, Text, TextAlign,
@@ -34,7 +35,7 @@ use grid4d_scene::{
     Inherit, Join, KeyState, Lens, LightDetails, LightShadow, LightType, LinkMode, Linking, MassMode, Material,
     MaterialId, MaterialTag, Motion, NodeData, NodeId, ObjectKind, ObjectParam, Param, Placement, Projection, Reduce,
     Scene, SceneEdit, ShutterPosition, SimulationSettings, Sky, Sound, SplineHandle, SunPlacement, Tag, TagKind,
-    TextureSlot, TimeSettings,
+    TextureSlot, TimeSettings, Weights,
 };
 
 use crate::i18n::{key, tr, trf};
@@ -449,6 +450,10 @@ impl AttributesPanel {
                     commands.push(EditorCommand::BakeSculpt(id));
                 }
                 sculpt_buttons(ui, id, sculpt, &data.tags, commands);
+            }
+            // A Weights tag's joints and the pose of binding.
+            if let Some(Tag::Weights(weights)) = data.tags.get(index) {
+                weights_page(ui, id, weights, &doc.scene, commands);
             }
             self.finish_node_edit(ui, doc, id, &data, label, commands);
             return;
@@ -1128,6 +1133,25 @@ fn object_tab(
                 hint_row(ui, "Smooths its parent's subtree");
             }
             ObjectKind::Explode(explode) => explode_rows(ui, k, explode),
+            ObjectKind::Skin(skin) => {
+                choice_row(ui, "Method", &mut skin.method, &Method::ALL, |m| {
+                    tr(match m {
+                        Method::Linear => key("Linear"),
+                        Method::Volume => key("Volume"),
+                    })
+                });
+                hint_row(
+                    ui,
+                    match skin.method {
+                        Method::Linear => key("Mixes where the joints put a point: as in games and glTF"),
+                        Method::Volume => key("Mixes how the joints turn: a twisted arm stays round"),
+                    },
+                );
+                hint_row(
+                    ui,
+                    "Bends the meshes with a Weights tag in its parent's subtree (Character › Bind to Joints…)",
+                );
+            }
             ObjectKind::PointOffsets(settings) => {
                 strength_row(ui, k, &mut settings.strength);
                 let moved = settings.offsets.iter().filter(|o| **o != glam::Vec3::ZERO).count();
@@ -1976,6 +2000,12 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
             }
             // A page of its own ([`along_path_page`]).
             Tag::AlongPath(_) => {}
+            // Its joints are listed below ([`weights_page`]).
+            Tag::Weights(weights) => {
+                attr_label(ui, "Joints", LABEL_WIDTH);
+                ui.label(crate::binding::summary(scene, weights));
+                ui.end_row();
+            }
             Tag::Material(tag) => material_tag_rows(ui, k, tag, scene, owner),
             Tag::Dynamics(body) => body_rows(ui, body),
             Tag::VertexColour(layer) => {
@@ -2006,6 +2036,9 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
             key("The object turns its forward axis (−Z) towards the target; Pitch off keeps it level")
         }
         Tag::AlongPath(_) => return,
+        Tag::Weights(_) => key(
+            "What each joint moves. A Skin on the mesh or above it bends it; without weights a point stays with its object",
+        ),
         Tag::VertexColour(_) => {
             key("Use Paint to edit the point colours. Enter this name in the material's Vertex Colour field.")
         }
@@ -2028,6 +2061,62 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
     };
     ui.add_space(4.0);
     ui.label(RichText::new(tr(hint)).color(p().text_dim));
+}
+
+/// A Weights tag's joints — each with its colour and how many points it moves —
+/// and what can be done with them.
+fn weights_page(ui: &mut Ui, owner: NodeId, weights: &Weights, scene: &Scene, commands: &mut CommandQueue) {
+    ui.add_space(4.0);
+    section_heading(ui, "Joints");
+    let influences = weights.influences();
+    ScrollArea::vertical()
+        .id_salt(("grid4d.attr.weights", owner))
+        .max_height(220.0)
+        .show_rows(ui, 18.0, influences.len(), |ui, rows| {
+            for i in rows {
+                ui.horizontal(|ui| {
+                    ui.set_height(18.0);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 12.0), Sense::hover());
+                    ui.painter().rect_filled(rect, 2.0, crate::theme::joint_color(i));
+                    let node = influences[i].object.and_then(|id| scene.get(id));
+                    let name = match node {
+                        Some(node) => RichText::new(&node.data.name),
+                        None => RichText::new(tr("(missing)")).color(p().warning),
+                    };
+                    ui.add(egui::Label::new(name).truncate());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(trf("{0} points", &[&weights.points_of(i)])).color(p().text_dim));
+                    });
+                });
+            }
+        });
+    ui.add_space(4.0);
+    let there = crate::binding::missing(scene, weights) < influences.len();
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(there, Button::new(tr("Set Bind Pose")))
+            .on_hover_text(tr(
+                "The joints' present places become those the mesh was bound in: it shows its own shape again",
+            ))
+            .clicked()
+        {
+            commands.push(EditorCommand::SetBindPose(owner));
+        }
+        if ui
+            .add_enabled(there, Button::new(tr("Go to Bind Pose")))
+            .on_hover_text(tr("Puts the joints back where they were when the mesh was bound"))
+            .clicked()
+        {
+            commands.push(EditorCommand::GoToBindPose(owner));
+        }
+        if ui
+            .add_enabled(there, Button::new(tr("Calculate…")))
+            .on_hover_text(tr("Finds the weights of these joints again"))
+            .clicked()
+        {
+            commands.push(EditorCommand::OpenCalculateWeights(owner));
+        }
+    });
 }
 
 /// An Along Path tag's settings at the current frame: Position is animatable,

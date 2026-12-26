@@ -389,6 +389,9 @@ const fn create_tooltip(tag: ObjectKindTag) -> &'static str {
         ObjectKindTag::PointOffsets => {
             key("Add Point Offsets: edits of the deformed points kept as offsets (Shift: under the selected object)")
         }
+        ObjectKindTag::Skin => {
+            key("Add Skin: meshes with a Weights tag follow their joints (Shift: under the selected object)")
+        }
         ObjectKindTag::Explode => {
             key("Add Explode: flings an object's polygons apart (Shift: under the selected object)")
         }

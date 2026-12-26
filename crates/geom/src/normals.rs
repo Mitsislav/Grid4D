@@ -33,15 +33,75 @@ impl Default for Smoothing {
     }
 }
 
+/// The faces around each point of a mesh, packed. They stay the same while
+/// its points move.
+#[derive(Clone, Debug, Default)]
+pub struct PointFaces {
+    offsets: Vec<u32>,
+    faces: Vec<u32>,
+    cursor: Vec<u32>,
+}
+
+impl PointFaces {
+    #[must_use]
+    pub fn new(mesh: &PolyMesh) -> Self {
+        let mut faces = Self::default();
+        faces.fill(mesh);
+        faces.cursor = Vec::new();
+        faces
+    }
+
+    fn fill(&mut self, mesh: &PolyMesh) {
+        let points = mesh.point_count();
+        self.offsets.clear();
+        self.offsets.resize(points + 1, 0);
+        for &p in mesh.corner_points() {
+            self.offsets[us(p) + 1] += 1;
+        }
+        for i in 0..points {
+            self.offsets[i + 1] += self.offsets[i];
+        }
+        self.cursor.clear();
+        self.cursor.extend_from_slice(&self.offsets[..points]);
+        self.faces.clear();
+        self.faces.resize(us(self.offsets[points]), 0);
+        for (f, face) in mesh.faces().enumerate() {
+            for &p in face {
+                let slot = &mut self.cursor[us(p)];
+                self.faces[us(*slot)] = crate::u32_index(f);
+                *slot += 1;
+            }
+        }
+    }
+
+    fn around(&self, point: usize) -> &[u32] {
+        &self.faces[us(self.offsets[point])..us(self.offsets[point + 1])]
+    }
+}
+
+/// Each face's direction, and what it weighs in the normals around it.
+#[derive(Debug, Default)]
+pub struct FaceVectors {
+    /// Newell vectors (length = twice the area, so sums are area-weighted).
+    vectors: Vec<Vec3>,
+    normals: Vec<Vec3>,
+}
+
+impl FaceVectors {
+    /// Those of `mesh` as it is now, in the memory of the last ones.
+    pub fn fill(&mut self, mesh: &PolyMesh) {
+        self.vectors.clear();
+        self.vectors.extend((0..mesh.face_count()).map(|f| mesh.face_vector(f)));
+        self.normals.clear();
+        self.normals.extend(self.vectors.iter().map(|v| v.normalize_or_zero()));
+    }
+}
+
 /// Buffers reused by [`corner_normals`] across calls.
 #[derive(Debug, Default)]
 pub(crate) struct NormalScratch {
-    /// Newell vector per face (length = twice the area, so sums are area-weighted).
-    face_vectors: Vec<Vec3>,
-    face_normals: Vec<Vec3>,
-    point_face_offsets: Vec<u32>,
-    point_face_list: Vec<u32>,
-    cursor: Vec<u32>,
+    vectors: FaceVectors,
+    faces: PointFaces,
 }
 
 /// Fallback for corners of degenerate faces: never emit a zero or NaN normal
@@ -52,61 +112,76 @@ const FALLBACK: Vec3 = Vec3::Y;
 /// (cleared first). Allocation-free once the buffers have grown to the mesh.
 pub(crate) fn corner_normals(mesh: &PolyMesh, smoothing: Smoothing, scratch: &mut NormalScratch, out: &mut Vec<Vec3>) {
     out.clear();
-    let s = scratch;
-    s.face_vectors.clear();
-    s.face_vectors
-        .extend((0..mesh.face_count()).map(|f| mesh.face_vector(f)));
-    s.face_normals.clear();
-    s.face_normals
-        .extend(s.face_vectors.iter().map(|v| v.normalize_or_zero()));
+    scratch.vectors.fill(mesh);
+    if !matches!(smoothing, Smoothing::Flat) {
+        scratch.faces.fill(mesh);
+    }
+    let normals = CornerNormals::new(mesh, smoothing, &scratch.vectors, &scratch.faces);
+    for f in 0..mesh.face_count() {
+        normals.of_face(f, |n| out.push(n));
+    }
+}
 
-    let cos_limit = match smoothing {
-        Smoothing::Flat => {
-            for (f, &n) in s.face_normals.iter().enumerate() {
-                let n = if n == Vec3::ZERO { FALLBACK } else { n };
-                out.extend(std::iter::repeat_n(n, mesh.corner_range(f).len()));
-            }
+/// The normals of a mesh's corners, a face at a time and in any order.
+#[derive(Clone, Copy, Debug)]
+pub struct CornerNormals<'a> {
+    mesh: &'a PolyMesh,
+    smoothing: Smoothing,
+    /// The least cosine at which two faces share a normal.
+    limit: f32,
+    vectors: &'a FaceVectors,
+    faces: &'a PointFaces,
+}
+
+impl<'a> CornerNormals<'a> {
+    /// `vectors` are `mesh`'s as it is now, `faces` those around its points.
+    #[must_use]
+    pub fn new(mesh: &'a PolyMesh, smoothing: Smoothing, vectors: &'a FaceVectors, faces: &'a PointFaces) -> Self {
+        Self {
+            mesh,
+            smoothing,
+            limit: match smoothing {
+                // Below any possible cosine: every neighbour counts.
+                Smoothing::Flat | Smoothing::Smooth => -2.0,
+                Smoothing::Angle(angle) | Smoothing::Weighted(angle) => angle.clamp(0.0, PI).cos(),
+            },
+            vectors,
+            faces,
+        }
+    }
+
+    /// Calls `out` with the unit normal of each corner of `face`, in order.
+    #[inline]
+    pub fn of_face(&self, face: usize, mut out: impl FnMut(Vec3)) {
+        let (vectors, normals) = (&self.vectors.vectors, &self.vectors.normals);
+        let own = normals[face];
+        if matches!(self.smoothing, Smoothing::Flat) {
+            let n = if own == Vec3::ZERO { FALLBACK } else { own };
+            self.mesh.corner_range(face).for_each(|_| out(n));
             return;
         }
-        // Below any possible cosine: every neighbour counts.
-        Smoothing::Smooth => -2.0,
-        Smoothing::Angle(angle) | Smoothing::Weighted(angle) => angle.clamp(0.0, PI).cos(),
-    };
-    let weighted = matches!(smoothing, Smoothing::Weighted(_));
-
-    build_point_faces(mesh, s);
-    let corner_points = mesh.corner_points();
-    for f in 0..mesh.face_count() {
-        let own = s.face_normals[f];
-        for c in mesh.corner_range(f) {
-            let p = us(corner_points[c]);
-            let (start, end) = (us(s.point_face_offsets[p]), us(s.point_face_offsets[p + 1]));
+        let counts = |g: usize| g == face || own.dot(normals[g]) >= self.limit;
+        for &p in self.mesh.face(face) {
+            let around = self.faces.around(us(p)).iter().map(|&g| us(g));
             let mut sum = Vec3::ZERO;
-            let counts = |g: usize| g == f || own.dot(s.face_normals[g]) >= cos_limit;
-            if weighted {
-                let weight = |g: usize| s.face_vectors[g].length() * corner_angle(mesh, g, corner_points[c]);
-                let strongest = s.point_face_list[start..end]
-                    .iter()
-                    .map(|&g| us(g))
-                    .filter(|&g| counts(g))
-                    .map(weight)
-                    .fold(0.0f32, f32::max);
-                for &g in &s.point_face_list[start..end] {
-                    let g = us(g);
+            if matches!(self.smoothing, Smoothing::Weighted(_)) {
+                let weight = |g: usize| vectors[g].length() * corner_angle(self.mesh, g, p);
+                let counted = around.filter(|&g| counts(g));
+                let strongest = counted.clone().map(weight).fold(0.0f32, f32::max);
+                for g in counted {
                     let w = weight(g);
-                    if counts(g) && w >= strongest * 0.5 {
-                        sum += s.face_normals[g] * w;
+                    if w >= strongest * 0.5 {
+                        sum += normals[g] * w;
                     }
                 }
             } else {
-                for &g in &s.point_face_list[start..end] {
-                    let g = us(g);
+                for g in around {
                     if counts(g) {
-                        sum += s.face_vectors[g];
+                        sum += vectors[g];
                     }
                 }
             }
-            out.push(sum.try_normalize().or(own.try_normalize()).unwrap_or(FALLBACK));
+            out(sum.try_normalize().or(own.try_normalize()).unwrap_or(FALLBACK));
         }
     }
 }
@@ -209,30 +284,6 @@ pub fn split_hard_edges(mesh: &PolyMesh, topology: &Topology, hard: &crate::BitS
         return mesh.clone();
     }
     out
-}
-
-/// Faces around each point, packed into the scratch buffers.
-fn build_point_faces(mesh: &PolyMesh, s: &mut NormalScratch) {
-    let points = mesh.point_count();
-    s.point_face_offsets.clear();
-    s.point_face_offsets.resize(points + 1, 0);
-    for &p in mesh.corner_points() {
-        s.point_face_offsets[us(p) + 1] += 1;
-    }
-    for i in 0..points {
-        s.point_face_offsets[i + 1] += s.point_face_offsets[i];
-    }
-    s.cursor.clear();
-    s.cursor.extend_from_slice(&s.point_face_offsets[..points]);
-    s.point_face_list.clear();
-    s.point_face_list.resize(us(s.point_face_offsets[points]), 0);
-    for (f, face) in mesh.faces().enumerate() {
-        for &p in face {
-            let slot = &mut s.cursor[us(p)];
-            s.point_face_list[us(*slot)] = crate::u32_index(f);
-            *slot += 1;
-        }
-    }
 }
 
 #[cfg(test)]

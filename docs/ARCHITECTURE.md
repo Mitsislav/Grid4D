@@ -238,6 +238,17 @@ maths of aligning and mirroring is pure (`grid4d_geom::joints`);
 `ui/src/skeleton.rs` turns it into edits. A joint's Z axis points along its
 bone, so that P bends a limb; a mirrored joint takes the same P.
 
+**Skins.** A Weights tag on a mesh holds, for each joint, the place it had when
+the mesh was bound and its share of every point, in blocks that copies of the
+mesh share (`geom::Chunked`). The Skin deformer turns the tag into a table once
+(`grid4d_geom::skin::Table`) and moves the points with it in every frame.
+Automatic weights (`skin_weights.rs`) spread from the bones over the surface: a
+sparse system per joint, solved on background threads (`ui/src/binding.rs`).
+Modelling tools carry the weights as they carry selections. A mesh a deformer
+moved remembers the one it was made from (`MeshHandle::rest`), so the viewport
+keeps its triangles and buffers and sends only the vertices again
+(`ViewportRenderer::take_over`); the path tracer cuts it into the same triangles.
+
 **Files.** A released `.g4d` version never changes. The current module
 (`io/src/v10.rs`) reads and writes. Older archives pass through JSON
 upgrades one version at a time (`v3.rs` through `v9.rs`). Each frozen

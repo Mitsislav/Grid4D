@@ -19,6 +19,7 @@
 mod acceptance_19;
 pub mod autosave;
 pub mod baking;
+pub mod binding;
 pub mod brushes;
 pub mod commands;
 pub mod crash;

@@ -67,6 +67,7 @@ fn version_4_kinds() -> Vec<ObjectKindTag> {
                     | ObjectKindTag::Explode
                     | ObjectKindTag::PointOffsets
                     | ObjectKindTag::Joint
+                    | ObjectKindTag::Skin
             ) && !ObjectKindTag::FIELDS.contains(t)
                 // Step 18.5's effectors: version 7's (the first two are 1.0's).
                 && !ObjectKindTag::EFFECTORS[2..].contains(t)
@@ -505,6 +506,56 @@ proptest! {
             at = node.children().first().copied();
         }
         prop_assert_eq!(at, None);
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 9)).is_err());
+    }
+
+    /// Bound meshes round-trip: links to joints before and after the mesh, and
+    /// to none, any bind pose and weights, and both methods of the Skin.
+    #[test]
+    fn weights_round_trip_with_their_joints(
+        joints in prop::collection::vec(
+            (prop::option::of(0usize..3), vector(-100.0..100.0), vector(-3.0..3.0), prop::collection::vec(0.0f32..=1.0, 24)),
+            0..6,
+        ),
+        volume in any::<bool>(),
+    ) {
+        let mut doc = Document::new("Bound");
+        let mut bone = |name: &str| {
+            doc.scene
+                .insert(Node::new(name, ObjectKind::Joint(grid4d_scene::Joint::default())))
+        };
+        let before = [bone("Hip"), bone("Knee")];
+        let cube = grid4d_geom::primitives::cube(Vec3::ONE, [1, 1, 1]);
+        let points = cube.point_count();
+        let body = doc.scene.insert(Node::new("Body", ObjectKind::polygon(grid4d_scene::MeshHandle::new(cube))));
+        let after = doc.scene.insert(Node::new("Ankle", ObjectKind::Null));
+        let known = [before[0], before[1], after];
+        let influences: Vec<_> = joints
+            .iter()
+            .map(|(object, shift, turn, weights)| grid4d_scene::Influence {
+                object: object.map(|i| known[i]),
+                bind: grid4d_scene::Transform {
+                    position: *shift,
+                    rotation: *turn,
+                    ..grid4d_scene::Transform::default()
+                }
+                .matrix(),
+                weights: weights[..points].into(),
+            })
+            .collect();
+        let weights = grid4d_scene::Weights::new(influences);
+        doc.scene.get_mut(body).unwrap().data.tags.push(Tag::Weights(weights.clone().into()));
+        let method = if volume { grid4d_geom::skin::Method::Volume } else { grid4d_geom::skin::Method::Linear };
+        let skin = ObjectKind::Skin(grid4d_scene::Skin { method });
+        doc.scene.insert_child(body, Node::new("Skin", skin.clone())).unwrap();
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes);
+        let roots = loaded.scene.roots().to_vec();
+        let place = |id| known.iter().position(|&k| k == id).map(|i| roots[[0, 1, 3][i]]);
+        let node = loaded.scene.get(roots[2]).unwrap();
+        prop_assert_eq!(&**grid4d_scene::Tags::weights(&*node.data.tags).unwrap(), &weights.relinked(place));
+        prop_assert_eq!(&loaded.scene.get(node.children()[0]).unwrap().data.kind, &skin);
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 9)).is_err());
     }
 

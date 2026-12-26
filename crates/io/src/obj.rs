@@ -645,6 +645,7 @@ fn texts(
             | ObjectKind::Smooth(_)
             | ObjectKind::Explode(_)
             | ObjectKind::PointOffsets(_)
+            | ObjectKind::Skin(_)
             | ObjectKind::Ffd { .. }
             | ObjectKind::SplinePrimitive(_)
             | ObjectKind::Text(_)

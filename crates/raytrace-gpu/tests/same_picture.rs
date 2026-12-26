@@ -352,6 +352,22 @@ fn proof_bytes() -> u64 {
     pictures.iter().map(|picture| picture.words() * 4).sum()
 }
 
+/// A tube bent by the joints it is bound to.
+#[test]
+#[ignore = "needs a graphics card"]
+fn a_bound_mesh() {
+    let (doc, _) = shared::bent_scene();
+    let camera = RenderCamera::framing(Vec3::splat(-90.0), Vec3::splat(90.0), 0.7);
+    let options = RenderOptions {
+        width: 320,
+        height: 180,
+        samples: 16,
+        bounces: 3,
+        ..RenderOptions::default()
+    };
+    assert_same(&build(&doc, camera), &camera, &options, "bound");
+}
+
 /// Bricks under a Sky, raised by their height picture, which then bends
 /// nothing more.
 #[test]

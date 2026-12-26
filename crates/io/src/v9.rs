@@ -20,6 +20,15 @@ const NEW_VALUES: &[NewValue] = &[
         field: "type",
         value: "joint",
     },
+    // Step 22.3: the Skin deformer and the Weights tag.
+    NewValue {
+        field: "type",
+        value: "skin",
+    },
+    NewValue {
+        field: "type",
+        value: "weights",
+    },
 ];
 
 pub(crate) fn upgrade(json: Value) -> Result<Value, IoError> {
@@ -33,10 +42,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_version_nine_file_cannot_name_a_joint() {
-        let object = json!({"name": "Hip", "kind": {"type": "joint"}});
-        let file = json!({"version": 9, "document": {"name": "Scene", "objects": [object]}});
-        assert!(upgrade(file).is_err());
+    fn a_version_nine_file_cannot_name_what_characters_need() {
+        for object in [
+            json!({"name": "Hip", "kind": {"type": "joint"}}),
+            json!({"name": "Skin", "kind": {"type": "skin"}}),
+            json!({"name": "Body", "kind": {"type": "null"}, "tags": [{"type": "weights"}]}),
+        ] {
+            let file = json!({"version": 9, "document": {"name": "Scene", "objects": [object]}});
+            assert!(upgrade(file).is_err(), "{object}");
+        }
     }
 
     #[test]

@@ -459,6 +459,7 @@ fn dynamics(tags: &[Tag]) -> Option<Body> {
         | Tag::VertexColour(_)
         | Tag::VertexMap(_)
         | Tag::Sculpt(_)
+        | Tag::Weights(_)
         | Tag::CloneSelection(_) => None,
     })
 }

@@ -696,11 +696,13 @@ fn add_surface(merged: &mut Merged, input: &Input) {
             // A sculpted input at its level; creases and hard edges are
             // numbered on level 0 and mark only it.
             let mut shown_level = 0;
+            let mut levels = None;
             let displaced = sculpt.as_ref().map(|(tag, level)| {
                 crate::sculpt::reconstruct(handle, &marks.subdivision_creases(), tag, *level, None, None).map_or_else(
                     || tag.level_zero(handle.mesh()),
-                    |(mesh, _)| {
+                    |(mesh, used)| {
                         shown_level = *level;
+                        levels = used;
                         mesh
                     },
                 )
@@ -709,6 +711,12 @@ fn add_surface(merged: &mut Merged, input: &Input) {
             let offset = u32::try_from(merged.points.len()).unwrap_or(u32::MAX);
             if input.links.is_empty() {
                 merged.add(mesh, input.matrix);
+            } else if let Some(levels) = levels.filter(|_| shown_level > 0) {
+                // A skin's weights are the mesh's own: mixed for the points
+                // the levels added.
+                let refined = |table: &_| crate::skin::refined_table(table, &levels, shown_level);
+                let links: Vec<Link> = input.links.iter().map(|l| l.reshared(refined)).collect();
+                merged.add(&deform::deform_mesh(mesh, &links), input.matrix);
             } else {
                 merged.add(&deform::deform_mesh(mesh, &input.links), input.matrix);
             }

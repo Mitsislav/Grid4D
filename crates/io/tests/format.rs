@@ -145,7 +145,7 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
 ];
 
 /// The kinds of object version 10 adds ([`full_document`] has them).
-const VERSION_10_KINDS: [ObjectKindTag; 1] = [ObjectKindTag::Joint];
+const VERSION_10_KINDS: [ObjectKindTag; 2] = [ObjectKindTag::Joint, ObjectKindTag::Skin];
 
 /// The kinds of object version 7 adds ([`full_v7_document`] has them).
 const VERSION_7_KINDS: [ObjectKindTag; 26] = [
@@ -178,11 +178,12 @@ const VERSION_7_KINDS: [ObjectKindTag; 26] = [
 ];
 
 /// Everything a version 10 file can hold: version 9's, and what Phase 22 adds
-/// as it lands — a leg of joints (22.2).
+/// as it lands — a leg of joints (22.2), a mesh bound to them (22.3).
 fn full_document() -> (Document, SimulationCache) {
     let (mut doc, cache) = full_v9_document();
     // 22.2: every way to draw a bone, an end joint at the defaults.
     let mut above = None;
+    let mut leg = Vec::new();
     for (name, y, bone, thickness) in [
         ("Hip", 100.0, grid4d_scene::BoneStyle::Line, None),
         ("Knee", -45.0, grid4d_scene::BoneStyle::Filled, Some(6.5)),
@@ -196,7 +197,36 @@ fn full_document() -> (Document, SimulationCache) {
             Some(parent) => doc.scene.insert_child(parent, node).unwrap(),
             None => doc.scene.insert(node),
         });
+        leg.extend(above);
     }
+    // 22.3: a box bound to two of them and to one that is gone, with a Skin.
+    let shin = grid4d_geom::primitives::cube(Vec3::new(10.0, 40.0, 10.0), [1, 2, 1]);
+    let height = |low: f32| -> Vec<f32> {
+        let points = shin.points().iter();
+        points.map(|p| f32::clamp(0.5 + (p.y - low) / 40.0, 0.0, 1.0)).collect()
+    };
+    let influence = |object, shift: f32, weights: Vec<f32>| grid4d_scene::Influence {
+        object,
+        bind: glam::Mat4::from_translation(Vec3::Y * shift),
+        weights: weights.as_slice().into(),
+    };
+    let above = height(0.0);
+    let below: Vec<f32> = above.iter().map(|w| (1.0 - w) * 0.75).collect();
+    let gone: Vec<f32> = above.iter().map(|w| (1.0 - w) * 0.25).collect();
+    let weights = grid4d_scene::Weights::new(vec![
+        influence(Some(leg[1]), -20.0, above),
+        influence(Some(leg[2]), 20.0, below),
+        influence(None, 25.0, gone),
+    ]);
+    let mut node = Node::new("Shin", ObjectKind::polygon(MeshHandle::new(shin.clone())));
+    node.data.tags.push(Tag::Weights(weights.into()));
+    let shin = doc.scene.insert(node);
+    let skin = grid4d_scene::Skin {
+        method: grid4d_geom::skin::Method::Volume,
+    };
+    doc.scene
+        .insert_child(shin, Node::new("Skin", ObjectKind::Skin(skin)))
+        .unwrap();
     (doc, cache)
 }
 

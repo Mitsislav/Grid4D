@@ -242,6 +242,8 @@ pub struct EvaluatedScene {
     links: Vec<Link>,
     /// Weighted deformers' resolved field lists, kept while unchanged.
     weightings: deform::Weightings,
+    /// The skins' joints and shares.
+    skins: crate::skin::Skins,
     /// Scratch space for gathering a generator's inputs.
     inputs: Vec<Input>,
     cage_stack: Vec<NodeId>,
@@ -580,6 +582,8 @@ impl EvaluatedScene {
         let (deformed, active, links) = (&mut self.deformed, &mut self.active, &mut self.links);
         active.clear();
         let weightings = &mut self.weightings;
+        let skins = &mut self.skins;
+        skins.begin();
         let mut deform_timed = false;
         let materials = scene.materials();
         // The depth of the cage being consumed (its roots wait in
@@ -657,6 +661,8 @@ impl EvaluatedScene {
             // The surface deformers would reshape: a polygon object's shown
             // mesh or a generator's result (primitives are made on demand).
             let mut surface: Option<MeshHandle> = None;
+            // Its Weights tag, with the shares of the shown mesh's points.
+            let mut weights = None;
             if let ObjectKind::Polygon { mesh, components } = &*kind {
                 polygons.insert(id, (mesh.clone(), components.clone()));
                 let sculpt = data.tags.sculpt().filter(|t| t.enabled);
@@ -689,11 +695,26 @@ impl EvaluatedScene {
                 // Hidden polygons and hard edges are numbered on level 0.
                 let hidden = &components.hidden().polygons;
                 let hard = &components.state().hard;
+                let own = mesh;
                 let mesh = if level > 0 || (hidden.is_empty() && hard.is_empty()) {
                     mesh
                 } else {
                     &shown_mesh(shown, id, mesh, hidden, hard).mesh
                 };
+                if !active.is_empty()
+                    && let Some(tag) = data.tags.weights()
+                {
+                    let table = match colour_levels {
+                        Some(levels) if level > 0 => skins.shown(id, tag.table(), mesh.id(), |table| {
+                            crate::skin::refined_table(table, levels, level)
+                        }),
+                        _ if level == 0 && !hard.is_empty() => skins.shown(id, tag.table(), mesh.id(), |table| {
+                            crate::skin::split_table(table, own, hard)
+                        }),
+                        _ => std::sync::Arc::clone(tag.table()),
+                    };
+                    weights = Some((&**tag, table));
+                }
                 for tag in &data.tags {
                     let grid4d_scene::Tag::VertexColour(layer) = tag else {
                         continue;
@@ -993,11 +1014,16 @@ impl EvaluatedScene {
                     let object = deform::Object {
                         scene,
                         tags: &data.tags,
+                        weights,
                         frame,
                         pictures,
                     };
-                    deform::chain(active, (scene.world_matrix_at(id, frame), object), links);
-                    if let Some(entry) = deform::deformed(deformed, id, base, links, revision) {
+                    deform::chain(active, (scene.world_matrix_at(id, frame), object), skins, links);
+                    // (None: only a Skin reaches it and it has no weights, or
+                    // its joints are where they were.)
+                    if !links.is_empty()
+                        && let Some(entry) = deform::deformed(deformed, id, base, links, revision)
+                    {
                         let mesh = &entry.mesh;
                         meshes.insert(mesh.id(), mesh.clone());
                         // Under a Point Offsets deformer, component modes
@@ -3185,7 +3211,9 @@ fn pick_shape(kind: &ObjectKind) -> PickShape {
         | ObjectKind::Displace { .. }
         | ObjectKind::ProjectToSurface { .. }
         | ObjectKind::Smooth(_)
-        | ObjectKind::Explode(_) | ObjectKind::PointOffsets(_)
+        | ObjectKind::Explode(_)
+        | ObjectKind::PointOffsets(_)
+        | ObjectKind::Skin(_)
         | ObjectKind::Ffd { .. }
         | ObjectKind::SplinePrimitive(_)
         | ObjectKind::Text(_)
@@ -5061,6 +5089,7 @@ mod tests {
                 | K::Smooth
                 | K::Explode
                 | K::PointOffsets
+                | K::Skin
                 | K::Ffd
                 | K::Circle
                 | K::Rectangle

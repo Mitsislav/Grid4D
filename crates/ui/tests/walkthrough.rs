@@ -1899,6 +1899,79 @@ fn joints_picture() {
     }
 }
 
+/// The manual's picture of a skin: the same leg bound to its joints, the knee
+/// bent, its Weights tag's page open.
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored skin`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn skin_picture() {
+    use glam::Vec3;
+    use grid4d_scene::{Joint, Lens, MeshHandle, Node, ObjectKind, TagKind, Tags};
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tag, language, theme) in [
+        ("en-dark", Language::English, ColorTheme::Dark),
+        ("el-light", Language::Greek, ColorTheme::Light),
+    ] {
+        let mut doc = Document::new("Leg");
+        let leg = doc
+            .scene
+            .insert(Node::new("Leg", ObjectKind::polygon(MeshHandle::new(leg_mesh()))));
+        let mut above: Option<(NodeId, Vec3)> = None;
+        let mut joints = Vec::new();
+        for (place, name) in [
+            (Vec3::new(0.0, 93.0, 0.5), "Left Hip"),
+            (Vec3::new(0.0, 51.0, 6.0), "Left Knee"),
+            (Vec3::new(0.0, 9.0, 1.0), "Left Ankle"),
+            (Vec3::new(0.0, 4.0, 18.0), "Left Toes"),
+        ] {
+            let mut joint = Node::new(name, ObjectKind::Joint(Joint::default()));
+            joint.data.transform.position = place - above.map_or(Vec3::ZERO, |(_, at)| at);
+            let id = match above {
+                Some((above, _)) => doc.scene.insert_child(above, joint).unwrap(),
+                None => doc.scene.insert(joint),
+            };
+            above = Some((id, place));
+            joints.push(id);
+        }
+        let eye = Vec3::new(150.0, 75.0, 75.0);
+        let look = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 52.0, -8.0), Vec3::Y).inverse();
+        let camera = doc.scene.insert(
+            Node::new(
+                "Camera",
+                ObjectKind::Camera {
+                    fov_y_deg: 36.0,
+                    lens: Lens::default(),
+                },
+            )
+            .with_transform(grid4d_scene::Transform::from_matrix(&look)),
+        );
+        let mut h = harness_with(doc, language, theme);
+        h.state_mut().editor.view_camera = Some(camera);
+        h.state_mut().editor.selection.set_all([leg, joints[0]]);
+        h.run_steps(3);
+        h.state_mut()
+            .editor
+            .commands
+            .push(grid4d_ui::EditorCommand::BindToJoints);
+        h.run_steps(3);
+        let shell = h.state_mut();
+        // The hip forwards, the knee back, the foot level.
+        for (joint, by) in [(joints[0], -0.75), (joints[1], 1.5), (joints[2], -0.75)] {
+            shell.doc.scene.get_mut(joint).unwrap().data.transform.rotation.y = by;
+        }
+        shell.editor.selection.set_single(leg);
+        let tags = &shell.doc.scene.get(leg).unwrap().data.tags;
+        let index = tags.tag_index(TagKind::Weights).unwrap();
+        shell.editor.tag_selection = grid4d_ui::TagRef::at(leg, tags, index);
+        h.hover_at(egui::pos2(5.0, 895.0));
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("skin-{tag}"));
+    }
+}
+
 /// The manual's picture of the Along Path tag: a camera on a circle round the
 /// demo scene, looking at the cube, its tag's page open (and the same in
 /// Greek, Light, to check that the texts fit):

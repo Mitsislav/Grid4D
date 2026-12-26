@@ -28,7 +28,7 @@ use grid4d_scene::{
 
 mod shared;
 
-use shared::{add, bricks_scene, tagged, textured_scene, textured_view};
+use shared::{add, bent_scene, bricks_scene, tagged, textured_scene, textured_view};
 
 const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/demo_reference.png");
 const TEXTURED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/textured_reference.png");
@@ -42,6 +42,45 @@ const FOCUS: &str = concat!(
 const WHEEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/motion_blur_reference.png");
 const BRICKS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/displacement_reference.png");
 const WAX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/subsurface_reference.png");
+
+/// A bound mesh renders as the shape the viewport shows: like a plain object
+/// made of that shape, and not like the straight tube it is made from.
+#[test]
+fn a_bound_mesh_renders_in_the_shape_its_joints_give_it() {
+    let picture = |doc: &Document| {
+        let mut evaluated = EvaluatedScene::for_render();
+        evaluated.update(&doc.scene);
+        let camera = RenderCamera::framing(Vec3::splat(-90.0), Vec3::splat(90.0), 0.7);
+        let options = RenderOptions {
+            width: 96,
+            height: 54,
+            samples: 16,
+            bounces: 1,
+            ..RenderOptions::default()
+        };
+        render(&RenderScene::new(&evaluated), &camera, &options)
+    };
+    let (mut doc, tube) = bent_scene();
+    let bent = picture(&doc);
+    let mut shown = EvaluatedScene::new();
+    shown.update(&doc.scene);
+    let shape = shown.deformed(tube).unwrap().mesh().clone();
+    let apart = |a: &Image, b: &Image| {
+        let off = a.pixels.iter().zip(&b.pixels).map(|(a, b)| (a[0] - b[0]).abs());
+        off.sum::<f32>() / a.pixels.len() as f32
+    };
+    // Without its joints' help: the shape itself, then the straight tube.
+    let straight = {
+        let data = &mut doc.scene.get_mut(tube).unwrap().data;
+        data.tags.clear();
+        picture(&doc)
+    };
+    doc.scene.get_mut(tube).unwrap().data.kind = ObjectKind::polygon(grid4d_scene::MeshHandle::new(shape));
+    let baked = picture(&doc);
+    let (same, other) = (apart(&bent, &baked), apart(&bent, &straight));
+    println!("{same} from the baked shape, {other} from the straight one");
+    assert!(same < 0.002 && other > 10.0 * same, "{same}, {other}");
+}
 
 fn demo() -> Image {
     let doc = Document::with_demo_scene();

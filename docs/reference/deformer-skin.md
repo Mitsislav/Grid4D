@@ -139,22 +139,22 @@ A field list limits the Skin like every deformer
 
 ## Acceptance criteria
 
-- [ ] Binding changes no point, whatever the places, turns and scales of mesh and joints.
-- [ ] A cylinder with two bones bends at the joint; its ends are as stiff as their bones.
-- [ ] Moving mesh and skeleton together moves every point by the same matrix; moving the
+- [x] Binding changes no point, whatever the places, turns and scales of mesh and joints.
+- [x] A cylinder with two bones bends at the joint; its ends are as stiff as their bones.
+- [x] Moving mesh and skeleton together moves every point by the same matrix; moving the
       mesh alone changes nothing in the world.
-- [ ] Twisted by 90°, a cylinder keeps its radius within 1 % with Volume; Linear loses what
+- [x] Twisted by 90°, a cylinder keeps its radius within 1 % with Volume; Linear loses what
       the mathematics says.
-- [ ] Automatic weights add up to 100 % at every point, are never negative, and are
+- [x] Automatic weights add up to 100 % at every point, are never negative, and are
       mirrored on a mirrored mesh with mirrored joints.
-- [ ] Two parallel tubes close together, a bone in each: neither takes weight from the
+- [x] Two parallel tubes close together, a bone in each: neither takes weight from the
       other's bone.
-- [ ] Meshes with holes, loose parts and no polygons give weights or a message, never an
+- [x] Meshes with holes, loose parts and no polygons give weights or a message, never an
       endless loop.
-- [ ] A Morph or Point Offsets above the Skin bends with it; a Smooth below it acts on the
-      bent shape; a Subdivision Surface rounds the bent cage.
-- [ ] Extrude, Loop Cut and Weld on a bound mesh keep it bound; undo restores the weights.
-- [ ] The final render, on both devices, shows the shape of the viewport.
-- [ ] The tag and the deformer survive save and reload; a version 9 file that names them is
+- [x] Point Offsets above the Skin bend with it (a Morph too, once 22.6 brings it); a
+      Smooth below it acts on the bent shape; a Subdivision Surface rounds the bent cage.
+- [x] Extrude, Loop Cut and Weld on a bound mesh keep it bound; undo restores the weights.
+- [x] The final render, on both devices, shows the shape of the viewport.
+- [x] The tag and the deformer survive save and reload; a version 9 file that names them is
       refused; merging a document keeps the links.
-- [ ] The speeds above, measured.
+- [x] The speeds above, measured.

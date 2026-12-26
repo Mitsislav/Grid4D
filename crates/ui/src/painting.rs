@@ -258,6 +258,13 @@ pub(crate) fn resize(data: &mut NodeData) {
     let ObjectKind::Polygon { mesh, .. } = &data.kind else {
         return;
     };
+    let points = data.tags.iter().find_map(|tag| match tag {
+        Tag::Weights(weights) => Some(weights.table().point_count()),
+        _ => None,
+    });
+    if let Some(points) = points.filter(|&points| points != mesh.mesh().point_count()) {
+        crate::binding::carry(&mut data.tags, mesh.mesh(), |p| (p < points).then_some(p));
+    }
     for tag in &mut data.tags {
         if let Tag::VertexColour(c) = tag {
             c.fit(mesh.mesh().point_count());
@@ -266,8 +273,10 @@ pub(crate) fn resize(data: &mut NodeData) {
 }
 
 /// A snapshot or export can have extra sculpt or hard-edge points.
-/// Its evaluated corners supply the colour of each new point.
+/// Its evaluated corners supply the colour of each new point. What a skin
+/// did is in the shape already: the copy is not bound.
 pub(crate) fn snapshot(data: &mut NodeData, eval: &grid4d_eval::EvaluatedScene, id: NodeId) {
+    data.tags.retain(|t| !matches!(t, Tag::Weights(_)));
     let ObjectKind::Polygon { mesh, .. } = &data.kind else {
         data.tags.retain(|t| !matches!(t, Tag::VertexColour(_)));
         return;

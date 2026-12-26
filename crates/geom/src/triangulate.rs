@@ -67,6 +67,20 @@ impl Triangulator {
     /// Triangulates every face of `mesh` into `out` (cleared first): a face with
     /// `n` corners becomes `n − 2` triangles.
     pub fn triangulate(&mut self, mesh: &PolyMesh, smoothing: Smoothing, out: &mut TriMesh) {
+        self.triangulate_like(None, mesh, smoothing, out);
+    }
+
+    /// [`triangulate`](Self::triangulate), each face cut the way it is in
+    /// `rest`: the same mesh with its points elsewhere. A mesh that bends from
+    /// frame to frame then keeps its triangles.
+    pub fn triangulate_like(
+        &mut self,
+        rest: Option<&PolyMesh>,
+        mesh: &PolyMesh,
+        smoothing: Smoothing,
+        out: &mut TriMesh,
+    ) {
+        let rest = rest.filter(|rest| rest.shares_connectivity(mesh));
         out.clear();
         corner_normals(mesh, smoothing, &mut self.normals, &mut out.normals);
         out.positions
@@ -76,7 +90,15 @@ impl Triangulator {
         }
         for f in 0..mesh.face_count() {
             let range = mesh.corner_range(f);
-            self.triangulate_face(&out.positions[range.clone()]);
+            if let Some(rest) = rest {
+                let mut positions = std::mem::take(&mut self.face_positions);
+                positions.clear();
+                positions.extend(rest.face(f).iter().map(|&p| rest.points()[us(p)]));
+                self.triangulate_face(&positions);
+                self.face_positions = positions;
+            } else {
+                self.triangulate_face(&out.positions[range.clone()]);
+            }
             let base = u32_index(range.start);
             let face = u32_index(f);
             for [a, b, c] in self.local.drain(..) {
@@ -322,6 +344,32 @@ fn in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A quad folded over one diagonal is cut along the shorter one; cut like its
+    /// flat self it keeps the first cut.
+    #[test]
+    fn a_moved_mesh_is_cut_like_its_rest() {
+        let flat = crate::primitives::plane(2.0, 3.0, 4, 4);
+        let mut bent = flat.clone();
+        for (i, p) in bent.points_mut().iter_mut().enumerate() {
+            p.y += if i % 2 == 0 { 0.4 } else { 0.0 };
+            p.x += if i % 3 == 0 { 0.2 } else { 0.0 };
+        }
+        let (mut triangulator, mut out) = (Triangulator::new(), [(); 3].map(|()| TriMesh::default()));
+        triangulator.triangulate(&flat, Smoothing::Smooth, &mut out[0]);
+        triangulator.triangulate(&bent, Smoothing::Smooth, &mut out[1]);
+        triangulator.triangulate_like(Some(&flat), &bent, Smoothing::Smooth, &mut out[2]);
+        assert_ne!(out[0].indices, out[1].indices);
+        assert_eq!(out[0].indices, out[2].indices);
+        assert_eq!(
+            (&out[1].positions, &out[1].normals),
+            (&out[2].positions, &out[2].normals)
+        );
+        // Another mesh is no rest.
+        let other = crate::primitives::plane(2.0, 3.0, 4, 4);
+        triangulator.triangulate_like(Some(&other), &bent, Smoothing::Smooth, &mut out[0]);
+        assert_eq!(out[0], out[1]);
+    }
+
     use super::*;
     use crate::shapes;
 

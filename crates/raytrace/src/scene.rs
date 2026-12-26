@@ -6,8 +6,10 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use glam::{Affine2, Mat3, Mat4, Vec2, Vec3, Vec4};
 use grid4d_eval::{Drawable, EvaluatedLight, EvaluatedScene, MaterialLayer, MeshKey};
-use grid4d_geom::{Bvh, BvhSplit, PolyMesh, TriMesh, Triangulator, uv};
-use grid4d_scene::{Aabb, Channel, Falloff, LightShadow, LightType, MaterialId, Materials, NodeId, Projection};
+use grid4d_geom::{Bvh, BvhSplit, TriMesh, Triangulator, uv};
+use grid4d_scene::{
+    Aabb, Channel, Falloff, LightShadow, LightType, MaterialId, Materials, MeshHandle, NodeId, Projection,
+};
 
 use crate::environment::EnvironmentLight;
 use crate::{
@@ -322,7 +324,7 @@ struct Build {
 /// An object's mesh at unit size.
 #[derive(Clone, Copy)]
 enum PartMesh<'a> {
-    Stored(&'a PolyMesh),
+    Stored(&'a MeshHandle),
     /// Made from its key when it is needed.
     Primitive(MeshKey),
 }
@@ -429,7 +431,7 @@ fn parts<'a>(
         }
         let mesh = match draw.key {
             MeshKey::Polygon(id) => match evaluated.mesh(id) {
-                Some(handle) => PartMesh::Stored(handle.mesh()),
+                Some(handle) => PartMesh::Stored(handle),
                 None => continue,
             },
             MeshKey::Curve(_) => continue,
@@ -915,15 +917,17 @@ impl Build {
         let mirrored = linear.determinant() < 0.0;
         let normal_matrix = linear.inverse().transpose();
         let made;
-        let mesh = match part.mesh {
-            PartMesh::Stored(mesh) => mesh,
+        // A deformed mesh is cut into triangles like the one it was made from,
+        // as in the viewport: they stay the same while the shutter is open.
+        let (mesh, rest) = match part.mesh {
+            PartMesh::Stored(handle) => (handle.mesh(), handle.rest().map(MeshHandle::mesh)),
             PartMesh::Primitive(key) => {
                 made = key.build().unwrap_or_default();
-                &made
+                (&made, None)
             }
         };
         self.triangulator
-            .triangulate(mesh, part.draw.shading.smoothing(), &mut self.tri);
+            .triangulate_like(rest, mesh, part.draw.shading.smoothing(), &mut self.tri);
 
         // The layers' corners, on the mesh as triangulated.
         let corners = self.tri.positions.len();
@@ -1528,13 +1532,14 @@ fn triangle_tangent(points: &[Vec3], uvs: [Vec2; 3]) -> Option<Vec4> {
 
 #[cfg(test)]
 mod tests {
+    use grid4d_geom::PolyMesh;
     use grid4d_scene::{Document, Node, ObjectKind, ObjectKindTag};
 
     use super::*;
 
     #[test]
     fn vertex_colours_interpolate_at_the_hit_and_multiply_base_colour() {
-        use grid4d_scene::{Material, MaterialTag, MeshHandle, Tag, VertexColour};
+        use grid4d_scene::{Material, MaterialTag, Tag, VertexColour};
         let mesh = PolyMesh::from_faces(vec![Vec3::ZERO, Vec3::X, Vec3::Y], [[0, 1, 2]]).unwrap();
         let mut doc = Document::new("Triangle");
         let mut node = Node::new("Triangle", ObjectKind::polygon(MeshHandle::new(mesh)));

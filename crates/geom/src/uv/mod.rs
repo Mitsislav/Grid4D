@@ -389,54 +389,108 @@ pub fn flipped_faces(mesh: &PolyMesh) -> usize {
 /// surfaces show no seams; without UVs, or on faces whose UVs have no area,
 /// any perpendicular direction with `w` = 1.
 pub fn tangents(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32], out: &mut Vec<Vec4>) {
-    out.clear();
-    let count = positions.len();
-    if uvs.len() != count || normals.len() != count {
-        out.extend(normals.iter().map(|&n| any_perpendicular(n).extend(1.0)));
-        out.resize(count, Vec4::new(1.0, 0.0, 0.0, 1.0));
-        return;
+    TangentGroups::new(positions, uvs).tangents(positions, normals, uvs, indices, out);
+}
+
+/// Which vertices of a triangulated mesh are at one place with one UV: those
+/// of them with one normal are one point of a smooth surface and share a
+/// tangent (see [`tangents`]). For a mesh whose points move they are found
+/// once, in the shape it was made in.
+#[derive(Clone, Debug, Default)]
+pub struct TangentGroups {
+    /// The vertices, group by group.
+    members: Vec<u32>,
+    /// Where each group starts in `members`, and the end.
+    starts: Vec<u32>,
+}
+
+impl TangentGroups {
+    #[must_use]
+    pub fn new(positions: &[Vec3], uvs: &[Vec2]) -> Self {
+        let mut groups: HashMap<[u32; 5], u32> = HashMap::new();
+        let vertices = positions.iter().zip(uvs);
+        let group_of: Vec<u32> = vertices
+            .map(|(p, uv)| {
+                let key = [p.x, p.y, p.z, uv.x, uv.y].map(f32::to_bits);
+                let next = crate::u32_index(groups.len());
+                *groups.entry(key).or_insert(next)
+            })
+            .collect();
+        let mut starts = vec![0; groups.len() + 1];
+        for &group in &group_of {
+            starts[crate::us(group) + 1] += 1;
+        }
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut next = starts.clone();
+        let mut members = vec![0; group_of.len()];
+        for (i, &group) in group_of.iter().enumerate() {
+            let at = &mut next[crate::us(group)];
+            members[crate::us(*at)] = crate::u32_index(i);
+            *at += 1;
+        }
+        Self { members, starts }
     }
-    // Vertices that are one point of a smooth surface share a group.
-    let mut groups: HashMap<[u32; 8], usize> = HashMap::new();
-    let group_of: Vec<usize> = (0..count)
-        .map(|i| {
-            let (p, n, uv) = (positions[i], normals[i], uvs[i]);
-            let key = [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y].map(f32::to_bits);
-            let next = groups.len();
-            *groups.entry(key).or_insert(next)
-        })
-        .collect();
-    let mut along_u = vec![Vec3::ZERO; groups.len()];
-    let mut up = vec![Vec3::ZERO; groups.len()];
-    for triangle in indices.as_chunks::<3>().0 {
-        let [a, b, c] = triangle.map(crate::us);
-        if a >= count || b >= count || c >= count {
-            continue;
+
+    /// [`tangents`] of the vertices these groups were made for, moved or not.
+    pub fn tangents(&self, positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2], indices: &[u32], out: &mut Vec<Vec4>) {
+        out.clear();
+        let count = positions.len();
+        if uvs.len() != count || normals.len() != count || self.members.len() != count {
+            out.extend(normals.iter().map(|&n| any_perpendicular(n).extend(1.0)));
+            out.resize(count, Vec4::new(1.0, 0.0, 0.0, 1.0));
+            return;
         }
-        let (e1, e2) = (positions[b] - positions[a], positions[c] - positions[a]);
-        let (d1, d2) = (uvs[b] - uvs[a], uvs[c] - uvs[a]);
-        let det = d1.x * d2.y - d2.x * d1.y;
-        if det.abs() < 1e-12 {
-            continue;
+        // dP/du and the way up the picture, summed over each vertex's triangles.
+        let mut frames = vec![[Vec3::ZERO; 2]; count];
+        for triangle in indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(crate::us);
+            if a >= count || b >= count || c >= count {
+                continue;
+            }
+            let (e1, e2) = (positions[b] - positions[a], positions[c] - positions[a]);
+            let (d1, d2) = (uvs[b] - uvs[a], uvs[c] - uvs[a]);
+            let det = d1.x * d2.y - d2.x * d1.y;
+            if det.abs() < 1e-12 {
+                continue;
+            }
+            // Times the triangle's UV area (an area weight).
+            let t = (e1 * d2.y - e2 * d1.y) * det.signum();
+            let v = (e2 * d1.x - e1 * d2.x) * det.signum();
+            for i in [a, b, c] {
+                frames[i][0] += t;
+                frames[i][1] -= v;
+            }
         }
-        // dP/du and dP/dv, times the triangle's UV area (an area weight).
-        let t = (e1 * d2.y - e2 * d1.y) * det.signum();
-        let v = (e2 * d1.x - e1 * d2.x) * det.signum();
-        for i in [a, b, c] {
-            along_u[group_of[i]] += t;
-            up[group_of[i]] -= v;
+        out.resize(count, Vec4::ZERO);
+        // The group's normals seen, with their sums, and which of them each member has.
+        let mut seen: Vec<(Vec3, [Vec3; 2])> = Vec::new();
+        let mut which: Vec<usize> = Vec::new();
+        for group in self.starts.windows(2) {
+            let members = &self.members[crate::us(group[0])..crate::us(group[1])];
+            seen.clear();
+            which.clear();
+            for &i in members {
+                let (n, frame) = (normals[crate::us(i)], frames[crate::us(i)]);
+                let at = seen.iter().position(|(other, _)| *other == n).unwrap_or(seen.len());
+                if at == seen.len() {
+                    seen.push((n, [Vec3::ZERO; 2]));
+                }
+                let sums = &mut seen[at].1;
+                *sums = [sums[0] + frame[0], sums[1] + frame[1]];
+                which.push(at);
+            }
+            for (&i, &at) in members.iter().zip(&which) {
+                let (n, [along_u, up]) = seen[at];
+                let t = along_u - n * n.dot(along_u);
+                out[crate::us(i)] = match t.try_normalize() {
+                    Some(t) => t.extend(if n.cross(t).dot(up) < 0.0 { -1.0 } else { 1.0 }),
+                    None => any_perpendicular(n).extend(1.0),
+                };
+            }
         }
     }
-    out.extend((0..count).map(|i| {
-        let n = normals[i];
-        let g = group_of[i];
-        let t = along_u[g] - n * n.dot(along_u[g]);
-        let Some(t) = t.try_normalize() else {
-            return any_perpendicular(n).extend(1.0);
-        };
-        let w = if n.cross(t).dot(up[g]) < 0.0 { -1.0 } else { 1.0 };
-        t.extend(w)
-    }));
 }
 
 /// A unit direction perpendicular to `n` (X for a zero normal).

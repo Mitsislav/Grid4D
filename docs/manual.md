@@ -2528,10 +2528,11 @@ Generator ▸ Spline Boolean**).
 
 A **deformer** changes the shape of other objects without touching their
 points: bend a tube into an arch, curl a column into an S — and keep editing the
-original or animate the deformer. There are eleven: **Bend**, **Twist**,
+original or animate the deformer. There are thirteen: **Bend**, **Twist**,
 **Taper**, **Bulge** and **FFD**, which work through a box, and **Wrap**,
 **Follow Spline**, **Displace**, **Project to Surface**, **Smooth** and
-**Explode** (§14.6).
+**Explode** (§14.6). **Point Offsets** (§14.6a) keeps changes made by hand, and the
+**Skin** (§24.5) bends a mesh with its joints.
 
 ![Three Bends: a tube bent into an arch, a column curled into an S, a Subdivision Surface bent towards the back; the selected Bend's box and its Object properties](images/manual/deformer-bend.png)
 
@@ -4490,8 +4491,8 @@ with its full text; the same list comes with Grid4D as
 ## 24. Characters
 
 A figure is moved by its **skeleton**: joints where it bends, with bones between
-them. This version builds skeletons. A skin that follows them, poses and IK are
-*planned* for the next steps.
+them. A **skin** makes a mesh bend with it. This version builds skeletons and binds
+meshes to them. Painting weights, IK and stored shapes are *planned* for the next steps.
 
 ![A leg's joints seen through its mesh, the knee selected](images/manual/joints.png)
 
@@ -4580,13 +4581,89 @@ pose, *H* and *B* have the opposite sign. Keys and tags are copied too. An objec
 hangs from a joint, such as a boot, is copied to the mirrored place; its own shape is not
 turned over (use a Symmetry for that, [12.6](#126-symmetry-instance-and-join)).
 
+### 24.4 Binding a mesh
+
+![The leg bound to its joints, the knee bent; the Weights tag's page on the right](images/manual/skin.png)
+
+1. Put the joints where the mesh bends: hip, knee, ankle.
+2. Select the mesh and, with **Ctrl+click** in the Object Manager, the first joint. The
+   joints below it come along. Several meshes can be bound at once.
+3. Choose **Character ▸ Bind to Joints…** and press **OK**.
+4. Turn a joint. The mesh follows.
+
+Nothing moves while binding: the pose of that moment is the **bind pose**. It is one step
+to undo. A primitive becomes a mesh first, as with Make Editable.
+
+| Option | What it does |
+|--------|--------------|
+| Weights | *Automatic*: every point follows the bones near it, mixed where they meet. For skin and cloth. *Nearest Bone*: every point follows one joint. For robots and other stiff parts. *None*: only the joints are listed |
+| Joints per Point | At most this many joints move a point (Automatic only) |
+
+A large mesh takes a moment. The window shows how far it is, and **Cancel** stops it.
+
+Binding makes two things:
+
+- a **Weights tag** on the mesh, which says how much each joint moves each point;
+- a **Skin** under the mesh, the deformer that bends it. Switch it off in the Object
+  Manager to see the mesh as it was modelled.
+
+Any object can carry a mesh, not only joints. A Null moves the points nearest to its
+origin.
+
+**Tips**
+
+- Model arms and legs a little apart from the body, and joints slightly bent. Weights
+  spread over the surface, so parts that touch are kept apart only if they are not
+  connected.
+- Give elbows and knees a few rows of polygons. A limb without rows between its ends
+  cannot bend.
+- For a smooth figure, bind the coarse mesh and put it under a **Subdivision Surface**
+  ([12.1](#121-creating-one)): the coarse mesh bends and is then rounded.
+- The place of the mesh comes from its joints. Moving the mesh alone does nothing. To
+  move the whole figure, move the topmost joint, or put mesh and skeleton under one Null.
+- You can go on modelling a bound mesh. New points take the weights of their
+  neighbours. In Points mode you see and edit the mesh as it was modelled, not bent.
+
+### 24.5 The Skin
+
+The Skin is a deformer like the others ([14](#14-deformers)). It bends the mesh it is
+under and every mesh with a Weights tag below that one. Its **Object** page:
+
+| Setting | What it does |
+|---------|--------------|
+| Method: Linear | Mixes where the joints put a point. Fast, and what games and glTF use. A limb twisted far around its own axis gets thinner |
+| Method: Volume | Mixes how the joints turn. A twisted arm stays round; a sharp bend bulges a little on its outside |
+
+On its **Fields** page a field limits where it acts
+([15.5](#155-fields)). Deformers above the Skin act on the mesh before it bends, those
+below it afterwards: a *Smooth* belongs below.
+
+### 24.6 The Weights tag
+
+Click the tag to see the joints of the mesh, each with its colour and the number of points
+it moves. A joint you have deleted is shown as missing. Its points stay with the others,
+and undo brings it back.
+
+| Button | What it does |
+|--------|--------------|
+| Set Bind Pose | The joints' present places become the bind pose. The mesh shows its own shape again. Use it after correcting a joint |
+| Go to Bind Pose | Puts the joints back where they were when the mesh was bound. With Autokeying it sets keys |
+| Calculate… | Finds the weights again, for example after the mesh has changed much |
+
+**If something stays behind** when a joint turns, it probably moves with another joint or
+with none. Look at the numbers of points. *Nearest Bone* and more rows of polygons help
+until weights can be painted.
+
+*Current State to Object*, *Make Editable* on the generator above, and exports write the
+mesh as it is bent at the current frame, without the tag.
+
 ## 25. Limitations and what is planned
 
 The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there yet:
 
-- **Characters**: a mesh does not follow its joints yet (binding, painted
-  weights, IK, constraints and morphs come next); joints are drawn and
-  mirrored only.
+- **Characters**: weights are found, not painted yet; IK, constraints and
+  morphs come next. glTF files keep the joints as plain objects and leave the
+  skin out.
 - **Snapping**: Quantize (stepped moves, Shift+Q), per-tool settings, the workplane,
   guides and snapping for tools other than Move.
 - **Modelling**:

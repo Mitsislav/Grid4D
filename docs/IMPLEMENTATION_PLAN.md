@@ -2747,4 +2747,6 @@ Phase 22 (characters, v1.8) started on 2026-12-26. Step 22.1 planned it in ten
 steps, measured what a mesh that changes shape costs, wrote the first three
 specs and opened version 10 of the file format. Step 22.2 (2026-12-26) brought
 joints: the object, the Joint tool, Align and Mirror, the Character menu.
-**Next action:** 22.3, the skin ([spec](reference/deformer-skin.md)).
+Step 22.3 (2026-12-27) binds meshes to them: automatic weights, the Weights
+tag, the Skin deformer, and moved meshes updated on the card in place.
+**Next action:** 22.4, painting weights.

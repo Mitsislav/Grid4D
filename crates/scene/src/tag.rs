@@ -8,7 +8,7 @@ use glam::{Affine2, Mat4, Vec2, Vec3};
 use grid4d_geom::deformers::AxisDirection;
 pub use grid4d_geom::uv::Projection;
 
-use crate::{MaterialId, NodeId, Sculpt, Transform};
+use crate::{MaterialId, NodeId, Sculpt, Transform, Weights};
 
 /// Grid4D's smoothing for objects without a Phong tag: 80° (radians).
 pub const DEFAULT_PHONG_ANGLE: f32 = 80.0 * std::f32::consts::PI / 180.0;
@@ -58,6 +58,9 @@ pub enum Tag {
     /// `docs/reference/mograph-cloner-2.md`): effectors' Clone Selection
     /// layers name it.
     CloneSelection(CloneSelection),
+    /// Which joints carry each point of a polygon object (step 22.3,
+    /// `docs/reference/deformer-skin.md`); shared: copies cost nothing.
+    Weights(std::sync::Arc<Weights>),
 }
 
 /// An Along Path tag's settings.
@@ -251,10 +254,11 @@ pub enum TagKind {
     VertexColour,
     CloneSelection,
     Sculpt,
+    Weights,
 }
 
 impl TagKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Phong,
         Self::Protection,
         Self::Target,
@@ -265,6 +269,7 @@ impl TagKind {
         Self::VertexColour,
         Self::CloneSelection,
         Self::Sculpt,
+        Self::Weights,
     ];
 
     /// An object may carry several of these.
@@ -289,6 +294,7 @@ impl TagKind {
             Self::VertexColour => VertexColour::DEFAULT_NAME,
             Self::CloneSelection => "Clone Selection",
             Self::Sculpt => "Sculpt",
+            Self::Weights => "Weights",
         }
     }
 
@@ -320,6 +326,7 @@ impl TagKind {
             }),
             Self::VertexColour => Tag::VertexColour(Default::default()),
             Self::Sculpt => Tag::Sculpt(Default::default()),
+            Self::Weights => Tag::Weights(Default::default()),
             Self::CloneSelection => Tag::CloneSelection(CloneSelection {
                 name: String::new(),
                 clones: std::sync::Arc::new(grid4d_geom::BitSet::new()),
@@ -342,6 +349,7 @@ impl Tag {
             Self::VertexColour(_) => TagKind::VertexColour,
             Self::CloneSelection(_) => TagKind::CloneSelection,
             Self::Sculpt(_) => TagKind::Sculpt,
+            Self::Weights(_) => TagKind::Weights,
         }
     }
 }
@@ -490,6 +498,8 @@ pub struct Aim {
 /// Reading an object's tags.
 pub trait Tags {
     fn sculpt(&self) -> Option<&std::sync::Arc<Sculpt>>;
+    /// Its Weights tag's contents.
+    fn weights(&self) -> Option<&std::sync::Arc<Weights>>;
     /// The object's smoothing angle (radians): its Phong tag's, 180° with the
     /// angle limit off, or [`DEFAULT_PHONG_ANGLE`] without a tag.
     fn smoothing_angle(&self) -> f32;
@@ -527,6 +537,13 @@ impl Tags for [Tag] {
             }
         })
     }
+    fn weights(&self) -> Option<&std::sync::Arc<Weights>> {
+        self.iter().find_map(|tag| match tag {
+            Tag::Weights(weights) => Some(weights),
+            _ => None,
+        })
+    }
+
     fn smoothing_angle(&self) -> f32 {
         self.iter()
             .find_map(|tag| match *tag {
@@ -543,6 +560,7 @@ impl Tags for [Tag] {
                 | Tag::VertexColour(_)
                 | Tag::VertexMap(_)
                 | Tag::Sculpt(_)
+                | Tag::Weights(_)
                 | Tag::CloneSelection(_) => None,
             })
             .unwrap_or(DEFAULT_PHONG_ANGLE)
@@ -576,6 +594,7 @@ impl Tags for [Tag] {
             | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
+            | Tag::Weights(_)
             | Tag::CloneSelection(_) => p,
         })
     }
@@ -591,6 +610,7 @@ impl Tags for [Tag] {
             | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
+            | Tag::Weights(_)
             | Tag::CloneSelection(_) => None,
         })
     }
@@ -621,6 +641,7 @@ impl Tags for [Tag] {
             | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
+            | Tag::Weights(_)
             | Tag::CloneSelection(_) => None,
         })
     }
@@ -657,6 +678,7 @@ impl Tags for [Tag] {
             | Tag::VertexColour(_)
             | Tag::VertexMap(_)
             | Tag::Sculpt(_)
+            | Tag::Weights(_)
             | Tag::CloneSelection(_) => None,
         })
     }

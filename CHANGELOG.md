@@ -10,11 +10,21 @@ may grow in a minor version and change only in a major one.
 ### Added
 
 - Joints, for the skeletons of figures: Character ▸ Joint Tool draws a chain of
-  them through the middle of a mesh, one click each. Bones are seen through
+  them through the middle of a mesh, one Ctrl+click each. Bones are seen through
   meshes and never rendered. Align Joints turns a chain along its bones, and
   Mirror Joints builds the other arm or leg from the first.
+- Meshes that follow their joints: Character ▸ Bind to Joints finds by itself
+  how much each joint moves each point, along the surface, so that legs side by
+  side do not pull on each other. The new Skin deformer bends the mesh in one of
+  two ways: Linear, as games and glTF do, or Volume, which keeps a twisted arm
+  round. A bound mesh can still be modelled.
 - Documents are saved as version 10 of `.g4d`. Files of every earlier version
   still open; Grid4D 1.7 and older cannot open the new ones.
+
+### Changed
+
+- Meshes that change shape while playing (under a deformer or a Skin) are drawn
+  much faster: only their points are sent to the graphics card again.
 
 ## [1.7.0] - 2026-12-26
 

@@ -231,6 +231,16 @@ pub(crate) fn without_tag(data: &NodeData, index: usize, mesh: MeshHandle, same_
         _ => Components::default(),
     };
     if !same_points {
+        // A skin's weights go on to the points of the level.
+        if let ObjectKind::Polygon { mesh: base, .. } = &data.kind
+            && baked.tags.iter().any(|t| matches!(t, Tag::Weights(_)))
+            && let Some(level) = (1..=multires::MAX_LEVELS).find(|&level| {
+                multires::count_at(base.mesh(), base.topology(), level) == Some(mesh.mesh().point_count())
+            })
+            && let Some(levels) = multires::Levels::new(base.mesh(), &Default::default(), level - 1)
+        {
+            crate::binding::refine(&mut baked.tags, &levels, level);
+        }
         for tag in &mut baked.tags {
             if let Tag::VertexColour(layer) = tag
                 && layer.values.len() != mesh.mesh().point_count()

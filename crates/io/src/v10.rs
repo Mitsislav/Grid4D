@@ -7,6 +7,9 @@
 //! point indices (faces counter-clockwise, in order), then — if `uvs` —
 //! `corners × 2` f32 UVs.
 //!
+//! A Weights tag's file `weights/<index>.bin` holds, joint by joint, the
+//! points it carries: a u32 number and an f32 weight each.
+//!
 //! Until Grid4D 1.8 is released, what Phase 22 adds is an optional field or a
 //! new value here, with an entry in the lists of `v9.rs`. See
 //! docs/FILE_FORMAT.md for the v10 additions. Older archives reach these types
@@ -17,7 +20,7 @@ use std::{
     io::{Cursor, Write as _},
 };
 
-use glam::{Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use grid4d_geom::spline_boolean::{SplineBoolean, SplineBooleanMode};
 use grid4d_geom::symmetry::{MirrorPlane, Symmetry};
 use grid4d_geom::{
@@ -44,6 +47,7 @@ use grid4d_geom::{
     },
     follow::{Follow, FollowMode},
     multires,
+    skin::Method,
     spline::{
         ArcType, Interpolation as SplineInterpolation, Segment, Spline, SplinePlane, SplinePrimitive, SplineShape,
         SplineType, Text, TextAlign,
@@ -53,14 +57,14 @@ use grid4d_geom::{
 };
 use grid4d_scene::{
     AreaShape, BoneStyle, Boolean, BooleanMode, Denoise, Environment, Join, Joint, Lens, LinkMode, Linking,
-    NoiseThreshold, Pass, PngPasses, Reduce, RenderRegion, ShutterPosition, Sky, SunPlacement,
+    NoiseThreshold, Pass, PngPasses, Reduce, RenderRegion, ShutterPosition, Skin, Sky, SunPlacement,
 };
 use grid4d_scene::{
     Axis, Body, CachedBody, CollisionShape, ComponentState, Components, Curve, Document, Falloff, FrameNaming,
-    FrameRange, ImageFormat, Inherit, Interpolation, Key, Layer, LayerId, LayerSwitches, LightDetails, LightShadow,
-    LightType, MassMode, Material, MaterialId, MeshHandle, MeshId, Motion, NodeData, NodeId, ObjectKind,
+    FrameRange, ImageFormat, Influence, Inherit, Interpolation, Key, Layer, LayerId, LayerSwitches, LightDetails,
+    LightShadow, LightType, MassMode, Material, MaterialId, MeshHandle, MeshId, Motion, NodeData, NodeId, ObjectKind,
     ObjectOverrides, ObjectParam, Override, Param, PluginObject, PluginValue, RenderSettings, SimulationCache,
-    SimulationSettings, SplineHandle, Tag, Take, TakeId, Takes, Tangents, TimeSettings, Track, Transform,
+    SimulationSettings, SplineHandle, Tag, Take, TakeId, Takes, Tangents, TimeSettings, Track, Transform, Weights,
 };
 use grid4d_scene::{
     CellPoints, Channel, CloneSelection, ColorSpace, EffectorType, FieldLayer, FieldList, Fracture, FractureMode,
@@ -2165,6 +2169,13 @@ enum TagDto {
         up: Option<usize>,
         pitch: bool,
     },
+    /// The joints that carry a polygon object's points (version 10, step
+    /// 22.3).
+    Weights {
+        joints: Vec<InfluenceDto>,
+        /// Their weights: the entry `weights/<n>.bin`.
+        entry: usize,
+    },
     /// On a spline (version 9, step 20.4), each field but `axis` left out at
     /// its default.
     AlongPath {
@@ -2283,6 +2294,82 @@ struct PlacementDto {
     position: [f32; 3],
     rotation: [f32; 3],
     size: [f32; 3],
+}
+
+/// One joint of a Weights tag (step 22.3).
+#[derive(Debug, Serialize, Deserialize)]
+struct InfluenceDto {
+    /// By index into `objects` (absent: gone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    object: Option<usize>,
+    /// From the mesh's space into the joint's when the mesh was bound: the X,
+    /// Y and Z axes and the shift.
+    bind: [[f32; 3]; 4],
+    /// How many points it carries: 8 bytes each in the tag's entry.
+    points: u32,
+}
+
+impl InfluenceDto {
+    fn new(influence: &Influence, object: Option<usize>) -> Self {
+        Self {
+            object,
+            bind: influence.bind.to_cols_array_2d().map(|[x, y, z, _]| [x, y, z]),
+            points: u32::try_from(carried(influence).count()).unwrap_or(u32::MAX),
+        }
+    }
+
+    fn bind(&self) -> Mat4 {
+        let [x, y, z, shift] = self.bind.map(Vec3::from_array);
+        Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), shift.extend(1.0))
+    }
+}
+
+/// The points an influence carries, with their weights.
+fn carried(influence: &Influence) -> impl Iterator<Item = (u32, f32)> + '_ {
+    (0..u32::MAX)
+        .zip(influence.weights.iter())
+        .filter(|(_, w)| **w > 0.0)
+        .map(|(point, weight)| (point, weight.min(1.0)))
+}
+
+/// A Weights tag of a mesh with `points` points (numbers past them, which no
+/// file of ours has, are dropped).
+fn read_weights(
+    archive: &mut Archive<'_>,
+    joints: &[InfluenceDto],
+    entry: usize,
+    (points, ids): (usize, &[NodeId]),
+) -> Result<Weights, IoError> {
+    if joints.len() > Weights::MAX_INFLUENCES {
+        return Err(IoError::Invalid("Too many joints in a Weights tag".into()));
+    }
+    let expected = joints.iter().map(|j| u64::from(j.points) * 8).sum();
+    let bytes = archive.read(&format!("weights/{entry}.bin"), expected)?;
+    if bytes.len() as u64 != expected {
+        return Err(IoError::Invalid("Wrong number of weights".into()));
+    }
+    let mut pairs = bytes.as_chunks::<8>().0.iter();
+    let influences = joints
+        .iter()
+        .map(|joint| {
+            let mut weights = Chunked::filled(points, 0.0);
+            for [a, b, c, d, e, f, g, h] in pairs.by_ref().take(joint.points as usize) {
+                let weight = f32::from_le_bytes([*e, *f, *g, *h]);
+                if !(0.0..=1.0).contains(&weight) {
+                    return Err(IoError::Invalid("Invalid weight".into()));
+                }
+                if let Some(slot) = weights.get_mut(u32::from_le_bytes([*a, *b, *c, *d]) as usize) {
+                    *slot = weight;
+                }
+            }
+            Ok(Influence {
+                object: joint.object.and_then(|i| ids.get(i).copied()),
+                bind: joint.bind(),
+                weights,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Weights::new(influences))
 }
 
 /// A Sculpt tag's layer after Base (step 19.3).
@@ -2445,6 +2532,14 @@ impl TagDto {
                 target: index(target),
                 up: index(up),
                 pitch,
+            },
+            Tag::Weights(ref weights) => Self::Weights {
+                joints: weights
+                    .influences()
+                    .iter()
+                    .map(|i| InfluenceDto::new(i, index(i.object)))
+                    .collect(),
+                entry: meshes.weights(weights),
             },
             Tag::AlongPath(path) => Self::AlongPath {
                 spline: index(path.spline),
@@ -2636,6 +2731,13 @@ impl TagDto {
                 up: id(up),
                 pitch,
             },
+            Self::Weights { joints, entry } => {
+                let points = match base {
+                    ObjectKind::Polygon { mesh, .. } => mesh.mesh().point_count(),
+                    _ => 0,
+                };
+                Tag::Weights(read_weights(archive, &joints, entry, (points, ids))?.into())
+            }
             Self::AlongPath {
                 spline,
                 position,
@@ -2747,6 +2849,7 @@ impl TagDto {
                 .collect(),
             Self::Phong { angle, .. } => vec![*angle],
             Self::Protection { .. } | Self::Target { .. } => Vec::new(),
+            Self::Weights { joints, .. } => joints.iter().flat_map(|j| j.bind).flatten().collect(),
             Self::AlongPath { position, offset, .. } => vec![*position, *offset],
             Self::Material {
                 offset,
@@ -3348,6 +3451,11 @@ enum KindDto {
         strength: f32,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         offsets: Vec<[f32; 3]>,
+    },
+    /// A Skin deformer (version 10, step 22.3).
+    Skin {
+        #[serde(default, skip_serializing_if = "SkinMethodDto::is_linear")]
+        method: SkinMethodDto,
     },
     /// A Bend deformer (added in step 10.2); angles in radians, defaults omitted.
     Bend {
@@ -6118,6 +6226,43 @@ impl From<BoneStyleDto> for BoneStyle {
     }
 }
 
+/// How a Skin mixes its joints (version 10, step 22.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SkinMethodDto {
+    #[default]
+    Linear,
+    Volume,
+}
+
+impl SkinMethodDto {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_linear(&self) -> bool {
+        *self == Self::Linear
+    }
+}
+
+impl From<Method> for SkinMethodDto {
+    fn from(method: Method) -> Self {
+        match method {
+            Method::Linear => Self::Linear,
+            Method::Volume => Self::Volume,
+        }
+    }
+}
+
+impl From<SkinMethodDto> for Method {
+    fn from(method: SkinMethodDto) -> Self {
+        match method {
+            SkinMethodDto::Linear => Self::Linear,
+            SkinMethodDto::Volume => Self::Volume,
+        }
+    }
+}
+
 /// The plane a Symmetry mirrors across (version 6, step 17.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -6499,12 +6644,23 @@ struct MeshTable {
     sculpts: Vec<Chunked<Vec3>>,
     colours: Vec<Chunked<[f32; 4]>>,
     masks: Vec<Chunked<f32>>,
+    /// Weights tags' contents, one entry `weights/<n>.bin` each.
+    weights: Vec<std::sync::Arc<Weights>>,
     index_of: HashMap<MeshId, usize>,
     /// Each mesh with the name of the first object using it (for error messages).
     meshes: Vec<(MeshHandle, String)>,
 }
 
 impl MeshTable {
+    /// The entry of `weights`; takes that share a tag share it too.
+    fn weights(&mut self, weights: &std::sync::Arc<Weights>) -> usize {
+        let known = self.weights.iter().position(|w| std::sync::Arc::ptr_eq(w, weights));
+        known.unwrap_or_else(|| {
+            self.weights.push(std::sync::Arc::clone(weights));
+            self.weights.len() - 1
+        })
+    }
+
     fn index(&mut self, mesh: &MeshHandle, object: &str) -> usize {
         *self.index_of.entry(mesh.id()).or_insert_with(|| {
             self.meshes.push((mesh.clone(), object.to_owned()));
@@ -6812,6 +6968,16 @@ pub(crate) fn write(
             }
             zip.write_all(&bytes)?;
         }
+    }
+    for (index, weights) in table.weights.iter().enumerate() {
+        let mut bytes = Vec::new();
+        for (point, weight) in weights.influences().iter().flat_map(carried) {
+            bytes.extend_from_slice(&point.to_le_bytes());
+            bytes.extend_from_slice(&weight.to_le_bytes());
+        }
+        let large = bytes.len() as u64 >= u64::from(u32::MAX);
+        zip.start_file(format!("weights/{index}.bin"), options.large_file(large))?;
+        zip.write_all(&bytes)?;
     }
     for (index, mask) in table.masks.iter().enumerate() {
         zip.start_file(format!("masks/{index}.bin"), options)?;
@@ -7560,6 +7726,9 @@ impl KindDto {
             ObjectKind::PointOffsets(ref settings) => Self::PointOffsets {
                 strength: settings.strength,
                 offsets: settings.offsets.iter().map(|v| v.to_array()).collect(),
+            },
+            ObjectKind::Skin(skin) => Self::Skin {
+                method: skin.method.into(),
             },
             ObjectKind::Bend(bend) => Self::Bend {
                 size: bend.size.to_array(),
@@ -8557,6 +8726,7 @@ impl KindDto {
                     .collect::<Vec<_>>()
                     .into(),
             }),
+            Self::Skin { method } => ObjectKind::Skin(Skin { method: method.into() }),
             Self::Join { weld, tolerance } => ObjectKind::Join(Join {
                 weld,
                 tolerance: tolerance.clamp(0.0, Join::MAX_TOLERANCE),
@@ -8725,7 +8895,7 @@ impl KindDto {
             Self::Joint { thickness, .. } => thickness.into_iter().collect(),
             Self::Boolean { weld, .. } => vec![weld],
             Self::Symmetry { tolerance, .. } | Self::Join { tolerance, .. } => vec![tolerance],
-            Self::Instance { .. } | Self::SplineBoolean { .. } => Vec::new(),
+            Self::Instance { .. } | Self::SplineBoolean { .. } | Self::Skin { .. } => Vec::new(),
             Self::Wrap {
                 width,
                 height,
@@ -9122,6 +9292,79 @@ mod tests {
         assert!(from_bytes(&rebuild(&parts)).is_err());
         doc.scene.get_mut(id).unwrap().data.tags.push(tag);
         assert!(to_bytes(&doc).is_err());
+    }
+
+    #[test]
+    fn weights_round_trip_and_are_checked() {
+        let mut doc = Document::new("Bound");
+        let mesh = ngon_mesh();
+        let points = mesh.point_count();
+        let joint = doc
+            .scene
+            .insert(Node::new("Joint", ObjectKind::Joint(Joint::default())));
+        let influence = |object, weights: Vec<f32>| Influence {
+            object,
+            bind: Mat4::from_rotation_translation(glam::Quat::from_rotation_y(0.4), Vec3::new(1.0, -2.0, 0.1)),
+            weights: weights.as_slice().into(),
+        };
+        let share = |p: usize| if p == 2 { 0.0 } else { 0.3 };
+        let weights = std::sync::Arc::new(Weights::new(vec![
+            influence(Some(joint), (0..points).map(share).collect()),
+            influence(None, (0..points).map(|p| 1.0 - share(p)).collect()),
+            influence(None, vec![0.0; points]),
+        ]));
+        for _ in 0..2 {
+            let mut node = Node::new("Polygon", polygon(mesh.clone()));
+            node.data.tags.push(Tag::Weights(std::sync::Arc::clone(&weights)));
+            doc.scene.insert(node);
+        }
+        let bytes = to_bytes(&doc).unwrap();
+        let loaded = from_bytes(&bytes).unwrap();
+        let read = |doc: &Document| {
+            let tags = doc.scene.iter().map(|(_, n)| n.data.tags.as_slice());
+            tags.filter_map(grid4d_scene::Tags::weights)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let tags = read(&loaded);
+        assert_eq!(tags.len(), 2);
+        let there = loaded.scene.roots()[0];
+        assert_eq!(*tags[0], weights.relinked(|_| Some(there)));
+        assert_eq!(read(&from_bytes(&to_bytes(&loaded).unwrap()).unwrap()), tags);
+
+        // One entry for the shared tag: 8 bytes for each weight over 0.
+        let mut parts = entries(&bytes);
+        let of = |parts: &[(String, Vec<u8>)]| -> Vec<usize> {
+            let named = parts.iter().filter(|(n, _)| n.starts_with("weights/"));
+            named.map(|(_, b)| b.len()).collect()
+        };
+        assert_eq!(of(&parts), [8 * (points - 1 + points)]);
+        let index = parts.iter().position(|(name, _)| name == "weights/0.bin").unwrap();
+        let rebuild = |parts: &[(String, Vec<u8>)]| {
+            archive(
+                &parts
+                    .iter()
+                    .map(|(name, data)| (name.as_str(), data.as_slice()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let whole = parts[index].1.clone();
+        for value in [f32::NAN, -0.01, 1.01] {
+            parts[index].1[4..8].copy_from_slice(&value.to_le_bytes());
+            assert!(from_bytes(&rebuild(&parts)).is_err(), "{value}");
+        }
+        // A point the mesh has not: dropped, whatever its number.
+        parts[index].1.clone_from(&whole);
+        parts[index].1[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        let lenient = read(&from_bytes(&rebuild(&parts)).unwrap());
+        assert_eq!(lenient[0].points_of(0), points - 2);
+        assert_eq!(lenient[0].influences()[0].weights.len(), points);
+        for wrong in [&whole[..whole.len() - 1], &[&whole[..], &[0; 8]].concat()] {
+            parts[index].1 = wrong.to_vec();
+            assert!(from_bytes(&rebuild(&parts)).is_err());
+        }
+        parts.remove(index);
+        assert!(from_bytes(&rebuild(&parts)).is_err());
     }
 
     #[test]

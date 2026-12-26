@@ -321,6 +321,21 @@ pub enum EditorCommand {
     AlignJoints,
     /// Character ▸ Mirror Joints…, with its options. One undo step.
     MirrorJoints,
+    /// Character ▸ Bind to Joints…, with its options: the selected meshes to
+    /// the selected joints. One undo step (once the weights are found).
+    BindToJoints,
+    /// Opens the dialog of [`Self::CalculateWeights`].
+    OpenCalculateWeights(NodeId),
+    /// New weights for the joints of this object's Weights tag. One undo step.
+    CalculateWeights(NodeId),
+    /// The weights a thread found are used, when they are ready.
+    FinishBinding,
+    /// The joints' present places become those this object was bound in. One
+    /// undo step.
+    SetBindPose(NodeId),
+    /// Puts the joints of this object's Weights tag back where they were when
+    /// it was bound. One undo step.
+    GoToBindPose(NodeId),
     /// Optimize with its options: the active polygon object, limited to the
     /// selection's points in a component mode. One undo step.
     Optimize,
@@ -796,7 +811,9 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                     let data = &doc.scene.get(id)?.data;
                     if matches!(
                         kind,
-                        grid4d_scene::TagKind::Sculpt | grid4d_scene::TagKind::VertexColour
+                        grid4d_scene::TagKind::Sculpt
+                            | grid4d_scene::TagKind::VertexColour
+                            | grid4d_scene::TagKind::Weights
                     ) && !matches!(data.kind, ObjectKind::Polygon { .. })
                     {
                         return None;
@@ -1316,6 +1333,24 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
             record_done(doc, editor, "Add Joint", done);
         }
         EditorCommand::AlignJoints => align_joints(doc, editor),
+        EditorCommand::BindToJoints => crate::binding::start(doc, editor, crate::binding::Purpose::Bind),
+        EditorCommand::OpenCalculateWeights(node) => {
+            editor.binding.open = Some(crate::binding::Purpose::Calculate(node));
+        }
+        EditorCommand::CalculateWeights(node) => {
+            crate::binding::start(doc, editor, crate::binding::Purpose::Calculate(node));
+        }
+        EditorCommand::FinishBinding => crate::binding::finish(doc, editor),
+        EditorCommand::SetBindPose(node) => crate::binding::set_bind_pose(doc, editor, node),
+        EditorCommand::GoToBindPose(node) => {
+            let keying = crate::keys::Keying::of(doc, editor);
+            if let Some(done) = crate::binding::go_to_bind_pose(doc, keying, node) {
+                let selection = editor.selection.clone();
+                editor
+                    .history
+                    .record(doc, "Go to Bind Pose", done.inverses, selection.clone(), selection);
+            }
+        }
         EditorCommand::MirrorJoints => {
             let settings = editor.mirror_joints.clone();
             let done = crate::skeleton::mirror_joints(doc, editor.selection.as_slice(), &settings);
@@ -2536,7 +2571,7 @@ pub(crate) fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base
     use grid4d_scene::Tag;
     let taken = |name: &str| {
         data.tags.iter().filter(|t| t.kind() == kind).any(|t| match t {
-            Tag::Sculpt(_) => false,
+            Tag::Sculpt(_) | Tag::Weights(_) => false,
             Tag::VertexMap(map) => map.name == name,
             Tag::VertexColour(c) => c.name == name,
             Tag::CloneSelection(selection) => selection.name == name,
@@ -2592,7 +2627,12 @@ fn new_tag(tag: grid4d_scene::Tag, data: &NodeData) -> grid4d_scene::Tag {
             }
             return Tag::CloneSelection(selection);
         }
-        Tag::Phong { .. } | Tag::Protection { .. } | Tag::Target { .. } | Tag::Material(_) | Tag::Dynamics(_) => {
+        Tag::Phong { .. }
+        | Tag::Protection { .. }
+        | Tag::Target { .. }
+        | Tag::Material(_)
+        | Tag::Weights(_)
+        | Tag::Dynamics(_) => {
             return tag;
         }
     };
@@ -3490,7 +3530,7 @@ fn fit_to_parent(doc: &Document, parent: NodeId, data: &mut NodeData) -> bool {
 }
 
 /// `data` without the tracks of parameters its (new) kind does not have.
-fn without_lost_tracks(mut data: NodeData) -> NodeData {
+pub(crate) fn without_lost_tracks(mut data: NodeData) -> NodeData {
     let kept = data.kind.params();
     data.tracks.retain(|t| match t.param {
         Param::Object(p) => kept.contains(&p),
@@ -3498,6 +3538,9 @@ fn without_lost_tracks(mut data: NodeData) -> NodeData {
     });
     data
 }
+
+/// A light violet: apart from meshes, splines and selections.
+pub(crate) const DEFORMER_COLOR: [f32; 3] = [0.55, 0.4, 0.9];
 
 /// Default data for a new object, named uniquely, C4D-style.
 fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> NodeData {
@@ -3548,8 +3591,9 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         | ObjectKindTag::Smooth
         | ObjectKindTag::Explode
         | ObjectKindTag::PointOffsets
+        | ObjectKindTag::Skin
         | ObjectKindTag::Ffd => {
-            data.display_color = [0.55, 0.4, 0.9];
+            data.display_color = DEFORMER_COLOR;
         }
         // A light orange marker and falloff.
         ObjectKindTag::PlainEffector
@@ -3687,6 +3731,7 @@ pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
         | ObjectKindTag::Smooth
         | ObjectKindTag::Explode
         | ObjectKindTag::PointOffsets
+        | ObjectKindTag::Skin
         | ObjectKindTag::Ffd => palette().icon_deformer,
         ObjectKindTag::PlainEffector
         | ObjectKindTag::RandomEffector

@@ -262,6 +262,9 @@ pub enum ObjectKind {
     /// Point Offsets deformer: edits made on its parent's deformed shape,
     /// kept as an offset per point (`docs/reference/deformer-point-offsets.md`).
     PointOffsets(crate::PointOffsets),
+    /// Skin deformer: its parent's subtree's meshes with a Weights tag follow
+    /// their joints (`docs/reference/deformer-skin.md`).
+    Skin(crate::Skin),
     /// A parametric spline (Circle, Rectangle, Arc, n-Side, Star, Helix,
     /// Flower): a curve, drawn as lines, not rendered.
     SplinePrimitive(SplinePrimitive),
@@ -349,6 +352,7 @@ pub enum ObjectKindTag {
     Smooth,
     Explode,
     PointOffsets,
+    Skin,
     Circle,
     Rectangle,
     Arc,
@@ -364,7 +368,7 @@ pub enum ObjectKindTag {
 }
 
 impl ObjectKindTag {
-    pub const ALL: [Self; 75] = [
+    pub const ALL: [Self; 76] = [
         Self::Null,
         Self::Joint,
         Self::Cube,
@@ -431,6 +435,7 @@ impl ObjectKindTag {
         Self::Smooth,
         Self::Explode,
         Self::PointOffsets,
+        Self::Skin,
         Self::Circle,
         Self::Rectangle,
         Self::Arc,
@@ -508,7 +513,7 @@ impl ObjectKindTag {
     ];
 
     /// Deformers: objects that reshape their parent and its subtree.
-    pub const DEFORMERS: [Self; 12] = [
+    pub const DEFORMERS: [Self; 13] = [
         Self::Bend,
         Self::Twist,
         Self::Taper,
@@ -521,6 +526,7 @@ impl ObjectKindTag {
         Self::Smooth,
         Self::Explode,
         Self::PointOffsets,
+        Self::Skin,
     ];
 
     /// Geometric primitives (the "Create ▸ Object" family).
@@ -604,6 +610,7 @@ impl ObjectKindTag {
             Self::Smooth => "Smooth",
             Self::Explode => "Explode",
             Self::PointOffsets => "Point Offsets",
+            Self::Skin => "Skin",
             Self::Circle => "Circle",
             Self::Rectangle => "Rectangle",
             Self::Arc => "Arc",
@@ -818,6 +825,7 @@ impl ObjectKindTag {
             Self::Explode => ObjectKind::Explode(grid4d_geom::deformers::Explode::default()),
             // Nothing moved yet.
             Self::PointOffsets => ObjectKind::PointOffsets(crate::PointOffsets::default()),
+            Self::Skin => ObjectKind::Skin(crate::Skin::default()),
             // The manual states no defaults: these are ours (docs/reference/object-spline.md).
             Self::Circle => spline(SplineShape::Circle {
                 radius: 200.0,
@@ -1033,6 +1041,7 @@ impl ObjectKind {
             Self::Smooth(_) => ObjectKindTag::Smooth,
             Self::Explode(_) => ObjectKindTag::Explode,
             Self::PointOffsets(_) => ObjectKindTag::PointOffsets,
+            Self::Skin(_) => ObjectKindTag::Skin,
             Self::SplinePrimitive(primitive) => match primitive.shape {
                 SplineShape::Circle { .. } => ObjectKindTag::Circle,
                 SplineShape::Rectangle { .. } => ObjectKindTag::Rectangle,
@@ -1104,6 +1113,7 @@ impl ObjectKind {
             | Self::Smooth(_)
             | Self::Explode(_)
             | Self::PointOffsets(_)
+            | Self::Skin(_)
             | Self::PlainEffector { .. }
             | Self::RandomEffector { .. }
             | Self::Effector { .. }
@@ -1135,6 +1145,7 @@ impl ObjectKind {
                 | Self::Smooth(_)
                 | Self::Explode(_)
                 | Self::PointOffsets(_)
+                | Self::Skin(_)
         )
     }
 
@@ -1393,7 +1404,7 @@ impl ObjectKind {
             | Self::Displace { .. }
             | Self::ProjectToSurface { .. }
             | Self::Smooth(_)
-            | Self::Explode(_) | Self::PointOffsets(_) => Vec3::splat(grid4d_geom::deformers::GUIDE_SIZE * 0.5),
+            | Self::Explode(_) | Self::PointOffsets(_) | Self::Skin(_) => Vec3::splat(grid4d_geom::deformers::GUIDE_SIZE * 0.5),
             // Its marker, and the inline shapes drawn round it.
             Self::PlainEffector { ref fields, .. }
             | Self::RandomEffector { ref fields, .. }

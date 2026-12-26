@@ -974,6 +974,8 @@ pub struct EditorState {
     pub weight: grid4d_geom::sculpt::WeightPaint,
     pub brushes: crate::brushes::BrushBank,
     pub bake: crate::baking::Bake,
+    /// Character ▸ Bind to Joints…: its options and the weights being found.
+    pub binding: crate::binding::Binding,
     pub selection_settings: SelectionSettings,
     pub transform_settings: TransformSettings,
     /// The Joint tool's options.
@@ -1128,6 +1130,7 @@ impl Default for EditorState {
             paint_weights: false,
             weight: Default::default(),
             bake: Default::default(),
+            binding: Default::default(),
             brushes: Default::default(),
             selection_settings: SelectionSettings::default(),
             transform_settings: TransformSettings::default(),

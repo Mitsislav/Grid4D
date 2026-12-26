@@ -5,8 +5,8 @@
 //! adjacency ([`Topology`]), ray casting ([`Bvh`]) and component selections
 //! ([`ComponentSet`], [`selection::convert`]), modelling operations ([`ops`]) and
 //! Catmull-Clark subdivision ([`subdivision`]), texture coordinates ([`uv`]),
-//! mesh booleans with exact predicates ([`boolean`]) and the arithmetic of
-//! skeletons ([`joints`]).
+//! mesh booleans with exact predicates ([`boolean`]), the arithmetic of
+//! skeletons ([`joints`]) and the skins they carry ([`skin`], [`skin_weights`]).
 //!
 //! ## Architecture rule
 //!
@@ -48,8 +48,11 @@ pub mod primitives;
 pub mod reduce;
 pub mod sculpt;
 pub mod selection;
+pub mod skin;
+pub mod skin_weights;
 pub mod soft;
 pub mod spacing;
+mod sparse;
 pub mod spline;
 pub mod spline_boolean;
 pub mod subdivision;
@@ -65,7 +68,7 @@ mod shapes;
 pub use bitset::BitSet;
 pub use bvh::{Bvh, BvhNode, BvhSplit, RayHit};
 pub use mesh::{MeshError, PolyMesh};
-pub use normals::{Smoothing, split_hard_edges};
+pub use normals::{CornerNormals, FaceVectors, PointFaces, Smoothing, split_hard_edges};
 pub use selection::{Component, ComponentSet};
 pub use topology::Topology;
 pub use triangulate::{TriMesh, Triangulator, triangulate_outlines};

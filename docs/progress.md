@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 22 — Characters (v1.8), started 2026-12-26 |
 | Last release | 1.7.0, tag `v1.7.0` (2026-12-26): all checks passed, packages built for Windows, macOS and Linux and sent to itch.io |
-| Current step | 22.2 — joints, the Joint tool, Align and Mirror, the Character menu. R12 and R13 remain open |
-| Next implementation | 22.3, the skin that follows the joints ([spec](reference/deformer-skin.md)) |
-| Tests | 1396 workspace tests passed, 75 ignored. Of the ignored checks, the manual's picture of joints ran for 22.2, the measurement of a changing mesh for 22.1; those with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
+| Current step | 22.3 — Bind to Joints, automatic weights, the Skin deformer; meshes that move are drawn three times as fast. R12 and R13 remain open |
+| Next implementation | 22.4, painting weights ([plan](IMPLEMENTATION_PLAN.md#phase-22--characters-v18)) |
+| Tests | 1440 workspace tests passed, 79 ignored. Of the ignored checks, the manual's picture of the skin, the measurement of a changing mesh, reused buffers and a bound mesh on both graphics cards ran for 22.3; the others with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
 
 ---
 
@@ -4745,6 +4745,46 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   documents' links.
 - **Not checked:** skeletons of real characters, made by an artist; Ctrl+click in the
   real window (the tests send it to the interface itself); macOS and Linux.
+
+**22.3 — Skin: meshes that follow their joints (2026-12-27)**
+
+- **Built:** *Character ▸ Bind to Joints…* finds how much each joint moves each point,
+  puts it into a **Weights** tag and bends the mesh with a **Skin** deformer. Two
+  methods: *Linear*, as in games and glTF, and *Volume*, which keeps a twisted arm
+  round. The tag's page lists the joints and has *Set Bind Pose*, *Go to Bind Pose*
+  and *Calculate…*. Bound meshes can still be modelled, painted and sculpted. Manual:
+  [24.4](manual.md#244-binding-a-mesh).
+- **Weights spread over the surface, not through the air.** Two legs side by side do not
+  pull on each other. Every bone warms the skin it can reach without leaving the
+  body, and the skin passes the warmth on. For 60 joints it takes 0.4 s with 50 000
+  polygons and about 2 s with 200 000, beside the window and with *Cancel*.
+- **A mesh that moves keeps its triangles on the graphics card** (D84). Before, a shape that
+  changed was cut into triangles and sent from nothing in every frame. Now it takes over the
+  buffers of the one before, and only its points and normals are written. A bound mesh of
+  50 000 polygons and 60 joints plays at 7 – 9 ms a frame (the target was 16.7), and one
+  under a Bend takes 8 ms instead of 27
+  ([numbers](performance.md#with-skins-step-223)).
+- **Problem: flat neighbours shared too much.** For bump maps, corners at one place with
+  one normal share a direction. Which ones do was remembered from the straight mesh, where two
+  faces of a flat ring lie in one plane; bent, they do not, and the light on them was off.
+  They are now told apart by the normals of the moment. A new test found it.
+- **Problem: the final picture would have been cut differently.** A bent quad is folded
+  along one of its diagonals, and which one used to depend on its shape. With the
+  viewport keeping the triangles of the straight mesh, the path tracer had to do the
+  same, or the two would show slightly different creases.
+- **Checked:** binding moves no point, whatever the places, turns and scales of mesh and
+  joints. A cylinder bends at its joint and its ends stay stiff; twisted a quarter turn it
+  keeps its radius with *Volume* and loses what the mathematics says with *Linear*. Two tubes
+  close together take no weight from each other's bone, and a mirrored figure gets mirrored
+  weights. Meshes with holes and loose parts end with weights or a message. Extrude, Inset,
+  Bevel, Loop Cut, Weld and Delete keep a mesh bound, and undoing them gives the same weights
+  back. A figure merged into its own document follows its own joints. The final render of a bent
+  leg is the same on the processor and on both graphics cards, and the shape is the
+  viewport's. Reused buffers draw the same pixels as new ones. Evaluating a skin that plays
+  allocates nothing per frame. In the real window: a leg bound from the menu and played.
+  All tests of the workspace, Clippy, rustfmt and the documents' links.
+- **Not checked:** the skeleton and skin of a real character, made by an artist; macOS and
+  Linux.
 
 ---
 

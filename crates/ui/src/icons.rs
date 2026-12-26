@@ -1050,6 +1050,22 @@ fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
             c.disc((0.5, 0.55), 0.06);
             c.fill_with(&[(0.1, 0.9), (0.9, 0.9), (0.9, 0.82), (0.1, 0.82)], soft);
         }
+        ObjectKindTag::Skin => {
+            // A bent limb around its two bones.
+            let outline = [
+                (0.1, 0.36),
+                (0.52, 0.36),
+                (0.7, 0.1),
+                (0.94, 0.24),
+                (0.66, 0.68),
+                (0.1, 0.68),
+            ];
+            c.fill_with(&outline, soft);
+            c.polyline(&outline, true);
+            c.line((0.2, 0.52), (0.56, 0.52));
+            c.line((0.56, 0.52), (0.78, 0.24));
+            c.disc((0.56, 0.52), 0.07);
+        }
         ObjectKindTag::Explode => {
             // Pieces flying out from a centre.
             for i in 0..6 {
@@ -1380,6 +1396,15 @@ fn paint_tag(c: &Canvas<'_>, kind: TagKind, soft: Color32) {
             );
             c.polyline(&[(0.15, 0.89), (0.85, 0.89)], false);
             c.disc((0.5, 0.16), 0.09);
+        }
+        TagKind::Weights => {
+            // Two joints and the point between them, tied to both.
+            c.line((0.18, 0.8), (0.5, 0.24));
+            c.line((0.82, 0.8), (0.5, 0.24));
+            c.disc((0.5, 0.24), 0.13);
+            c.circle((0.18, 0.8), 0.1);
+            c.circle((0.82, 0.8), 0.1);
+            c.fill_with(&[(0.34, 0.76), (0.66, 0.76), (0.66, 0.84), (0.34, 0.84)], soft);
         }
         TagKind::CloneSelection => {
             // Three small cubes in a row, the middle one picked (filled).

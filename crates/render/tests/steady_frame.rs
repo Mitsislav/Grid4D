@@ -109,8 +109,10 @@ fn scene(count: usize, animated: usize) -> (Document, NodeId) {
         rider.data.tracks.push(track(Param::PathPosition, 0.0, 3.0));
         doc.scene.insert(rider);
     }
-    // Ten limbs of twenty joints, each joint turning (step 22.2).
-    for _ in 0..10 {
+    // Ten limbs of twenty joints, each joint turning (step 22.2). The first
+    // carries a mesh, bent anew in every frame (step 22.3).
+    let mut limb = Vec::new();
+    for i in 0..10 {
         let mut above = None;
         for _ in 0..20 {
             let mut joint = Node::new("Joint", ObjectKind::Joint(grid4d_scene::Joint::default()));
@@ -120,8 +122,25 @@ fn scene(count: usize, animated: usize) -> (Document, NodeId) {
                 Some(above) => doc.scene.insert_child(above, joint).unwrap(),
                 None => doc.scene.insert(joint),
             });
+            limb.extend(above.filter(|_| i == 0));
         }
     }
+    let mesh = grid4d_geom::primitives::cylinder(5.0, 200.0, 16, 40);
+    let influences = limb.iter().enumerate().map(|(i, &joint)| {
+        let along = i as f32 * 10.0 - 100.0;
+        let weight = |p: &Vec3| (1.0 - (p.y - along).abs() / 20.0).max(0.0);
+        grid4d_scene::Influence {
+            object: Some(joint),
+            bind: glam::Mat4::IDENTITY,
+            weights: mesh.points().iter().map(weight).collect::<Vec<_>>().as_slice().into(),
+        }
+    });
+    let weights = grid4d_scene::Weights::new(influences.collect());
+    let mut bound = Node::new("Bound", ObjectKind::polygon(grid4d_scene::MeshHandle::new(mesh)));
+    bound.data.tags = vec![Tag::Weights(weights.into())];
+    let bound = doc.scene.insert(bound);
+    let skin = Node::new("Skin", grid4d_scene::ObjectKindTag::Skin.default_kind());
+    doc.scene.insert_child(bound, skin).unwrap();
     (doc, polygon)
 }
 

@@ -21,7 +21,7 @@ losing it.
 | 22.6 | The object kind `morph`, its entries and a track parameter per shape | None |
 | 22.7 | The document's table of motions, the tag that places clips | None |
 
-Only 22.1 is written so far. Each later step fixes its fields here and in
+22.1 – 22.3 are written so far. Each later step fixes its fields here and in
 [FILE_FORMAT.md](../FILE_FORMAT.md) when it lands. The version is frozen when
 Grid4D 1.8 is released; until then builds between releases may write files that
 1.8 does not read.

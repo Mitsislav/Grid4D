@@ -6,15 +6,16 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt as _;
 
 use grid4d_eval::{CurveHandle, MeshKey, Shading};
-use grid4d_scene::{MaterialId, MeshHandle, TextureId};
+use grid4d_geom::PolyMesh;
+use grid4d_scene::{MaterialId, MeshHandle, MeshId, TextureId};
 
 use crate::{
     DisplayStyle, FrameData, InstanceRaw, LightRaw, Vertex, ViewportTarget,
     components::{ComponentOverlay, EdgeInstance, FaceVertex, PointInstance},
     display::{Fill, bounding_box, curve_lines, edge_lines},
     effects::{ShadowMaps, ShadowUniform, Ssao, SsaoUniform, shadow_view},
-    frame::UvKey,
-    mesh::{TessellationScratch, tessellate},
+    frame::{Geometry, UvKey},
+    mesh::{Moving, TessellationScratch, tessellate},
     shaders,
     sky::{Background, SkyPass, SkyUniform},
     textures::{TexelFormat, TextureLevel, Textures},
@@ -188,6 +189,10 @@ struct GpuMesh {
     lines: Part,
     /// Last frame this mesh was drawn, for eviction.
     last_used: u64,
+    /// For a mesh whose points move: the one it was made from, and what the
+    /// two have in common. The next shape takes over these buffers.
+    rest: Option<MeshId>,
+    moving: Option<Box<Moving>>,
 }
 
 /// What a cached mesh is made of: a key's geometry with a Phong angle, as is or
@@ -293,7 +298,10 @@ pub struct ViewportRenderer {
     shadow_faces: u32,
     ssao_on: bool,
     meshes: HashMap<DrawKey, GpuMesh>,
-    sculpt: Option<grid4d_scene::MeshId>,
+    /// Cached meshes no batch of this frame draws, by the mesh their shape
+    /// was made from: the next shapes take them over.
+    spares: HashMap<DrawKey, Vec<DrawKey>>,
+    sculpt: Option<MeshId>,
     page_scratch: Vec<u32>,
     /// Reused while generating meshes for new keys.
     tessellation: TessellationScratch,
@@ -514,6 +522,7 @@ impl ViewportRenderer {
             meshes: HashMap::new(),
             sculpt: None,
             page_scratch: Vec::new(),
+            spares: HashMap::new(),
             tessellation: TessellationScratch::default(),
             vertex_scratch: Vec::new(),
             index_scratch: Vec::new(),
@@ -662,26 +671,18 @@ impl ViewportRenderer {
             self.instance_buffer = create_instance_buffer(device, self.instance_capacity);
         }
 
+        self.find_spares(frame);
         self.draws.clear();
         self.top_level = 0;
         let mut offset = 0usize;
-        let boxed = display.style == DisplayStyle::Box;
         let (faces, lines) = (self.fill != Fill::None, self.draw_lines);
         for (mesh_key, shading, geometry, instances) in frame.draw_batches() {
             let curve = matches!(mesh_key, MeshKey::Curve(_));
-            let sculpt = self.sculpt.is_some_and(|id| mesh_key == MeshKey::Polygon(id));
-            let key = DrawKey {
-                sculpt,
-                mesh: mesh_key,
-                shading,
-                // A curve is a curve in every style.
-                boxed: boxed && !curve && !sculpt,
-                uvs: if sculpt { UvKey::Own } else { geometry.uvs },
-                tangents: !sculpt && geometry.material.is_some_and(crate::frame::MaterialData::bends_normals),
-            };
+            let key = self.draw_key(display.style, mesh_key, shading, &geometry);
             let ready = if curve {
                 self.ensure_curve(device, key, geometry.curve)
             } else {
+                self.take_over(queue, key, geometry.mesh);
                 self.ensure_mesh(device, key, geometry.mesh, faces, lines)
             };
             if !ready {
@@ -725,6 +726,95 @@ impl ViewportRenderer {
         self.overlay.sync(device, queue, &frame.components);
     }
 
+    /// The cached mesh that draws `mesh` in this frame's style.
+    fn draw_key(&self, style: DisplayStyle, mesh: MeshKey, shading: Shading, geometry: &Geometry<'_>) -> DrawKey {
+        let curve = matches!(mesh, MeshKey::Curve(_));
+        let sculpt = self.sculpt.is_some_and(|id| mesh == MeshKey::Polygon(id));
+        DrawKey {
+            sculpt,
+            mesh,
+            shading,
+            // A curve is a curve in every style.
+            boxed: style == DisplayStyle::Box && !curve && !sculpt,
+            uvs: if sculpt { UvKey::Own } else { geometry.uvs },
+            tangents: !sculpt && geometry.material.is_some_and(crate::frame::MaterialData::bends_normals),
+        }
+    }
+
+    /// Lists the cached meshes this frame does not draw and a moved one may
+    /// take over ([`Self::take_over`]), by the mesh they were made from.
+    fn find_spares(&mut self, frame: &FrameData) {
+        for spares in self.spares.values_mut() {
+            spares.clear();
+        }
+        let moved = |geometry: &Geometry<'_>| geometry.mesh.is_some_and(|m| m.rest().is_some());
+        if !frame.draw_batches().any(|(_, _, geometry, _)| moved(&geometry)) {
+            self.spares.clear();
+            return;
+        }
+        let mut new = false;
+        for (mesh, shading, geometry, _) in frame.draw_batches() {
+            if moved(&geometry) {
+                let key = self.draw_key(frame.display.style, mesh, shading, &geometry);
+                match self.meshes.get_mut(&key) {
+                    Some(mesh) => mesh.last_used = self.frame,
+                    None => new = true,
+                }
+            }
+        }
+        if !new {
+            return;
+        }
+        for (&key, mesh) in &self.meshes {
+            if let Some(rest) = mesh.rest.filter(|_| mesh.last_used != self.frame) {
+                let of = DrawKey {
+                    mesh: MeshKey::Polygon(rest),
+                    ..key
+                };
+                self.spares.entry(of).or_default().push(key);
+            }
+        }
+    }
+
+    /// Gives `key`, a mesh not on the GPU yet, the buffers of an earlier shape
+    /// of the same mesh: its triangles and edges stay, its vertices are
+    /// written anew.
+    fn take_over(&mut self, queue: &wgpu::Queue, key: DrawKey, polygon: Option<&MeshHandle>) {
+        let Some((handle, rest)) = polygon.and_then(|handle| Some((handle, handle.rest()?))) else {
+            return;
+        };
+        if self.meshes.contains_key(&key) {
+            return;
+        }
+        let of = DrawKey {
+            mesh: MeshKey::Polygon(rest.id()),
+            ..key
+        };
+        let spare = self.spares.get_mut(&of).and_then(Vec::pop);
+        let Some(gpu) = spare.and_then(|spare| self.meshes.remove(&spare)) else {
+            return;
+        };
+        let mesh = handle.mesh();
+        if let (Part::Ready(part), Some(moving)) = (&gpu.faces, &gpu.moving) {
+            let projected = projected(key, mesh);
+            moving.vertices(
+                mesh,
+                key.shading.smoothing(),
+                projected.as_deref(),
+                key.tangents,
+                &mut self.tessellation,
+                &mut self.vertex_scratch,
+            );
+            queue.write_buffer(&part.vertices, 0, bytemuck::cast_slice(&self.vertex_scratch));
+        }
+        if let Part::Ready(part) = &gpu.lines {
+            self.line_scratch.clear();
+            self.line_scratch.extend(mesh.points().iter().map(|p| p.to_array()));
+            queue.write_buffer(&part.vertices, 0, bytemuck::cast_slice(&self.line_scratch));
+        }
+        self.meshes.insert(key, gpu);
+    }
+
     /// Makes sure a curve's lines are on the GPU (curves have no surface).
     /// `false` if there is nothing to draw.
     fn ensure_curve(&mut self, device: &wgpu::Device, key: DrawKey, curve: Option<&CurveHandle>) -> bool {
@@ -745,7 +835,7 @@ impl ViewportRenderer {
 
     /// During sculpting the surface uses its own UVs. Projected UVs and
     /// tangent frames depend on final positions and resume on tool exit.
-    pub fn set_sculpt_target(&mut self, mesh: Option<grid4d_scene::MeshId>) {
+    pub fn set_sculpt_target(&mut self, mesh: Option<MeshId>) {
         self.sculpt = mesh;
     }
 
@@ -758,7 +848,7 @@ impl ViewportRenderer {
         source: &MeshHandle,
         shading: Shading,
         surface: &grid4d_geom::sculpt::Surface,
-        adopt: Option<grid4d_scene::MeshId>,
+        adopt: Option<MeshId>,
     ) {
         let key = DrawKey {
             sculpt: true,
@@ -847,15 +937,37 @@ impl ViewportRenderer {
             };
             let cuboid = if key.boxed { bounding_box(source) } else { None };
             let geometry = if key.boxed { cuboid.as_ref() } else { Some(source) };
+            let rest = polygon.and_then(MeshHandle::rest).filter(|_| !key.boxed && !key.sculpt);
+            mesh.rest = rest.map(MeshHandle::id);
             if build_faces {
-                mesh.faces = match geometry {
-                    Some(geometry) => {
-                        // A projection's coordinates, one per corner.
-                        let projected = key
-                            .uvs
-                            .projection()
-                            .filter(|_| !key.boxed)
-                            .map(|(projection, matrix)| grid4d_geom::uv::project(projection, geometry, matrix));
+                mesh.faces = match (geometry, rest) {
+                    // Cut like the mesh it was made from, whatever its shape
+                    // now: the triangles then stay while it moves.
+                    (Some(geometry), Some(rest)) => {
+                        let (smoothing, scratch) = (key.shading.smoothing(), &mut self.tessellation);
+                        let uvs = projected(key, rest.mesh());
+                        let moving = Moving::new(
+                            rest.mesh(),
+                            smoothing,
+                            uvs.as_deref(),
+                            key.tangents,
+                            scratch,
+                            &mut self.index_scratch,
+                        );
+                        let uvs = projected(key, geometry);
+                        moving.vertices(
+                            geometry,
+                            smoothing,
+                            uvs.as_deref(),
+                            key.tangents,
+                            scratch,
+                            &mut self.vertex_scratch,
+                        );
+                        mesh.moving = Some(Box::new(moving));
+                        upload(device, "grid4d.mesh", &self.vertex_scratch, &self.index_scratch)
+                    }
+                    (Some(geometry), None) => {
+                        let projected = projected(key, geometry);
                         tessellate(
                             geometry,
                             key.shading.smoothing(),
@@ -867,7 +979,7 @@ impl ViewportRenderer {
                         );
                         upload(device, "grid4d.mesh", &self.vertex_scratch, &self.index_scratch)
                     }
-                    None => Part::Empty,
+                    (None, _) => Part::Empty,
                 };
             }
             if build_lines {
@@ -1097,6 +1209,13 @@ impl ViewportRenderer {
     pub fn retain_textures(&mut self, keep: impl Fn(TextureId) -> bool) {
         self.textures.retain(keep);
     }
+}
+
+/// The coordinates of `key`'s projection, one per corner of `mesh`; `None`
+/// for a mesh with its own.
+fn projected(key: DrawKey, mesh: &PolyMesh) -> Option<Vec<glam::Vec2>> {
+    let (projection, matrix) = key.uvs.projection().filter(|_| !key.boxed)?;
+    Some(grid4d_geom::uv::project(projection, mesh, matrix))
 }
 
 /// Uploads vertices and indices (`label`: what they are); [`Part::Empty`] without
@@ -1371,6 +1490,8 @@ fn create_overlay_pipeline(
     })
 }
 
+#[cfg(test)]
+mod moved;
 #[cfg(test)]
 mod sculpt_budget;
 

@@ -21,6 +21,7 @@ use std::{
 };
 
 use egui_wgpu::wgpu;
+use glam::Vec3;
 use grid4d_eval::EvaluatedScene;
 use grid4d_io::Pixels;
 use grid4d_render::{FrameData, OrbitCamera, TexelFormat, TextureLevel, ViewportRenderer, ViewportTarget};
@@ -206,6 +207,61 @@ fn character(polygons: u32) -> Document {
     doc
 }
 
+/// The same mesh bound to 60 joints in six limbs, all turning, bent by a Skin:
+/// four joints a point where they mix (step 22.3).
+fn skinned(polygons: u32, method: grid4d_geom::skin::Method) -> Document {
+    use grid4d_geom::skin_weights::{Bone, Options, find};
+    use grid4d_scene::{
+        Axis, Curve, Influence, Joint, Key, Node, ObjectKind, ObjectKindTag, Param, Skin, Tag, Track, Weights,
+    };
+    let mut doc = Document::new("skinned");
+    let mesh = grid4d_geom::primitives::sphere(100.0, (polygons * 2).isqrt());
+    let (mut joints, mut bones) = (Vec::new(), Vec::new());
+    for way in [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z] {
+        let mut above = None;
+        for i in 0..10_u8 {
+            let mut joint = Node::new("Joint", ObjectKind::Joint(Joint::default()));
+            joint.data.transform.position = way * 9.5;
+            joint.data.tracks.push(Track {
+                param: Param::Rotation(Axis::X),
+                curve: Curve::from_keys([(0.0, -0.05), (45.0, 0.05), (90.0, -0.05)].map(|(f, v)| Key::new(f, v))),
+            });
+            let id = match above {
+                Some(above) => doc.scene.insert_child(above, joint).unwrap(),
+                None => doc.scene.insert(joint),
+            };
+            above = Some(id);
+            let from = way * 9.5 * f32::from(i + 1);
+            bones.push(Bone {
+                joint: u32::try_from(joints.len()).unwrap(),
+                from,
+                to: from + way * 9.0,
+            });
+            joints.push((id, glam::Mat4::from_translation(-from)));
+        }
+    }
+    let started = Instant::now();
+    let weights = find(&mesh, &bones, joints.len(), &Options::default(), &|_| true).unwrap();
+    println!(
+        "{} points, {} joints: weights in {:.2?}",
+        mesh.point_count(),
+        joints.len(),
+        started.elapsed()
+    );
+    let influences = joints.iter().zip(weights).map(|(&(joint, bind), weights)| Influence {
+        object: Some(joint),
+        bind,
+        weights,
+    });
+    let mut body = Node::new("Body", ObjectKind::polygon(grid4d_scene::MeshHandle::new(mesh)));
+    body.data.tags = vec![Tag::Weights(Weights::new(influences.collect()).into())];
+    let body = doc.scene.insert(body);
+    let mut skin = Node::new("Skin", ObjectKindTag::Skin.default_kind());
+    skin.data.kind = ObjectKind::Skin(Skin { method });
+    doc.scene.insert_child(body, skin).unwrap();
+    doc
+}
+
 /// What a character's surface costs while it plays (Phase 22).
 #[test]
 #[ignore = "a measurement on the GPU; run by hand in release"]
@@ -213,6 +269,14 @@ fn a_character_that_changes_shape() {
     for polygons in [10_000, 50_000, 200_000] {
         let (mean, worst) = measure_document(&format!("{polygons} polygons"), character(polygons), || {});
         println!("  mean {mean:.2?}, worst {worst:.2?}");
+        for method in grid4d_geom::skin::Method::ALL {
+            let doc = skinned(polygons, method);
+            let (mean, worst) = measure_document(&format!("{polygons} polygons, {method:?}"), doc, || {});
+            println!("  mean {mean:.2?}, worst {worst:.2?}");
+            if polygons <= 50_000 {
+                assert!(mean < Duration::from_micros(16_667), "{method:?}: {mean:.2?}");
+            }
+        }
     }
 }
 

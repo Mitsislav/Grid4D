@@ -247,6 +247,8 @@ impl LightRaw {
 
 /// Batches unused for this many frames are dropped (their shape is gone).
 const BATCH_TTL_FRAMES: u64 = 240;
+/// At most this many dropped batches leave their memory to new ones.
+const MAX_SPARE_INSTANCES: usize = 64;
 
 /// The instances drawn with one mesh this frame.
 #[derive(Debug)]
@@ -394,6 +396,8 @@ pub struct FrameData {
     /// One batch per mesh key seen recently; emptied (capacity kept) every frame.
     batches: Vec<Batch>,
     batch_index: HashMap<BatchKey, usize>,
+    /// The memory of dropped batches, for new ones.
+    spare_instances: Vec<Vec<InstanceRaw>>,
     /// Live paint snapshot, displayed without lighting or a material.
     pub paint: Option<(NodeId, PaintPreview)>,
     pub(crate) colours: Vec<[f32; 4]>,
@@ -438,6 +442,7 @@ impl FrameData {
             components: ComponentOverlay::default(),
             batches: Vec::with_capacity(16),
             batch_index: HashMap::with_capacity(16),
+            spare_instances: Vec::with_capacity(MAX_SPARE_INSTANCES),
             paint: None,
             colours: Vec::new(),
             colour_offsets: HashMap::new(),
@@ -694,12 +699,20 @@ impl FrameData {
     /// and polygon meshes not drawn this frame.
     fn drop_stale_batches(&mut self) {
         let frame = self.frame;
-        self.batches.retain(|b| {
-            if b.is_fleeting() {
+        let spare = &mut self.spare_instances;
+        self.batches.retain_mut(|b| {
+            let kept = if b.is_fleeting() {
                 b.last_used == frame
             } else {
                 b.last_used + BATCH_TTL_FRAMES > frame
+            };
+            // A mesh that changes its shape in every frame comes back as another
+            // batch in the next one.
+            if !kept && spare.len() < MAX_SPARE_INSTANCES {
+                b.instances.clear();
+                spare.push(std::mem::take(&mut b.instances));
             }
+            kept
         });
         self.batch_index.clear();
         for (slot, batch) in self.batches.iter().enumerate() {
@@ -762,7 +775,7 @@ impl FrameData {
     /// Adds `instance` to the batch of `key` (made the first time it is seen).
     fn push(&mut self, scene: &EvaluatedScene, key: BatchKey, material: Option<&MaterialData>, instance: InstanceRaw) {
         let frame = self.frame;
-        let batches = &mut self.batches;
+        let (batches, spare_instances) = (&mut self.batches, &mut self.spare_instances);
         let slot = *self.batch_index.entry(key).or_insert_with(|| {
             let (mesh_key, shading, uvs, _, level) = key;
             // A key's mesh never changes (an edited mesh has a new id), so the
@@ -783,7 +796,7 @@ impl FrameData {
                 level,
                 mesh,
                 curve,
-                instances: Vec::new(),
+                instances: spare_instances.pop().unwrap_or_default(),
                 last_used: frame,
             });
             batches.len() - 1

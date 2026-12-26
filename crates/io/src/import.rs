@@ -206,6 +206,7 @@ pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>
             }
             Tag::Material(tag) => tag.camera = tag.camera.and_then(&map),
             Tag::AlongPath(path) => path.spline = path.spline.and_then(&map),
+            Tag::Weights(weights) => *weights = weights.relinked(&map).into(),
             Tag::VertexMap(grid4d_scene::VertexMap {
                 source: grid4d_scene::MapSource::Fields(list),
                 ..
@@ -274,7 +275,8 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
                 | Tag::Target { up: Some(_), .. }
                 | Tag::AlongPath(grid4d_scene::AlongPath { spline: Some(_), .. })
                 | Tag::Material(MaterialTag { camera: Some(_), .. })
-        ) || matches!(t, Tag::VertexMap(grid4d_scene::VertexMap {
+        ) || matches!(t, Tag::Weights(w) if w.influences().iter().any(|i| i.object.is_some()))
+            || matches!(t, Tag::VertexMap(grid4d_scene::VertexMap {
             source: grid4d_scene::MapSource::Fields(list),
             ..
         }) if list.objects().next().is_some())

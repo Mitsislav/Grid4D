@@ -33,6 +33,7 @@ mod material_layer;
 mod overrides;
 mod sculpt;
 mod skeleton;
+mod skin;
 pub mod sky;
 mod text_clones;
 

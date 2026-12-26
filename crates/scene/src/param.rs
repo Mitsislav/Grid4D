@@ -456,6 +456,8 @@ impl ObjectKind {
             | Self::Join(_)
             | Self::SplineBoolean(_)
             | Self::Spline { .. }
+            // Its joints are animated.
+            | Self::Skin(_)
             // The lattice is edited, not keyed.
             | Self::Ffd { .. } => &[],
             Self::Wrap(_) => &[P::Radius, P::StartAngle, P::EndAngle, P::Amount],

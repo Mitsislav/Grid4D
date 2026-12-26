@@ -27,6 +27,7 @@ these entries:
 | `meshes/<n>.bin` | The mesh with index *n* (0, 1, 2, …) of `meshes`, little-endian binary, described below. One per mesh; meshes shared by several objects are stored once |
 | `simulation.bin` | The saved simulation frames, when `document.simulation_cache` is present |
 | `textures/<n>.<ext>` | The picture of texture *n* of `document.textures`, when it is embedded: the original file's bytes, unchanged; `<ext>` is the extension of its `embedded` name, lower case (`bin` when it has none or an unusual one) |
+| `weights/<n>.bin` | The weights of a `weights` tag (version 10), little-endian binary, described with the tag; tags with equal weights in memory share one |
 | `sound/0.<ext>` | The document's sound, when it is embedded (version 9): the original file's bytes, unchanged; `<ext>` as for a texture |
 
 Grid4D writes every entry with the zip format's earliest timestamp, so saving
@@ -109,6 +110,7 @@ The `kind` of an object, by its `type`:
 |--------|------------|
 | `null` | — |
 | `joint` | Version 10: `bone` (`filled`, `line` or `none`: how the bones to the joints below it are drawn; `filled` when absent), `thickness` (of a filled bone, 0 – 10 000; a tenth of the bone's length when absent) |
+| `skin` | Version 10: `method` (`linear` or `volume`: how the joints are mixed; `linear` when absent). A deformer |
 | `cube` | `size` (vector), `segments` ([x, y, z] integers) |
 | `sphere` | `radius`, `segments` |
 | `cylinder` | `radius`, `height`, `rotation_segments`, `height_segments` |
@@ -207,6 +209,7 @@ Each tag has a `type`:
 | `phong` | `angle_limit` (bool), `angle` |
 | `protection` | `position`, `scale`, `rotation` (bools) |
 | `target` | `target`, `up` (object indices; none), `pitch` (bool) |
+| `weights` | Version 10: `joints` (the objects that carry the mesh's points: `object` (index; absent: gone), `bind` (the X, Y and Z axes and the shift of the matrix from the mesh's space into the joint's when it was bound, [x, y, z] each), `points` (how many it carries)), `entry`: the number of its file `weights/<n>.bin`. On a polygon object |
 | `along_path` | Version 9: `spline` (object index; none), `position`, `offset` (shares of the path's length, 1 = 100 %; 0), `tangential` (true), `axis` (`plus_x`, `minus_x`, `plus_y`, `minus_y`, `plus_z`, `minus_z`), `up` (the same; `plus_y`) |
 | `material` | `material` (index into `materials`; none); version 4 adds, each left out at its default: `projection` (`uv` (default), `box`, `spherical`, `cylindrical`, `flat`, `camera`), `offset` ([u, v]; [0, 0]), `tiling` ([u, v]; [1, 1], a 0 reads as 1), `rotation` (radians; 0), `placement` (`position`, `rotation` (heading, pitch, bank in radians), `size` (full size, cm); none: fitted to the object's bounding box), `camera` (object index; none: the view's camera). An object may carry several Material tags, in order (each over the ones before) |
 | `vertex_map` | Version 7: `name`; `weights` (one per point, 0 – 1; absent: none yet, every weight 0) or, made by fields, `fields` (a field list). An object may carry several |
@@ -367,6 +370,7 @@ step by step, and this table lists it as it comes.
 |-------|----------|-------|
 | `version` | `10` | step 22.1 |
 | objects | the kind `joint` (*new*) | step 22.2 |
+| objects, tags | the kind `skin` and the tag `weights` with its entry `weights/<n>.bin` (both *new*) | step 22.3 |
 
 See the [version 10 specification](reference/app-format-v10.md).
 
@@ -439,6 +443,14 @@ level starting at 0. A null entry means all zero. An integer `n` indexes
 exactly one little-endian binary32 value per point in level order.
 Readers reject missing or truncated data, extra bytes, non-finite values
 and weights outside [0, 1]. The writer omits an all-zero list.
+
+`weights/<n>.bin` (version 10) holds the weights of a `weights` tag, joint
+after joint in the order of its `joints`: for each point that joint carries
+a little-endian u32 point number and a binary32 weight over 0 and up to 1.
+Its length must be exactly 8 bytes for each of the `points` added up, which
+is checked before anything is read. Weights outside [0, 1] make the file
+invalid; point numbers the mesh does not have are dropped. Points no joint
+names have the weight 0. A tag names at most 4096 joints.
 
 Step 19.7 adds the repeatable polygon tag
 `{"type":"vertex_colour","name":"Skin","entry":0}`. Each entry

@@ -17,6 +17,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (" · stopped", " · διακόπηκε"),
     (" · {0} frames", " · {0} καρέ"),
     ("(deleted)", "(διαγραμμένο)"),
+    ("(missing)", "(λείπει)"),
     ("+{0} more", "+{0} ακόμη"),
     ("0: no hole", "0: χωρίς τρύπα"),
     ("1 override", "1 παράκαμψη"),
@@ -73,6 +74,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "A layer of the deformed object's Vertex Map, by its name",
         "Ένα στρώμα από το Vertex Map του αντικειμένου που παραμορφώνεται, με το όνομά του",
+    ),
+    (
+        "A mesh can be bound to at most 4096 joints.",
+        "Ένα πλέγμα συνδέεται με 4096 αρθρώσεις το πολύ.",
     ),
     (
         "A movie holds the picture alone: save as OpenEXR or PNG to keep the passes.",
@@ -270,6 +275,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Add Sculpt Layer", "Προσθήκη στρώσης γλυπτικής"),
     ("Add Selected Objects", "Προσθήκη επιλεγμένων αντικειμένων"),
+    (
+        "Add Skin: meshes with a Weights tag follow their joints (Shift: under the selected object)",
+        "Προσθήκη Δέρματος: τα πλέγματα με ετικέτα Βάρη ακολουθούν τις αρθρώσεις τους (Shift: κάτω από το επιλεγμένο αντικείμενο)",
+    ),
     ("Add Sky", "Προσθήκη Ουρανού"),
     (
         "Add Smooth: evens out an object's points (Shift: under the selected object)",
@@ -457,6 +466,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("At 25%", "Στο 25%"),
     ("At 50%", "Στο 50%"),
     ("At 75%", "Στο 75%"),
+    (
+        "At most this many joints move a point; the smallest weights are dropped",
+        "Το πολύ τόσες αρθρώσεις μετακινούν ένα σημείο· τα μικρότερα βάρη παραλείπονται",
+    ),
     ("Attribute Manager", "Διαχείριση Ιδιοτήτων"),
     (
         "Attribute Manager / Coordinate Manager",
@@ -517,6 +530,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Bend", "Κάμψη"),
     ("Bends its parent's subtree", "Κάμπτει το υποδέντρο του γονέα του"),
+    (
+        "Bends the meshes with a Weights tag in its parent's subtree (Character › Bind to Joints…)",
+        "Λυγίζει τα πλέγματα με ετικέτα Βάρη στο υποδέντρο του γονέα του (Χαρακτήρας › Σύνδεση με αρθρώσεις…)",
+    ),
     ("Bevel", "Λοξοτόμηση"),
     ("Bevel (M~S)", "Λοξοτόμηση (M~S)"),
     ("Bevel tool", "Εργαλείο λοξοτόμησης"),
@@ -533,6 +550,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Λοξοτόμηση: σύρετε αριστερά/δεξιά για λοξοτόμηση της επιλογής · Εφαρμογή στη Διαχείριση Ιδιοτήτων · Esc ακυρώνει",
     ),
     ("Bezier", "Bezier"),
+    ("Bind to Joints", "Σύνδεση με αρθρώσεις"),
+    ("Bind to Joints…", "Σύνδεση με αρθρώσεις…"),
     ("Blade Rotation", "Περιστροφή λεπίδων"),
     ("Blades", "Λεπίδες"),
     ("Blend", "Ανάμειξη"),
@@ -588,6 +607,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("By Value", "Κατά τιμή"),
     ("Cache Memory", "Μνήμη αποθήκευσης"),
+    ("Calculate Weights", "Υπολογισμός βαρών"),
+    ("Calculate…", "Υπολογισμός…"),
     ("Camera", "Κάμερα"),
     ("Camera on Rails", "Κάμερα σε ράγες"),
     ("Cameras", "Κάμερες"),
@@ -1056,6 +1077,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Every point back to where the deformers before it put it",
         "Κάθε σημείο ξανά εκεί που το έβαλαν οι deformers πριν από αυτόν",
     ),
+    (
+        "Every point follows one joint: for stiff parts",
+        "Κάθε σημείο ακολουθεί μία άρθρωση: για άκαμπτα μέρη",
+    ),
     ("Exclude", "Εξαίρεση"),
     ("Exclusive", "Αποκλειστική"),
     ("Expand All", "Ανάπτυξη όλων"),
@@ -1127,6 +1152,11 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Final Picture", "Τελική εικόνα"),
     ("Final and Render View", "Τελική και Render View"),
     ("Find", "Εύρεση"),
+    ("Finding the weights…", "Εύρεση των βαρών…"),
+    (
+        "Finds the weights of these joints again",
+        "Βρίσκει ξανά τα βάρη αυτών των αρθρώσεων",
+    ),
     ("Finished", "Ολοκληρώθηκε"),
     ("Fit", "Προσαρμογή"),
     ("Fit Range to Sound", "Εύρος όσο ο ήχος"),
@@ -1218,6 +1248,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Glossy reflection straight from the lights",
         "Γυαλιστερή ανάκλαση κατευθείαν από τα φώτα",
     ),
+    ("Go to Bind Pose", "Μετάβαση στην πόζα σύνδεσης"),
     ("Go to End", "Μετάβαση στο τέλος"),
     ("Go to Next Frame (G)", "Επόμενο καρέ (G)"),
     ("Go to Next Key", "Επόμενο κλειδί"),
@@ -1418,6 +1449,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Joint Tool: Ctrl+click places a joint, or puts one into a bone · drag moves a joint · click selects · Esc cancels",
         "Εργαλείο Αρθρώσεων: Ctrl+κλικ τοποθετεί άρθρωση ή προσθέτει μία μέσα σε οστό · σύρσιμο μετακινεί άρθρωση · κλικ επιλέγει · Esc ακυρώνει",
     ),
+    ("Joints", "Αρθρώσεις"),
+    ("Joints per Point", "Αρθρώσεις ανά σημείο"),
     (
         "Jumps up with the value below and fades by the rate each second (effectors' lists)",
         "Ανεβαίνει μαζί με την τιμή από κάτω και σβήνει κατά τον ρυθμό κάθε δευτερόλεπτο (λίστες επιδραστών)",
@@ -1666,6 +1699,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Mesh", "Πλέγμα"),
     ("Metallic", "Μεταλλικότητα"),
     ("Metallic Texture", "Υφή μεταλλικότητας"),
+    ("Method", "Μέθοδος"),
     ("Metres", "Μέτρα"),
     ("Mid Level", "Μεσαίο επίπεδο"),
     (
@@ -1697,6 +1731,18 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Missing: {0}", "Λείπει: {0}"),
     ("Mitres", "Γωνίες"),
     ("Mix", "Ανάμειξη"),
+    (
+        "Mixed where bones meet: for skin and cloth",
+        "Αναμειγμένα εκεί που συναντιούνται τα οστά: για δέρμα και ύφασμα",
+    ),
+    (
+        "Mixes how the joints turn: a twisted arm stays round",
+        "Αναμειγνύει τις στροφές των αρθρώσεων: ένα στριμμένο χέρι μένει στρογγυλό",
+    ),
+    (
+        "Mixes where the joints put a point: as in games and glTF",
+        "Αναμειγνύει τις θέσεις όπου οι αρθρώσεις βάζουν ένα σημείο: όπως στα παιχνίδια και στο glTF",
+    ),
     ("Mode", "Λειτουργία"),
     ("Model", "Μοντέλο"),
     ("Model mode", "Λειτουργία μοντέλου"),
@@ -1759,6 +1805,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Name0000", "Όνομα0000"),
     ("Name_0000", "Όνομα_0000"),
     ("Natural", "Φυσική"),
+    ("Nearest Bone", "Πλησιέστερο οστό"),
     ("Nearest Point", "Πλησιέστερο σημείο"),
     (
         "Needs two children with surfaces: the first is shown as it is",
@@ -1776,6 +1823,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "New material (pointer over the Material Manager)",
         "Νέο υλικό (δείκτης πάνω από τη Διαχείριση Υλικών)",
+    ),
+    (
+        "New weights for the joints this mesh is bound to, as they were then",
+        "Νέα βάρη για τις αρθρώσεις με τις οποίες έχει συνδεθεί το πλέγμα, όπως ήταν τότε",
     ),
     ("Next Frame", "Επόμενο καρέ"),
     (
@@ -1921,6 +1972,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Only a polygon object keeps UVs: make it editable first",
         "Μόνο ένα πολυγωνικό αντικείμενο κρατά UV: κάντε το πρώτα επεξεργάσιμο",
+    ),
+    (
+        "Only lists the joints: the points stay with the mesh",
+        "Καταγράφει μόνο τις αρθρώσεις: τα σημεία μένουν με το πλέγμα",
     ),
     (
         "Only points inside the box move",
@@ -2163,6 +2218,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Put the current layout back as it was",
         "Επαναφορά της τρέχουσας διάταξης όπως ήταν",
+    ),
+    (
+        "Puts the joints back where they were when the mesh was bound",
+        "Επαναφέρει τις αρθρώσεις εκεί που ήταν όταν συνδέθηκε το πλέγμα",
     ),
     ("Quantize", "Κβάντωση"),
     ("Quick Shading", "Γρήγορη σκίαση"),
@@ -2593,6 +2652,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Select objects first", "Επιλέξτε πρώτα αντικείμενα"),
     (
+        "Select one or more meshes and at least one joint.",
+        "Επιλέξτε ένα ή περισσότερα πλέγματα και τουλάχιστον μία άρθρωση.",
+    ),
+    (
         "Select the field object to change its shape",
         "Επιλέξτε το αντικείμενο πεδίου για να αλλάξετε το σχήμα του",
     ),
@@ -2612,6 +2675,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Selected Objects Only", "Μόνο επιλεγμένα αντικείμενα"),
     ("Selected Only", "Μόνο τα επιλεγμένα"),
     ("Selection to Mask", "Επιλογή σε μάσκα"),
+    ("Set Bind Pose", "Ορισμός πόζας σύνδεσης"),
     ("Set First Point", "Ορισμός πρώτου σημείου"),
     ("Set Interpolation", "Ορισμός παρεμβολής"),
     ("Set Key", "Ορισμός κλειδιού"),
@@ -2704,6 +2768,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Size+", "Μέγεθος+"),
     ("Skeleton — planned", "Σκελετός — προγραμματίζεται"),
+    ("Skin", "Δέρμα"),
     ("Sky", "Ουρανός"),
     ("Slide", "Ολίσθηση"),
     (
@@ -2977,6 +3042,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Η κάρτα γραφικών σταμάτησε να λειτουργεί στη διάρκεια μιας απόδοσης. Ο επεξεργαστής αποδίδει ξανά το frame και συνεχίζει με τα υπόλοιπα, οπότε δεν χάνεται τίποτα.",
     ),
     (
+        "The joints' present places become those the mesh was bound in: it shows its own shape again",
+        "Οι τωρινές θέσεις των αρθρώσεων γίνονται εκείνες όπου συνδέθηκε το πλέγμα: δείχνει ξανά το δικό του σχήμα",
+    ),
+    (
         "The key light's shadow (Gouraud Shading): the first light whose Shadow is not None",
         "Η σκιά του κύριου φωτός (σκίαση Gouraud): το πρώτο φως με Σκιά διαφορετική από Καμία",
     ),
@@ -2998,6 +3067,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "The mesh cannot be subdivided further: the next level would be too large",
         "Το πλέγμα δεν υποδιαιρείται άλλο: το επόμενο επίπεδο θα ήταν πολύ μεγάλο",
+    ),
+    (
+        "The mesh changed meanwhile. Start again.",
+        "Το πλέγμα άλλαξε στο μεταξύ. Ξεκινήστε ξανά.",
     ),
     (
         "The most a pixel gets: noisy pixels get up to this many",
@@ -3053,6 +3126,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Το αντικείμενο γλυπτικής άλλαξε. Ξεκινήστε νέο ψήσιμο.",
     ),
     (
+        "The selected meshes bend with the selected joints and those below them",
+        "Τα επιλεγμένα πλέγματα λυγίζουν με τις επιλεγμένες αρθρώσεις και όσες είναι κάτω από αυτές",
+    ),
+    (
         "The selected objects are not animated: record keys with F9",
         "Τα επιλεγμένα αντικείμενα δεν έχουν κίνηση: καταγράψτε κλειδιά με F9",
     ),
@@ -3072,6 +3149,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "The tag has no level above the base mesh",
         "Η ετικέτα δεν έχει επίπεδο πάνω από το βασικό πλέγμα",
+    ),
+    (
+        "The tag names no joint that is still in the scene.",
+        "Η ετικέτα δεν αναφέρει καμία άρθρωση που υπάρχει ακόμη στη σκηνή.",
     ),
     (
         "The take renders show; Current: the active one",
@@ -3107,6 +3188,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "The viewport shows the base colour, roughness, metallic and emission; textures, opacity, transmission and the coat follow in the next steps of Grid4D 1.1.",
         "Η προβολή δείχνει το βασικό χρώμα, την τραχύτητα, τη μεταλλικότητα και την εκπομπή· οι υφές, η αδιαφάνεια, η διαπερατότητα και το βερνίκι έρχονται στα επόμενα βήματα του Grid4D 1.1.",
     ),
+    ("The weights could not be found.", "Δεν ήταν δυνατό να βρεθούν τα βάρη."),
     ("Theme", "Θέμα"),
     (
         "Then click a selected point, or anywhere else for the centre",
@@ -3339,6 +3421,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Συγκόλληση: επιλέξτε σημεία, μετά κλικ σε ένα από αυτά (ή οπουδήποτε αλλού για το κέντρο τους)",
     ),
     (
+        "What each joint moves. A Skin on the mesh or above it bends it; without weights a point stays with its object",
+        "Τι μετακινεί κάθε άρθρωση. Ένα Δέρμα στο πλέγμα ή πιο πάνω το λυγίζει· χωρίς βάρη ένα σημείο μένει με το αντικείμενό του",
+    ),
+    (
         "What renders the final pictures and the Render View. Automatic: the graphics card when it can render the scene, else the processor. The picture is the same",
         "Με τι αποδίδονται οι τελικές εικόνες και η Προβολή απόδοσης. Αυτόματη: με την κάρτα γραφικών όταν μπορεί να αποδώσει τη σκηνή, αλλιώς με τον επεξεργαστή. Η εικόνα είναι η ίδια",
     ),
@@ -3503,6 +3589,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("{0} above the base mesh", "{0} πάνω από το βασικό πλέγμα"),
     ("{0} days ago", "πριν από {0} ημέρες"),
     ("{0} hours ago", "πριν από {0} ώρες"),
+    ("{0} joints", "{0} αρθρώσεις"),
+    ("{0} joints, {1} missing", "{0} αρθρώσεις, λείπουν {1}"),
     ("{0} keys selected", "{0} επιλεγμένα κλειδιά"),
     (
         "{0} keys selected · frames {1} to {2}",
@@ -3515,6 +3603,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("{0} of {1}", "{0} του {1}"),
     ("{0} of {1} frames saved", "αποθηκεύτηκαν {0} από {1} frames"),
     ("{0} overrides", "{0} παρακάμψεις"),
+    ("{0} points", "{0} σημεία"),
     ("{0} points, {1} above 0", "{0} σημεία, {1} πάνω από 0"),
     ("{0} s · {1} frames", "{0} s · {1} καρέ"),
     ("{0} selected", "{0} επιλεγμένοι"),
