@@ -737,9 +737,9 @@ fn walk_to_nearest(origin: vec3<f32>, dir: vec3<f32>, best: ptr<function, Found>
     return Found(FAR, NONE, NONE);
 }
 
-// The nearest triangle the ray meets where it is not cut out.
-fn closest(origin: vec3<f32>, dir: vec3<f32>) -> Found {
-    var best = Found(FAR, NONE, NONE);
+// The nearest triangle the ray meets up to `reach`, where it is not cut out.
+fn closest(origin: vec3<f32>, dir: vec3<f32>, reach: f32) -> Found {
+    var best = Found(reach, NONE, NONE);
     walk_begins();
     loop {
         let asked = walk_to_nearest(origin, dir, &best);
@@ -1257,10 +1257,10 @@ struct Hit {
     shown: Shown,
 }
 
-// The nearest surface the ray meets.
-fn intersect(origin: vec3<f32>, dir: vec3<f32>) -> Hit {
+// The nearest surface the ray meets up to `reach`.
+fn intersect(origin: vec3<f32>, dir: vec3<f32>, reach: f32) -> Hit {
     var hit: Hit;
-    let found = closest(origin, dir);
+    let found = closest(origin, dir, reach);
     hit.triangle = found.triangle;
     if found.triangle == NONE {
         return hit;
@@ -2386,6 +2386,7 @@ fn step(path: ptr<function, Path>) -> u32 {
     let dir = (*path).dir;
     let inside = SCATTERING && walk.steps > 0u;
     var flight = 0.0;
+    var within = FAR;
     var chance = vec3<f32>(0.0);
     if inside {
         // How far the light gets, drawn with one colour's distance, as often
@@ -2403,8 +2404,12 @@ fn step(path: ptr<function, Path>) -> u32 {
             extinction = walk.extinction.y;
         }
         flight = -log(max(1.0 - random(), 1e-12)) / extinction;
+        // Only what lies within the flight matters, and flights are short: the
+        // rest of the scene is not searched. The margin covers the rounding of
+        // `reach` below.
+        within = flight * 1.0001 + offset_at((*path).origin);
     }
-    let hit = intersect((*path).origin, dir);
+    let hit = intersect((*path).origin, dir, within);
     var reach = FAR;
     if hit.triangle != NONE {
         reach = length(hit.position - (*path).origin);

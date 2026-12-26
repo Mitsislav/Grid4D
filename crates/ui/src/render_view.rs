@@ -714,12 +714,14 @@ impl Worker {
             // One that takes over does not show less than there was.
             if progressive.samples() >= shown {
                 shown = progressive.samples();
-                let mut image = progressive.image();
-                if let Denoising::Live(strength) = denoising
-                    && shown >= 4
-                {
-                    grid4d_raytrace::denoise(&mut image, strength);
-                }
+                let image = match denoising {
+                    Denoising::Live(strength) if shown >= 4 => {
+                        let mut image = progressive.image();
+                        grid4d_raytrace::denoise(&mut image, strength);
+                        image
+                    }
+                    _ => progressive.preview(),
+                };
                 if !self.show(&image, shown, [width, height]) {
                     return RunEnd::Gone;
                 }

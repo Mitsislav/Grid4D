@@ -181,6 +181,10 @@ takes a random walk inside and leaves somewhere else.
   and out. So a pixel whose path is inside wax and its neighbour's, still on the
   floor, go on side by side, and the walk needs no second copy of the way
   through the hierarchy.
+- **A ray inside looks only as far as its step** (21.7). Steps are short, a few
+  millimetres in wax, so most of the scene need not be searched. Before, each of
+  up to 256 rays looked for what lay behind the object too. The processor does the
+  same.
 - **Where the light leaves** the object it is lit like a white matte surface,
   by the same code as every other surface.
 - **What the material needs for it** (how much goes inside, the colour, the
@@ -315,6 +319,13 @@ makes the `Image`, its passes and the denoiser's data.
 - **One shader** follows a path from the camera to its end. Beginning the
   next sample inside the same loop was measured and is no faster. Splitting
   the work into queues by kind (a wavefront) is not done: see D68.
+- **Leaves cut out by a picture** (measured again in 21.7) stop the walk at every
+  triangle met, to ask the picture. With an experiment that knew the leaves'
+  outline by calculation the courtyard took 480 instead of 660 ms: the most that
+  a table of known parts could gain. It is not built (D68).
+- **Triangles that move** are read at two moments and blended, twice as many reads
+  as one that rests. Reading them in another order was tried in 21.7 and is no
+  faster.
 - **From one start to the next** (21.6): the built scene shares its triangles,
   their hierarchy and the corners' data with the one before when they are made
   from the same (`shape.rs`). Packing says which tables the card already has, and

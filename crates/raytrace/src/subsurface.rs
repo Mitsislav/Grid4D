@@ -86,7 +86,11 @@ pub(crate) fn walk(
             2
         };
         let flight = -(1.0 - rng.next_f32()).max(1e-12).ln() / medium.sigma_t[channel];
-        let hit = scene.intersect(position, direction, time);
+        // Only what lies within the flight matters, and flights are short: the
+        // rest of the scene is not searched. The margin covers the rounding of
+        // `reach` below.
+        let within = flight * 1.0001 + crate::trace::offset(position);
+        let hit = scene.intersect_within(position, direction, time, within);
         let reach = hit
             .as_ref()
             .map_or(f32::INFINITY, |hit| (hit.position - position).length());

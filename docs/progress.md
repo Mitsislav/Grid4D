@@ -12,11 +12,11 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 21 — GPU rendering (v1.7), from 2026-12-24 |
+| Current phase | 21 — GPU rendering (v1.7), finished 2026-12-26; its release is prepared |
 | Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
-| Current step | 21.6 — the interactive Render View renders on the graphics card, and a change costs only what it touches. R12 and R13 remain open |
-| Next implementation | 21.7 — the manual's chapter, an acceptance test, the budget measured again, release 1.7 |
-| Tests | 1356 workspace tests passed, 70 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.6 on two cards through Vulkan, those of the Render View and of final renders in the program on one. Clippy, rustfmt and the documents' links clean. |
+| Current step | 21.7 — the manual's steps, an acceptance test, the measurements repeated, wax and the denoiser faster, version 1.7.0. R12 and R13 remain open |
+| Next implementation | Phase 22, characters (v1.8): first its plan in steps |
+| Tests | 1360 workspace tests passed, 73 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.7 on two cards through Vulkan, those in the program and the acceptance test on one. Clippy, rustfmt, `cargo deny` and the documents' links clean. |
 
 ---
 
@@ -4639,6 +4639,51 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
 - **Not checked:** dragging in the real window (the tests send the changes without it),
   DirectX 12 (the shader did not change), macOS, Linux on a real card and Intel
   cards.
+
+**21.7 — Acceptance, measurements and version 1.7.0 (2026-12-26)**
+
+- **Built:** the manual's section on the graphics card has steps to try, what
+  each kind of scene gains and what helps when the processor renders instead. An
+  [acceptance test](../crates/ui/tests/acceptance_21.rs) opens the *Animated
+  Title*, saves it and renders its movie with the processor and with the card.
+- **Problem: the movie was only 1.7 times as fast** in the first, short run of
+  that test, and three times was the goal. The card needed 0.5 s for a frame's
+  samples; the processor then took 1 s to denoise it and 0.4 s for the pictures shown
+  on the way. Three things made it faster, for renders on the processor too:
+  the denoiser weighs each neighbour once instead of twice and takes 0.22 s
+  instead of 0.8 s with the same result to the last bit; the pictures on the way are
+  made without the denoiser's data; both share their work between the threads.
+- **Wax** renders 1.7 times as fast on the card and 1.2 times on the processor. A
+  ray inside a wax object looked for the next surface as far as the end of the
+  scene; it now looks as far as its step goes.
+- **Problem: that change made the processor 5 % slower** in scenes without wax,
+  because every ray was asked how far it looks. Rays inside have their own
+  function now, and the processor is as fast as in 1.6 with the same pictures, byte
+  for byte.
+- **Foliage and moving things** were looked at again and left as they are
+  ([measurements](performance.md#grid4d-17-step-217)): what could be gained
+  is not worth what it costs (D68).
+- **The viewport beside a render** has a test of its own in the repository. The number
+  of 21.6 came from a trial program, for the Render View only. With 10 000 objects
+  the viewport draws 34 frames a second beside a final render on the same card.
+- **Seen in the manual's picture:** while a render ran, the bottom line of the Picture
+  Viewer was cut off before the name of the card. How the samples were spent now
+  comes with the finished picture.
+- **Trouble with measuring:** times rose by half in the middle of the work; other
+  programs were busy. Measurements were repeated once the machine was quiet, and
+  versions compared by taking turns.
+- **Checked:** the acceptance test with 40 frames of the movie: 5.0 times as fast as
+  the processor, at most 0.004 % of the pixels off. All twenty comparisons on an
+  NVIDIA and an AMD card through Vulkan with the final code: at most 0.10 % off.
+  Four scenes rendered by the processor of 1.6 and of 1.7: the same bytes. A card
+  that fails half-way, and four checks with the real card in the program. All tests of
+  the workspace, Clippy, rustfmt, `cargo deny`, the licence list and the documents'
+  links.
+- **Not the same as in 1.6 on purpose:** final renders with Adaptive take fewer
+  samples since the correction of 21.2.
+- **Not checked:** all 120 frames of the movie in one go, DirectX 12 with the
+  changed shader, macOS, Linux on a real card and Intel cards, and the packages, which
+  the release workflow builds from the tag.
 
 ---
 

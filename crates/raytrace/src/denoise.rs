@@ -11,7 +11,7 @@
 use glam::Vec3;
 use rayon::prelude::*;
 
-use crate::{Image, PassLayer};
+use crate::{Image, PassLayer, image::ROW};
 
 /// Rounds of the filter; the holes between taps double each round
 /// (1, 2, 4, 8, 16 pixels).
@@ -30,6 +30,8 @@ const LUMINANCE_SIGMA: f32 = 4.0;
 const ALBEDO_FLOOR: f32 = 0.02;
 /// Depth of pixels that met nothing.
 const NOTHING: f32 = f32::MAX;
+/// Powers of e below this are zero in an `f32`.
+const VANISHES: f32 = -104.0;
 
 /// What the render saw first in each pixel, for the denoiser: averaged
 /// over the samples that met a surface.
@@ -76,76 +78,78 @@ pub fn denoise(image: &mut Image, strength: f32) -> bool {
     // Colours are premultiplied by coverage: an edge pixel half over the
     // background holds half its surface's light. Divided by its coverage
     // too, it filters like its neighbours and keeps its soft edge.
-    let divisor: Vec<Vec3> = (0..count)
-        .map(|i| {
-            let a = vec3(&guides.albedo, i);
-            let colour = Vec3::select(a.cmplt(Vec3::splat(ALBEDO_FLOOR)), Vec3::ONE, a);
-            let coverage = image.pixels.get(i).map_or(1.0, |p| p[3]);
-            if coverage > 0.0 { colour * coverage } else { colour }
-        })
-        .collect();
+    let divisor: Vec<Vec3> = each(count, |i| {
+        let a = vec3(&guides.albedo, i);
+        let colour = Vec3::select(a.cmplt(Vec3::splat(ALBEDO_FLOOR)), Vec3::ONE, a);
+        let coverage = image.pixels.get(i).map_or(1.0, |p| p[3]);
+        if coverage > 0.0 { colour * coverage } else { colour }
+    });
     let mut layers: Vec<Vec<Vec3>> = Vec::new();
-    layers.push(
-        image
-            .pixels
-            .iter()
-            .zip(&divisor)
-            .map(|(p, d)| Vec3::new(p[0], p[1], p[2]) / *d)
-            .collect(),
-    );
+    layers.push(each(count, |i| {
+        let p = image.pixels[i];
+        Vec3::new(p[0], p[1], p[2]) / divisor[i]
+    }));
     let passes: Vec<usize> = (0..image.passes.len())
         .filter(|&i| filtered(&image.passes[i]))
         .collect();
     for &index in &passes {
         let values = &image.passes[index].values;
-        layers.push((0..count).map(|i| vec3(values, i) / divisor[i]).collect());
+        layers.push(each(count, |i| vec3(values, i) / divisor[i]));
     }
     // The noise in the same units as the light filtered: divided by the
     // surface colour and coverage too (squared, for a variance).
-    let demodulated: Vec<f32> = guides
-        .variance
-        .iter()
-        .zip(&divisor)
-        .map(|(v, d)| v / luminance(*d).max(ALBEDO_FLOOR).powi(2))
-        .collect();
+    let demodulated: Vec<f32> = each(count, |i| {
+        let v = guides.variance.get(i).copied().unwrap_or(0.0);
+        v / luminance(divisor[i]).max(ALBEDO_FLOOR).powi(2)
+    });
     let mut variance = prefiltered(&demodulated, w, h);
     let gradient = depth_gradient(&guides.depth, w, h);
+    let mut seen: Vec<Seen> = each(count, |i| Seen {
+        // Averaged normals may be short (a thin surface seen from both
+        // sides in one pixel): only their directions are compared, and a
+        // pixel with none is like any other.
+        normal: vec3(&guides.normal, i).normalize_or_zero(),
+        depth: guides.depth[i],
+        albedo: vec3(&guides.albedo, i),
+        light: 0.0,
+    });
     let mut next: Vec<Vec<Vec3>> = layers.iter().map(|l| vec![Vec3::ZERO; l.len()]).collect();
     let mut next_variance = vec![0.0; count];
     for round in 0..ROUNDS {
-        let step = 1usize << round;
+        let light = &layers[0];
+        seen.par_iter_mut()
+            .zip(light)
+            .with_min_len(ROW)
+            .for_each(|(seen, &light)| seen.light = luminance(light));
         let filter = Round {
-            guides,
+            seen: &seen,
             gradient: &gradient,
-            light: &layers[0],
             variance: &variance,
+            layers: &layers,
             w,
             h,
-            step,
+            taps: taps(1 << round),
         };
-        // Pixel by pixel, rows in parallel: the weights once, applied to
-        // every layer.
-        next_variance.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-            for (x, v) in row.iter_mut().enumerate() {
-                *v = filter.variance_at(x, y);
-            }
-        });
-        let outputs: Vec<&mut Vec<Vec3>> = next.iter_mut().collect();
-        let mut rows: Vec<Vec<&mut [Vec3]>> = (0..h).map(|_| Vec::with_capacity(layers.len())).collect();
-        for out in outputs {
-            for (y, chunk) in out.chunks_mut(w).enumerate() {
-                rows[y].push(chunk);
+        // Pixel by pixel, rows in parallel: the weights once, applied to the
+        // noise and to every layer.
+        let mut rows: Vec<Row<'_>> = next_variance
+            .chunks_mut(w)
+            .map(|variance| Row {
+                variance,
+                layers: Vec::with_capacity(layers.len()),
+            })
+            .collect();
+        for out in &mut next {
+            for (row, chunk) in rows.iter_mut().zip(out.chunks_mut(w)) {
+                row.layers.push(chunk);
             }
         }
-        rows.par_iter_mut().enumerate().for_each(|(y, outs)| {
-            let mut sums = vec![Vec3::ZERO; layers.len()];
+        rows.par_iter_mut().enumerate().for_each(|(y, row)| {
             for x in 0..w {
-                filter.apply(x, y, &layers, &mut sums);
-                for (out, sum) in outs.iter_mut().zip(&sums) {
-                    out[x] = *sum;
-                }
+                filter.apply(x, y, row);
             }
         });
+        drop(rows);
         std::mem::swap(&mut layers, &mut next);
         std::mem::swap(&mut variance, &mut next_variance);
     }
@@ -154,25 +158,34 @@ pub fn denoise(image: &mut Image, strength: f32) -> bool {
         name: "Noisy".to_owned(),
         channels: vec!["R", "G", "B"],
         float: false,
-        values: image.pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect(),
+        values: image
+            .pixels
+            .par_iter()
+            .with_min_len(ROW)
+            .flat_map_iter(|p| [p[0], p[1], p[2]])
+            .collect(),
     };
     let mix = |noisy: Vec3, clean: Vec3| noisy.lerp(clean, strength);
-    for (i, pixel) in image.pixels.iter_mut().enumerate() {
+    let pixels = image.pixels.par_iter_mut().enumerate();
+    pixels.with_min_len(ROW).for_each(|(i, pixel)| {
         let clean = layers[0][i] * divisor[i];
         let out = mix(Vec3::new(pixel[0], pixel[1], pixel[2]), clean);
         (pixel[0], pixel[1], pixel[2]) = (out.x, out.y, out.z);
-    }
+    });
     for (k, &index) in passes.iter().enumerate() {
-        let values = &mut image.passes[index].values;
-        for i in 0..count {
-            let out = mix(vec3(values, i), layers[k + 1][i] * divisor[i]);
-            if let Some(v) = values.get_mut(i * 3..i * 3 + 3) {
-                v.copy_from_slice(&[out.x, out.y, out.z]);
-            }
-        }
+        let values = image.passes[index].values.par_chunks_exact_mut(3).enumerate();
+        values.take(count).with_min_len(ROW).for_each(|(i, v)| {
+            let out = mix(Vec3::new(v[0], v[1], v[2]), layers[k + 1][i] * divisor[i]);
+            v.copy_from_slice(&[out.x, out.y, out.z]);
+        });
     }
     image.passes.push(noisy);
     true
+}
+
+/// `value(i)` for every pixel, worked out in parallel.
+fn each<T: Send>(count: usize, value: impl Fn(usize) -> T + Send + Sync) -> Vec<T> {
+    (0..count).into_par_iter().with_min_len(ROW).map(value).collect()
 }
 
 /// Three floats of `values` at pixel `i` (zero past the end).
@@ -187,6 +200,7 @@ fn prefiltered(variance: &[f32], w: usize, h: usize) -> Vec<f32> {
     const WEIGHTS: [f32; 3] = [0.25, 0.5, 0.25];
     (0..w * h)
         .into_par_iter()
+        .with_min_len(ROW)
         .map(|i| {
             let (x, y) = (i % w, i / w);
             let (mut sum, mut total) = (0.0, 0.0);
@@ -212,6 +226,7 @@ fn prefiltered(variance: &[f32], w: usize, h: usize) -> Vec<f32> {
 fn depth_gradient(depth: &[f32], w: usize, h: usize) -> Vec<f32> {
     (0..w * h)
         .into_par_iter()
+        .with_min_len(ROW)
         .map(|i| {
             let (x, y) = (i % w, i / w);
             let z = depth[i];
@@ -232,16 +247,63 @@ fn depth_gradient(depth: &[f32], w: usize, h: usize) -> Vec<f32> {
         .collect()
 }
 
+/// What neighbours are compared by, together in memory.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// The normal's direction (zero: none).
+    normal: Vec3,
+    depth: f32,
+    albedo: Vec3,
+    /// The brightness of the light (divided by the surface colour) going into
+    /// this round.
+    light: f32,
+}
+
+/// A neighbour's place, from the pixel.
+#[derive(Clone, Copy, Default)]
+struct Tap {
+    across: isize,
+    down: isize,
+    /// The kernel's weight.
+    weight: f32,
+    distance: f32,
+}
+
+/// The kernel's 25 neighbours, `step` pixels apart.
+fn taps(step: u8) -> [Tap; 25] {
+    let mut taps = [Tap::default(); 25];
+    let places = [-2i8, -1, 0, 1, 2];
+    let rows = places.iter().zip(KERNEL);
+    let all = rows.flat_map(|(&j, ky)| places.iter().zip(KERNEL).map(move |(&i, kx)| (i, j, kx * ky)));
+    for (tap, (i, j, weight)) in taps.iter_mut().zip(all) {
+        let (across, down) = (i16::from(i) * i16::from(step), i16::from(j) * i16::from(step));
+        *tap = Tap {
+            across: isize::from(across),
+            down: isize::from(down),
+            weight,
+            distance: f32::from(across * across + down * down).sqrt(),
+        };
+    }
+    taps
+}
+
+/// A row of the picture coming out of a round.
+struct Row<'a> {
+    variance: &'a mut [f32],
+    layers: Vec<&'a mut [Vec3]>,
+}
+
 /// One round of the filter.
 struct Round<'a> {
-    guides: &'a Guides,
+    seen: &'a [Seen],
     gradient: &'a [f32],
-    /// The picture's light (divided by the surface colour) going in.
-    light: &'a [Vec3],
     variance: &'a [f32],
+    /// The picture's light (divided by the surface colour) and the filtered
+    /// passes', going in.
+    layers: &'a [Vec<Vec3>],
     w: usize,
     h: usize,
-    step: usize,
+    taps: [Tap; 25],
 }
 
 fn luminance(c: Vec3) -> f32 {
@@ -249,107 +311,87 @@ fn luminance(c: Vec3) -> f32 {
 }
 
 impl Round<'_> {
-    /// The neighbours of (`x`, `y`) this round, with the kernel's weight:
-    /// `step` pixels apart, inside the picture.
-    fn taps(&self, x: usize, y: usize) -> impl Iterator<Item = (usize, f32)> + '_ {
-        let step = isize::try_from(self.step).unwrap_or(1);
-        let (x, y) = (isize::try_from(x).unwrap_or(0), isize::try_from(y).unwrap_or(0));
-        let (w, h) = (
-            isize::try_from(self.w).unwrap_or(0),
-            isize::try_from(self.h).unwrap_or(0),
-        );
-        KERNEL.iter().enumerate().flat_map(move |(j, ky)| {
-            KERNEL.iter().enumerate().filter_map(move |(i, kx)| {
-                let nx = x + (isize::try_from(i).unwrap_or(2) - 2) * step;
-                let ny = y + (isize::try_from(j).unwrap_or(2) - 2) * step;
-                ((0..w).contains(&nx) && (0..h).contains(&ny))
-                    .then(|| (usize::try_from(ny * w + nx).unwrap_or(0), kx * ky))
-            })
-        })
-    }
-
-    /// How much neighbour `q` counts for pixel `p` (1 for itself).
-    fn weight(&self, p: usize, q: usize, sigma_light: f32) -> f32 {
-        let g = self.guides;
-        let (zp, zq) = (g.depth[p], g.depth[q]);
-        // Pixels that met nothing (a background, maybe a picture) stay as
-        // they are, and surfaces do not mix with them.
-        if p == q {
-            return 1.0;
-        }
-        if zp >= NOTHING || zq >= NOTHING {
-            return 0.0;
-        }
-        let distance = {
-            let (px, py, qx, qy) = (p % self.w, p / self.w, q % self.w, q / self.w);
-            let (dx, dy) = (px.abs_diff(qx), py.abs_diff(qy));
-            #[expect(clippy::cast_precision_loss, reason = "pixel distances")]
-            let d = ((dx * dx + dy * dy) as f32).sqrt();
-            d
-        };
-        let depth = (zp - zq).abs() / (DEPTH_SIGMA * self.gradient[p] * distance + 1e-3 * zp.abs() + 1e-4);
-        // Averaged normals may be short (a thin surface seen from both
-        // sides in one pixel): only their directions are compared, and a
-        // pixel with none is like any other.
-        let (np, nq) = (
-            vec3(&g.normal, p).normalize_or_zero(),
-            vec3(&g.normal, q).normalize_or_zero(),
-        );
-        let normal = if np == Vec3::ZERO || nq == Vec3::ZERO {
-            1.0
-        } else {
-            np.dot(nq).max(0.0).powi(NORMAL_POWER)
-        };
-        let albedo = (vec3(&g.albedo, p) - vec3(&g.albedo, q)).length_squared() / ALBEDO_SIGMA;
-        let light = (luminance(self.light[p]) - luminance(self.light[q])).abs() / sigma_light;
-        normal * (-depth - albedo - light).exp()
-    }
-
-    fn sigma_light(&self, p: usize) -> f32 {
-        LUMINANCE_SIGMA * self.variance[p].max(0.0).sqrt() + 1e-4
-    }
-
-    /// The filtered value of every layer at (`x`, `y`), into `sums`.
-    fn apply(&self, x: usize, y: usize, layers: &[Vec<Vec3>], sums: &mut [Vec3]) {
+    /// The filtered value of every layer at (`x`, `y`), and its noise.
+    fn apply(&self, x: usize, y: usize, out: &mut Row<'_>) {
         let p = y * self.w + x;
-        let sigma = self.sigma_light(p);
-        sums.fill(Vec3::ZERO);
-        let mut total = 0.0;
-        for (q, k) in self.taps(x, y) {
-            let weight = k * self.weight(p, q, sigma);
-            if weight <= 0.0 {
-                continue;
-            }
-            total += weight;
-            for (sum, layer) in sums.iter_mut().zip(layers) {
-                *sum += layer[q] * weight;
-            }
-        }
-        if total > 0.0 {
-            for sum in sums.iter_mut() {
-                *sum /= total;
-            }
-        } else {
-            for (sum, layer) in sums.iter_mut().zip(layers) {
-                *sum = layer[p];
-            }
-        }
-    }
-
-    /// The variance of the filtered value at (`x`, `y`).
-    fn variance_at(&self, x: usize, y: usize) -> f32 {
-        let p = y * self.w + x;
-        let sigma = self.sigma_light(p);
-        let (mut sum, mut total) = (0.0, 0.0);
-        for (q, k) in self.taps(x, y) {
-            let weight = k * self.weight(p, q, sigma);
-            sum += weight * weight * self.variance[q];
+        // The neighbours that count, and how much.
+        let mut near = [(0usize, 0.0f32); 25];
+        let mut found = 0;
+        self.weigh(x, y, |q, weight| {
+            near[found] = (q, weight);
+            found += 1;
+        });
+        let near = &near[..found];
+        let (mut noise, mut total) = (0.0, 0.0);
+        for &(q, weight) in near {
+            noise += weight * weight * self.variance[q];
             total += weight;
         }
-        if total > 0.0 {
-            sum / (total * total)
+        let counts = total > 0.0;
+        out.variance[x] = if counts {
+            noise / (total * total)
         } else {
             self.variance[p]
+        };
+        for (out, layer) in out.layers.iter_mut().zip(self.layers) {
+            out[x] = if counts {
+                let mut sum = Vec3::ZERO;
+                for &(q, weight) in near {
+                    sum += layer[q] * weight;
+                }
+                sum / total
+            } else {
+                layer[p]
+            };
+        }
+    }
+
+    /// Tells `each` how much the neighbours of (`x`, `y`) count that do.
+    fn weigh(&self, x: usize, y: usize, mut each: impl FnMut(usize, f32)) {
+        let p = y * self.w + x;
+        let here = self.seen[p];
+        // Pixels that met nothing (a background, maybe a picture) stay as
+        // they are, and surfaces do not mix with them.
+        let nothing = here.depth >= NOTHING;
+        let sigma_light = LUMINANCE_SIGMA * self.variance[p].max(0.0).sqrt() + 1e-4;
+        let slope = DEPTH_SIGMA * self.gradient[p];
+        let far = 1e-3 * here.depth.abs();
+        for tap in &self.taps {
+            let place = (x.checked_add_signed(tap.across), y.checked_add_signed(tap.down));
+            let (Some(nx), Some(ny)) = place else {
+                continue;
+            };
+            if nx >= self.w || ny >= self.h {
+                continue;
+            }
+            let q = ny * self.w + nx;
+            if q == p {
+                each(q, tap.weight);
+                continue;
+            }
+            let there = &self.seen[q];
+            if nothing || there.depth >= NOTHING {
+                continue;
+            }
+            let normal = if here.normal == Vec3::ZERO || there.normal == Vec3::ZERO {
+                1.0
+            } else {
+                here.normal.dot(there.normal).max(0.0).powi(NORMAL_POWER)
+            };
+            if normal <= 0.0 {
+                continue;
+            }
+            let depth = (here.depth - there.depth).abs() / (slope * tap.distance + far + 1e-4);
+            let albedo = (here.albedo - there.albedo).length_squared() / ALBEDO_SIGMA;
+            let light = (here.light - there.light).abs() / sigma_light;
+            let unlike = -depth - albedo - light;
+            if unlike < VANISHES {
+                continue;
+            }
+            let weight = tap.weight * (normal * unlike.exp());
+            if weight > 0.0 {
+                each(q, weight);
+            }
         }
     }
 }

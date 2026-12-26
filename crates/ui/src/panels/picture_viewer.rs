@@ -381,8 +381,8 @@ impl Status {
 
     fn of(renders: &Renders) -> Option<Self> {
         let picture = renders.shown_picture()?;
-        let (summary, why) = summary(renders, picture);
         let progress = renders.progress().filter(|&(number, _)| number == picture.number);
+        let (summary, why) = summary(renders, picture, progress.is_some());
         let text = if progress.is_some() {
             trf("Rendering · {0}", &[&summary])
         } else if picture.note.is_empty() {
@@ -421,7 +421,7 @@ impl Laid {
 }
 
 /// `picture` in a line, and why the graphics card did not render it.
-fn summary(renders: &Renders, picture: &Picture) -> (String, Option<String>) {
+fn summary(renders: &Renders, picture: &Picture, rendering: bool) -> (String, Option<String>) {
     let frames = if picture.frames > 1 {
         trf(
             " · frame {0} ({1} of {2} done)",
@@ -442,13 +442,14 @@ fn summary(renders: &Renders, picture: &Picture) -> (String, Option<String>) {
             &seconds(picture.elapsed),
         ],
     );
-    // Adaptive sampling: how many samples the pixels took.
+    // Adaptive sampling: how many samples the pixels took. Not before the end:
+    // the line is one row high until then, and what renders matters more.
     let summary = match picture.sampling {
-        Some((average, share)) => trf(
+        Some((average, share)) if !rendering => trf(
             "{0} · {1} samples per pixel on average, {2} % got all",
             &[&summary, &format!("{average:.1}"), &format!("{:.0}", share * 100.0)],
         ),
-        None => summary,
+        _ => summary,
     };
     match &picture.by {
         None => (summary, None),
@@ -555,6 +556,32 @@ mod tests {
         let before = height(3);
         let after = height(40);
         assert!((after - before).abs() < 0.5, "{before} grew to {after}");
+    }
+
+    /// One row has to do while it renders: what renders is on it, and how the
+    /// samples were spent comes with the finished picture.
+    #[test]
+    fn the_line_of_a_running_render_names_the_device() {
+        let mut doc = Document::with_demo_scene();
+        crate::rendering::tests::small(&mut doc, 4);
+        doc.render.adaptive = true;
+        doc.render.min_samples = 2;
+        let mut renders = Renders::default();
+        let pictures = grid4d_raytrace::Pictures::new();
+        renders.start(&doc, pictures, &grid4d_render::OrbitCamera::default(), None, None, None);
+        crate::rendering::tests::wait(&mut renders);
+        let picture = renders.shown_picture().unwrap();
+        assert!(picture.sampling.is_some());
+        let (running, _) = summary(&renders, picture, true);
+        let (finished, _) = summary(&renders, picture, false);
+        assert!(
+            running.ends_with("· Processor") && !running.contains("on average"),
+            "{running}"
+        );
+        assert!(
+            finished.contains("on average") && finished.ends_with("· Processor"),
+            "{finished}"
+        );
     }
 
     #[test]

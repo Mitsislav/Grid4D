@@ -396,7 +396,8 @@ impl Bvh {
         dir: Vec3,
         accept: impl Fn(u32) -> bool,
     ) -> Option<RayHit> {
-        self.raycast_by(|p| points.get(us(p)).copied().unwrap_or(Vec3::NAN), origin, dir, accept)
+        let point = |p| points.get(us(p)).copied().unwrap_or(Vec3::NAN);
+        self.raycast_by(point, origin, dir, accept)
     }
 
     /// Like [`raycast_where`](Self::raycast_where), with each point's position
@@ -410,15 +411,38 @@ impl Bvh {
         dir: Vec3,
         accept: impl Fn(u32) -> bool,
     ) -> Option<RayHit> {
-        self.cast(point, origin, dir, accept).map(|(hit, _, _)| hit)
+        let hit = self.cast::<false>(point, origin, dir, f32::INFINITY, accept);
+        hit.map(|(hit, _, _)| hit)
     }
 
-    /// The hit triangle and its barycentric weights for interpolating attributes.
-    pub(crate) fn cast(
+    /// Like [`raycast_by`](Self::raycast_by) for a caller that looks only as
+    /// far as `reach` along the ray. What the ray meets up to there is found;
+    /// parts of the mesh beyond it are not searched, so a hit farther away may
+    /// be returned or not.
+    #[must_use]
+    pub fn raycast_within(
         &self,
         point: impl Fn(u32) -> Vec3,
         origin: Vec3,
         dir: Vec3,
+        reach: f32,
+        accept: impl Fn(u32) -> bool,
+    ) -> Option<RayHit> {
+        let hit = self.cast::<true>(point, origin, dir, reach, accept);
+        hit.map(|(hit, _, _)| hit)
+    }
+
+    /// The hit triangle and its barycentric weights for interpolating attributes.
+    ///
+    /// With `WITHIN`, only as far as `reach` (see
+    /// [`raycast_within`](Self::raycast_within)); a kind of its own, since
+    /// asking about it cost the rays that look all the way 5 % of their time.
+    pub(crate) fn cast<const WITHIN: bool>(
+        &self,
+        point: impl Fn(u32) -> Vec3,
+        origin: Vec3,
+        dir: Vec3,
+        reach: f32,
         accept: impl Fn(u32) -> bool,
     ) -> Option<(RayHit, [u32; 3], Vec3)> {
         if self.nodes.is_empty() {
@@ -428,7 +452,12 @@ impl Bvh {
         let mut best: Option<RayHit> = None;
         let mut detail = ([0; 3], Vec3::ZERO);
         let root = self.nodes[0];
-        let entry = box_entry(root.min, root.max, origin, inv, f32::INFINITY)?;
+        // A little past the best hit, or the reach: where the ray enters a box
+        // is rounded too, and a triangle on the box's face may be nearer by an
+        // ulp.
+        let past = |t: f32| t * (1.0 + 1e-5) + 1e-12;
+        let farthest = if WITHIN { past(reach) } else { f32::INFINITY };
+        let entry = box_entry(root.min, root.max, origin, inv, farthest)?;
         // Nodes waiting, with where the ray enters their box: the nearer
         // child is visited first, so hits found early cut the rest short.
         let mut stack = [(0u32, 0.0f32); MAX_DEPTH];
@@ -437,10 +466,10 @@ impl Bvh {
         while len > 0 {
             len -= 1;
             let (index, entry) = stack[len];
-            // A little past the best hit: where the ray enters a box is
-            // rounded too, and a triangle on the box's face may be nearer
-            // by an ulp.
-            let limit = best.map_or(f32::INFINITY, |hit| hit.t * (1.0 + 1e-5) + 1e-12);
+            let mut limit = best.map_or(farthest, |hit| past(hit.t));
+            if WITHIN {
+                limit = limit.min(farthest);
+            }
             if entry > limit {
                 continue;
             }
@@ -874,6 +903,33 @@ mod tests {
         let flat = PolyMesh::from_faces(points, [[0u32, 1, 2]; 1]).unwrap();
         let bvh = Bvh::build(&flat);
         assert_eq!(bvh.raycast(flat.points(), Vec3::new(0.0, 0.0, 1.0), -Vec3::Z), None);
+    }
+
+    #[test]
+    fn a_ray_with_a_reach_finds_what_lies_within_it() {
+        let sphere = primitives::sphere(1.0, 24);
+        let bvh = Bvh::build_with(&sphere, &[], BvhSplit::SurfaceArea);
+        let point = |p: u32| sphere.points()[us(p)];
+        let (mut found, mut beyond) = (0, 0);
+        for i in 0..400u16 {
+            let turn = f32::from(i) * 0.37;
+            let origin = Vec3::new(turn.sin() * 0.7, turn.cos() * 0.5, 0.3);
+            let dir = Vec3::new((turn * 1.7).cos(), (turn * 2.3).sin(), (turn * 0.9).sin()).normalize();
+            let hit = bvh.raycast(sphere.points(), origin, dir).unwrap();
+            for reach in [hit.t * 0.5, hit.t, hit.t * 1.5] {
+                let within = bvh.raycast_within(point, origin, dir, reach, |_| true);
+                if reach >= hit.t {
+                    assert_eq!(within, Some(hit), "{i}, {reach}");
+                    found += 1;
+                } else {
+                    // Left out, or the same one.
+                    assert!(within.is_none_or(|h| h == hit), "{i}, {reach}");
+                    beyond += usize::from(within.is_none());
+                }
+            }
+        }
+        assert_eq!(found, 800);
+        assert!(beyond > 300, "{beyond} of 400 left out");
     }
 
     #[test]

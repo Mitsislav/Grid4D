@@ -1514,10 +1514,57 @@ fn render_region_picture() {
     save(&mut h, &dir, "render-region");
 }
 
-/// The manual's picture of the Render Queue: three jobs (two takes of one
-/// shot finished and rendering, a file that could not be read):
+/// The *Animated Title*'s movie on its way in the Picture Viewer, rendered by
+/// the graphics card, for the manual's steps:
 ///
-/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored render_queue_picture`
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored title_on_the_card`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics card"]
+fn title_on_the_card() {
+    use grid4d_scene::FrameRange;
+    use grid4d_ui::EditorCommand;
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness_with(Document::new("empty"), Language::English, ColorTheme::Dark);
+    h.state_mut().editor.commands.push(EditorCommand::NewFromExample(
+        grid4d_ui::examples::Example::AnimatedTitle,
+    ));
+    h.run_steps(3);
+    let shell = h.state_mut();
+    shell.editor.renders.use_graphics_cards();
+    shell.doc.render.frames = FrameRange::Manual { from: 70, to: 119 };
+    shell.doc.render.output = dir.join("movie/title").to_string_lossy().into_owned();
+    shell.editor.commands.push(EditorCommand::RenderToPictureViewer);
+    // Some frames are done, the next one is nearly clean: tried until the
+    // picture taken shows that.
+    let started = std::time::Instant::now();
+    let nearly_clean = |h: &Harness<'_, Shell>| {
+        let picture = h.state().editor.renders.shown_picture();
+        picture.is_some_and(|p| p.frames_done >= 5 && p.samples >= 24)
+    };
+    h.hover_at(egui::pos2(SIZE[0] * 0.5, SIZE[1] - 4.0));
+    loop {
+        assert!(started.elapsed().as_secs() < 120, "no such moment came");
+        // Not more often: the tests draw in software, and frames would pile up.
+        h.run_steps(1);
+        if h.state()
+            .editor
+            .renders
+            .shown_picture()
+            .is_some_and(|p| p.frames_done >= 5)
+        {
+            save(&mut h, &dir, "title-on-the-card");
+            if nearly_clean(&h) {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    println!("{:?}", h.state().editor.renders.shown_picture().map(|p| &p.by));
+}
+
 /// Preferences ▸ Render ▸ Render With and a render of the graphics card in
 /// the Picture Viewer, which names it.
 #[test]
@@ -1564,6 +1611,10 @@ fn render_with_picture() {
     }
 }
 
+/// The manual's picture of the Render Queue: three jobs (two takes of one
+/// shot finished and rendering, a file that could not be read):
+///
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored render_queue_picture`
 #[test]
 #[ignore = "renders a picture for the manual; needs a graphics adapter"]
 fn render_queue_picture() {

@@ -110,7 +110,8 @@ Color are values without a picture (no texture slot: the viewport's material
 already binds ten pictures, and a picture of either is rare; a later
 step may add them); glTF's `KHR_materials_volume` is not mapped yet. The
 walk picks the colour it flies by as often as that colour still carries
-light, scatters isotropically, ends at 256 steps or by Russian roulette
+light, looks for the surface only as far as its step goes, scatters
+isotropically, ends at 256 steps or by Russian roulette
 after 8; the medium comes from the colour by van de Hulst's relation
 inverted (a thick white slab gives back its colour within a few %). Where it
 comes out the light is gathered as by a white matte surface and the path

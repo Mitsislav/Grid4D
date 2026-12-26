@@ -89,13 +89,18 @@ fn gpu() -> egui_wgpu::WgpuSetup {
     egui_wgpu::WgpuSetup::CreateNew(setup)
 }
 
+/// Where the stress example wrote its scenes.
+fn stress_folder() -> PathBuf {
+    std::env::var_os("GRID4D_STRESS").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/stress"),
+        PathBuf::from,
+    )
+}
+
 /// Mean and worst time of a frame of `name`: evaluation, extraction and the
 /// GPU's drawing, waited for.
 fn measure(name: &str) -> Option<(Duration, Duration)> {
-    let folder = std::env::var_os("GRID4D_STRESS").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/stress"),
-        PathBuf::from,
-    );
+    let folder = stress_folder();
     let Ok(doc) = grid4d_io::load(&folder.join(name)) else {
         println!(
             "{name}: not found in {} (run the stress example first)",
@@ -103,11 +108,12 @@ fn measure(name: &str) -> Option<(Duration, Duration)> {
         );
         return None;
     };
-    Some(measure_document(name, doc))
+    Some(measure_document(name, doc, || {}))
 }
 
-/// [`measure`] for a document at hand.
-fn measure_document(name: &str, mut doc: Document) -> (Duration, Duration) {
+/// [`measure`] for a document at hand. `between` is called after every frame,
+/// off the clock.
+fn measure_document(name: &str, mut doc: Document, mut between: impl FnMut()) -> (Duration, Duration) {
     let rs = egui_kittest::wgpu::create_render_state(gpu(), egui_wgpu::RendererOptions::default());
     let info = rs.adapter.get_info();
     println!("{name}: on {} ({:?}, {:?})", info.name, info.backend, info.device_type);
@@ -138,6 +144,7 @@ fn measure_document(name: &str, mut doc: Document) -> (Duration, Duration) {
         if k >= WARM_UP {
             times.push(start.elapsed());
         }
+        between();
     }
     let mean = times.iter().sum::<Duration>() / u32::try_from(times.len()).unwrap();
     let worst = times.iter().copied().max().unwrap_or_default();
@@ -149,9 +156,60 @@ fn measure_document(name: &str, mut doc: Document) -> (Duration, Duration) {
 #[ignore = "a measurement on the GPU; run by hand in release"]
 fn starter_scenes_against_the_budget() {
     for example in grid4d_ui::examples::Example::ALL {
-        let (mean, worst) = measure_document(example.label(), example.open().doc);
+        let (mean, worst) = measure_document(example.label(), example.open().doc, || {});
         println!("  mean {mean:.2?}, worst {worst:.2?}");
         assert!(mean < Duration::from_micros(16_667), "{example:?}: {mean:.2?}");
+    }
+}
+
+/// Phase 21's acceptance: 10 000 objects stay above 30 fps while the same card
+/// renders a picture, one of an animation or the Render View's.
+#[test]
+#[ignore = "a measurement on the GPU; run by hand in release after the stress example"]
+fn the_viewport_beside_a_render() {
+    use grid4d_ui::{EditorCommand, EditorState, ViewportPanel, commands::apply_pending, render_card::RenderedBy};
+
+    let name = "stress-10k.g4d";
+    let Some((alone, _)) = measure(name) else {
+        return;
+    };
+    println!("  nothing rendering: mean {alone:.2?}");
+    for (what, command) in [
+        ("an animation", EditorCommand::RenderToPictureViewer),
+        ("the Render View", EditorCommand::RenderView),
+    ] {
+        let mut doc = grid4d_ui::examples::Example::AnimatedTitle.open().doc;
+        doc.render.output.clear();
+        doc.render.format = grid4d_scene::ImageFormat::Png;
+        doc.render.samples = 4096;
+        doc.render.adaptive = false;
+        let (mut editor, mut viewport) = (EditorState::default(), ViewportPanel::new(None));
+        let ctx = egui::Context::default();
+        editor.renders.use_graphics_cards();
+        let mut look = |editor: &mut EditorState, doc: &mut Document| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| viewport.show(ui, doc, editor));
+            output.textures_delta.clear();
+            apply_pending(doc, editor, &mut viewport);
+        };
+        look(&mut editor, &mut doc);
+        look(&mut editor, &mut doc);
+        editor.commands.push(command);
+        let started = Instant::now();
+        let on_card = |editor: &EditorState| {
+            let view = editor.renders.view_render().map(|view| &view.picture);
+            let picture = view.or_else(|| editor.renders.shown_picture());
+            picture.is_some_and(|p| matches!(p.by, Some(RenderedBy::Card(_))) && p.samples > 0)
+        };
+        while !on_card(&editor) {
+            assert!(started.elapsed() < Duration::from_secs(60), "the card never rendered");
+            look(&mut editor, &mut doc);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stress = grid4d_io::load(&stress_folder().join(name)).unwrap();
+        let (mean, worst) = measure_document(name, stress, || look(&mut editor, &mut doc));
+        println!("  beside {what}: mean {mean:.2?}, worst {worst:.2?}");
+        assert!(on_card(&editor), "still rendering there");
+        assert!(mean < Duration::from_micros(33_333), "{what}: {mean:.2?}");
     }
 }
 

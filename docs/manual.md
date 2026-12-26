@@ -3978,8 +3978,8 @@ with its size, samples and render time. Click one to show it again. The history
 lasts until you close Grid4D; when the pictures take more than 512 MB together,
 the oldest go.
 
-**Adaptive sampling**: the line at the bottom also says how many samples a
-pixel got on average and how many got all of them, and the Pass menu gets
+**Adaptive sampling**: once the render is done, the line at the bottom also says
+how many samples a pixel got on average and how many got all of them, and the Pass menu gets
 **Samples per Pixel**, a map of where the samples went: dark blue few,
 red and yellow many.
 
@@ -4186,6 +4186,56 @@ If the card stops working during a render (it runs out of memory, or its driver
 starts again), the processor renders that frame again and goes on with the
 rest. The render finishes, and a message tells you. The Render View goes on
 with the processor in the same way.
+
+#### Try it: a movie with the card
+
+1. Choose **File ▸ New from Example ▸ Animated Title** and save the document
+   (**Ctrl+S**). Its Render Settings are ready for an MP4 movie of four
+   seconds at 1280 × 720.
+2. Press **Ctrl+R** and drag the title's colour or the light: the finished look
+   follows. **Ctrl+R** again returns to the normal view.
+3. Press **Shift+R**. After a moment the line at the bottom of the Picture Viewer
+   names your card. The movie grows frame by frame beside the document, and you
+   can go on working while it renders.
+
+![The title's movie on its way in the Picture Viewer: the line at the bottom counts the frames and names the graphics card](images/manual/title-on-the-card.png)
+
+On a laptop with an entry-level card (NVIDIA RTX 3050) each frame takes about one
+second instead of nearly six, so the movie is ready in two minutes instead of
+eleven.
+
+#### What it gains
+
+It depends on the scene. These are measured on that laptop, against its own
+8-core processor:
+
+| Scene | The card is faster by |
+|-------|-----------------------|
+| A room where light bounces many times | 27 × |
+| Glass and metal in a studio | 13 × |
+| The same outdoors under a [Sky](#42-sky-and-environment), through a lens with depth of field | 14 × |
+| A million polygons | 8 × |
+| Everything moving, with motion blur | 8 × |
+| Trees whose leaves are cut out by a picture's opacity | 7 × |
+| Wax, skin or milk (subsurface scattering) | 6 × |
+
+The denoiser and the writing of files stay with the processor, so a movie of
+quick frames gains less than a slow still. Graphics built into the processor
+gain little, and in the last three kinds of scene nothing: if a render takes
+longer than before, set **Render With** to **Processor**.
+
+#### If the processor renders instead
+
+Point at **Processor** in the Picture Viewer's bottom line to read why:
+
+| It says | What helps |
+|---------|------------|
+| the scene or the picture is too large for the graphics card | Smaller pictures in the materials, fewer render passes, or closing other programs that use the card |
+| the graphics card failed its trial | Its driver makes mistakes. Install the newest one from the card's maker and start Grid4D again |
+| the graphics card stopped working during a render | The same. Grid4D uses the card for the next render, and after a second failure not until you start it again |
+| no graphics card can be used | Nothing is wrong: the processor renders the same picture. If the computer has a card, install its driver |
+
+If it gives no reason, **Render With** is set to **Processor** in the Preferences.
 
 ## 21. Plugins
 

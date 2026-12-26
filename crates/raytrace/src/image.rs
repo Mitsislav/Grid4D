@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 
 /// Pixels a thread converts at least: fewer are not worth sharing.
-const ROW: usize = 4096;
+pub(crate) const ROW: usize = 4096;
 
 /// A picture in linear RGB with premultiplied alpha (alpha: how much of the pixel
 /// objects cover), rows from the top.

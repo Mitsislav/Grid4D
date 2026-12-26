@@ -1277,7 +1277,7 @@ workflow, then characters, simulation, nodes, speed and the pipeline.
 | v1.4 | 18 | Fields and motion graphics 2 | Layered fields for effectors, deformers and selections; vertex maps; a dozen effectors; Matrix, text cloning, Fracture, Trails |
 | v1.5 | 19 | Sculpting and painting | Brushes on a multi-resolution mesh, masks, symmetry; vertex colour and weight painting |
 | v1.6 | 20 | Animation and movies | Movie files (MP4, MOV) from the Render Settings, a dope sheet, objects along a path, a sound track, glTF animation, starter scenes |
-| v1.7 | 21 | GPU rendering | The path tracer on the GPU (wgpu compute), matching the CPU reference; a real-time preview mode |
+| v1.7 | 21 | GPU rendering | The path tracer on the GPU (wgpu compute), matching the CPU reference, for final renders and the Render View |
 | v1.8 | 22 | Characters | Joints, skinning, weights, IK, constraints, pose morphs; motion layers; skinned glTF |
 | v1.9 | 23 | Simulation 2 | Particles and forces, cloth and soft bodies (XPBD), ropes; caches on disk |
 | v1.10 | 24 | Nodes | A node editor: material graphs and expressions that drive parameters |
@@ -2315,7 +2315,7 @@ processor does, and the picture is the same.
 | 21.4 | M | **Surroundings and the camera**: Sky, Environment, depth of field, motion blur |
 | 21.5 | M | **The rest**: subsurface scattering, all render passes, light groups and IDs. Every scene renders on the card |
 | 21.6 | M | **The Render View on the card**, changed materials and lights without packing the whole scene again; the decision about a rasterised preview |
-| 21.7 | S | The manual's chapter, an acceptance test, the budget re-measured (foliage: D68; things that move); release v1.7 |
+| 21.7 | S | The manual's chapter, an acceptance test, the budget re-measured (foliage: D68; things that move; wax), the denoiser made faster; release v1.7 |
 
 ### Acceptance
 
@@ -2501,7 +2501,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D65 | Starter scenes | Our own documents, built into the program and opened as untitled copies; no downloads | Phase 20 |
 | D66 | Where GPU rendering lives | A crate of its own, `grid4d-raytrace-gpu`, on `grid4d-raytrace` and wgpu; the renderer itself only packs its scene into plain tables. Its own device, apart from the viewport's | Phase 21 |
 | D67 | The same paths | The shader draws the processor's random numbers in the same order: pictures equal but for rounding, tests with narrow limits, a change of device unseen. Our own hierarchy in the shader: wgpu's hardware ray tracing needs `unsafe` | Phase 21 |
-| D68 | One shader, no queues | A path is followed in one shader, boxes first and then triangles (1.4 – 3.1 times as fast as mixed). A wavefront only if pictures and layers (21.3) slow it down by more than a quarter. Measured in 21.3: pictures and layers cost 24 %, holes in surfaces 2.2 × (the processor 1.5 ×), even with a walk through the hierarchy that stops, asks and goes on. The holes' cost lies in the walk, which queues by kind of material would not shorten. No wavefront; foliage is looked at again in 21.7 | Phase 21 |
+| D68 | One shader, no queues | A path is followed in one shader, boxes first and then triangles (1.4 – 3.1 times as fast as mixed). A wavefront only if pictures and layers (21.3) slow it down by more than a quarter. Measured in 21.3: pictures and layers cost 24 %, holes in surfaces 2.2 × (the processor 1.5 ×), even with a walk through the hierarchy that stops, asks and goes on. The holes' cost lies in the walk, which queues by kind of material would not shorten. No wavefront. Foliage measured again in 21.7: if the walk knew the leaves' outline without asking the picture, foliage would be 1.4 × as fast at best. A table that knows it for most of a leaf would gain less and take memory and time to build; foliage is 7 × as fast as on the processor already. Not built | Phase 21 |
 | D69 | Which interface | Vulkan or Metal first, DirectX 12 only without them (its shader compiler takes 15 – 50 s), never a card played by software | Phase 21 |
 | D70 | The card proves itself | A small scene rendered by both devices before the first use with a driver; one that differs is not used | Phase 21 |
 | D71 | Render With | A preference of the machine (Automatic, Graphics Card, Processor), not document data | Phase 21 |
@@ -2601,5 +2601,8 @@ the rest: subsurface scattering, all render passes, light groups and IDs, so
 every scene that fits renders on the card. Step 21.6 (2026-12-26) brought the
 Render View there: a change costs only what it touches, and the first picture
 comes well within the 100 ms wanted, so the rasterised preview is not built
-(D72). **Next action:** 21.7, the chapter in the manual, an acceptance test, the
-budget measured again and release 1.7.
+(D72). Step 21.7 (2026-12-26) finished the phase: the manual's steps, an
+acceptance test, the measurements repeated, wax 1.7 times as fast on the card and
+the denoiser nearly four times. Grid4D 1.7.0 opens and writes the same archives as 1.6
+(v9). The next phase is characters (v1.8, Phase 22). **Next action:** its plan
+in steps, with specs first.

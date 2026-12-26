@@ -7,6 +7,7 @@
 
 use glam::Vec3;
 use grid4d_scene::{Pass, Passes};
+use rayon::prelude::*;
 
 use crate::pack::{NONE, Row, count};
 
@@ -323,7 +324,7 @@ impl Layout {
         &self,
         sums: &[[f32; 4]],
         extra: &[f32],
-        samples: &dyn Fn(usize) -> u32,
+        samples: &(dyn Fn(usize) -> u32 + Sync),
         groups: &[String],
     ) -> Vec<PassLayer> {
         let n = |i: usize| f32::from(u16::try_from(samples(i).max(1)).unwrap_or(u16::MAX));
@@ -334,28 +335,25 @@ impl Layout {
             name,
             channels: vec!["R", "G", "B"],
             float: false,
-            values: (0..pixels)
-                .flat_map(|i| {
-                    let p = pixel(i);
-                    let n = n(i);
-                    [0, 1, 2].map(|c| p.get(at + c).copied().unwrap_or(0.0) / n)
-                })
-                .collect(),
+            values: values(pixels, 3, |i, out| {
+                let (p, n) = (pixel(i), n(i));
+                for (c, out) in out.iter_mut().enumerate() {
+                    *out = p.get(at + c).copied().unwrap_or(0.0) / n;
+                }
+            }),
         };
         let averaged = |at: usize, count: usize, empty: f32| -> Vec<f32> {
-            (0..pixels)
-                .flat_map(|i| {
-                    let p = pixel(i);
-                    let hits = self.hits.and_then(|h| p.get(h).copied()).unwrap_or(0.0);
-                    (0..count).map(move |c| {
-                        if hits > 0.0 {
-                            p.get(at + c).copied().unwrap_or(0.0) / hits
-                        } else {
-                            empty
-                        }
-                    })
-                })
-                .collect()
+            values(pixels, count, |i, out| {
+                let p = pixel(i);
+                let hits = self.hits.and_then(|h| p.get(h).copied()).unwrap_or(0.0);
+                for (c, out) in out.iter_mut().enumerate() {
+                    *out = if hits > 0.0 {
+                        p.get(at + c).copied().unwrap_or(0.0) / hits
+                    } else {
+                        empty
+                    };
+                }
+            })
         };
         for pass in self.passes.iter() {
             match pass {
@@ -443,6 +441,14 @@ impl Layout {
         }
         layers
     }
+}
+
+/// `count` values for each of the `pixels`, worked out in parallel.
+fn values(pixels: usize, count: usize, value: impl Fn(usize, &mut [f32]) + Send + Sync) -> Vec<f32> {
+    let mut all = vec![0.0; pixels * count];
+    let each = all.par_chunks_exact_mut(count).enumerate();
+    each.with_min_len(crate::image::ROW).for_each(|(i, out)| value(i, out));
+    all
 }
 
 /// A colour for ID `id`, apart from its neighbours' (0: black).

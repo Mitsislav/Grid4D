@@ -1375,12 +1375,7 @@ fn work(
                 let _ = sender.send(Update::Done { stopped: true });
                 return;
             }
-            let mut image = progressive.image();
-            if let Denoising::Live(strength) = denoising
-                && progressive.samples() >= 4
-            {
-                grid4d_raytrace::denoise(&mut image, strength);
-            }
+            let image = progressive.preview();
             let update = Update::Pass {
                 rgba: image.to_rgba8(),
                 rgb: image.to_rgb8(),

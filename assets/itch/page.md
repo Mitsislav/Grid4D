@@ -52,7 +52,7 @@ hand.
 > Smooth, Explode and Point Offsets deformers — all live and
 > non-destructive.
 >
-> **Animate and make movies** (new in 1.6) — render straight to a movie file:
+> **Animate and make movies** — render straight to a movie file:
 > MP4 to watch and share, MOV for editing. Add a sound, see its beats under the
 > timeline and time your keys to them in the Dope Sheet, which shows every
 > animated object at once. Send cameras and objects along a spline. Start from
@@ -66,13 +66,15 @@ hand.
 > clear coat), layered Material tags with projections, and a UV Editor with
 > unwrapping, relaxing and packing.
 >
-> **Render** — a built-in path tracer with area lights, a
-> daylight sky and HDR surroundings, light linking, depth of field and motion
-> blur, subsurface scattering and displacement; adaptive sampling and a
-> denoiser for clean pictures sooner; a Render View that keeps rendering while
-> you work, a render region, a Render Queue, and render passes in one
-> multi-layer OpenEXR. In the viewport: textures, the sky, shadows and ambient
-> occlusion, up to four views.
+> **Render on your graphics card** (new in 1.7) — final pictures and movies come
+> several times sooner, and the Render View shows the finished look while you
+> turn the view, move lights and change materials. Without a card that can, the
+> processor renders the same picture. The path tracer has area lights, a daylight
+> sky and HDR surroundings, light linking, depth of field and motion blur,
+> subsurface scattering and displacement; adaptive sampling and a denoiser for
+> clean pictures sooner; a render region, a Render Queue, and render passes in
+> one multi-layer OpenEXR. In the viewport: textures, the sky, shadows and
+> ambient occlusion, up to four views.
 >
 > **Work your way** — dockable layouts, Layers and Takes, Dark / Darker / Light
 > themes, English or Greek, glTF 2.0 (with animation) and OBJ import and export
@@ -83,8 +85,8 @@ hand.
 > Apache-2.0. Paying here is optional — it simply supports development. Thank
 > you!
 >
-> **Requirements:** a graphics card with Vulkan, Direct3D 12 or Metal; 64-bit
-> Windows 10+, macOS 11+ or a recent Linux.
+> **Requirements:** a graphics card (one built into the processor will do) with
+> Vulkan, Direct3D 12 or Metal; 64-bit Windows 10+, macOS 11+ or a recent Linux.
 >
 > **First start:** the downloads are not code-signed yet. On Windows choose
 > *More info ▸ Run anyway*; on macOS right-click the app and choose *Open*.

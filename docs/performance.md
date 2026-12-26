@@ -842,6 +842,88 @@ cargo test --release -p grid4d-ui --lib -- --ignored --nocapture how_soon
   16 ms while the card renders in dispatches of 15 ms (20 ms at worst, 9 ms with
   nothing rendering). The goal was 33 ms.
 
+### Grid4D 1.7 (step 21.7)
+
+Measured on 2026-12-26, plugged in, no other program at work: the eight scenes at
+1280 × 720 and 16 samples.
+
+| Scene | Processor | NVIDIA RTX 3050 Laptop | AMD Radeon (built in) |
+|-------|-----------|------------------------|-----------------------|
+| demo | 0.29 s | 0.02 s (17 ×) | 0.07 s (4 ×) |
+| studio | 4.5 s | 0.36 s (13 ×) | 2.9 s (1.6 ×) |
+| interior | 5.3 s | 0.20 s (27 ×) | 1.4 s (4 ×) |
+| dense | 2.1 s | 0.28 s (8 ×) | 1.5 s (1.4 ×) |
+| pictures | 4.6 s | 0.64 s (7 ×) | 4.8 s (1.0 ×) |
+| daylight | 2.3 s | 0.16 s (14 ×) | 1.1 s (2 ×) |
+| motion | 4.3 s | 0.51 s (8 ×) | 3.8 s (1.1 ×) |
+| wax | 5.7 s | 0.88 s (6 ×) | 7.2 s (0.8 ×) |
+
+**Changed in this step:**
+
+| | Before | After |
+|-|--------|-------|
+| wax, NVIDIA | 1.49 s | 0.88 s |
+| wax, AMD | 13 s | 7.2 s |
+| wax, processor | 7.0 s | 5.7 s |
+| The denoiser at 1280 × 720 | 0.8 s | 0.22 s |
+
+- **Wax**: a ray inside looks only as far as its step goes, not for what lies
+  behind the object. The pictures are the same.
+- **The denoiser** weighed every neighbour twice, once for the light and once for
+  its noise. It now does it once, leaves early what cannot count, and shares all
+  of its work between the threads. The result is the same to the last bit.
+- **The pictures shown while a render runs** are made without the denoiser's
+  data, which nobody looks at before the end: at 1280 × 720 that was 0.4 s of each
+  frame of a movie.
+- **Asking every ray how far it looks** cost the processor 5 % in scenes that have
+  no wax. The rays inside have a function of their own instead. Against 1.6, taking
+  turns: the title 1.16 s (1.6: 1.19 s), the demo scene 0.54 s (0.56 s), with
+  the same pictures to the last byte.
+
+**Looked at and left as it is:**
+
+- **Foliage** (D68). With an experiment that knew the leaves' outline by
+  calculation instead of asking the picture, pictures took 0.48 s instead of
+  0.66 s. A table of the parts of a leaf known to be there or not would gain less
+  than that and need memory and time to build. It is not worth it at 7 times the
+  processor's speed.
+- **Things that move**: reading a moving triangle's corners in another order took
+  0.54 s instead of 0.51 s.
+
+**A movie**, the *Animated Title* of File ▸ New from Example (1280 × 720, 32
+samples, denoised, MP4):
+
+```sh
+cargo test --release -p grid4d-ui --test acceptance_21 -- --ignored --nocapture
+```
+
+| 40 frames, from the 60th on | Time | A frame |
+|-----------------------------|------|---------|
+| Processor | 225 s | 5.6 s |
+| Graphics card, from its first use in the program | 45 s | 1.1 s |
+
+Five times as fast, where three was the goal. Before this step a frame took 7.1 s
+and 1.9 s. Of the card's 1.1 s, 0.5 s are the samples; the rest is the
+processor's work, half of it the denoiser. In three frames saved as PNG at most
+0.004 % of the pixels differ.
+
+**The viewport beside a render**, 10 000 objects on the same card:
+
+```sh
+cargo run --release --example stress -- target/stress
+cargo test --release -p grid4d-ui --test budget -- --ignored --nocapture the_viewport_beside
+```
+
+| | A frame | At worst |
+|-|---------|----------|
+| Nothing rendering | 14 ms | |
+| Beside a final render | 29 ms (34 a second) | 50 ms |
+| Beside the Render View | 26 ms (38 a second) | 76 ms |
+
+The goal was 33 ms on average, and it is met. The 16 ms of 21.6 were measured by
+a trial program on a day when the card drew the same scene alone in 9 ms; why it
+took 14 ms this time was not found. The test is now part of the repository.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

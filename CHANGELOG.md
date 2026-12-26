@@ -7,6 +7,13 @@ may grow in a minor version and change only in a major one.
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-26
+
+Rendering on the graphics card: the same picture as before, several times
+sooner, for final renders and for the Render View. There is nothing to set up;
+[the manual](docs/manual.md#207-rendering-with-the-graphics-card) tells what it
+gains. Documents are the same as in 1.6.
+
 ### Added
 
 - Final renders and the Render View use the graphics card when there is one
@@ -18,6 +25,12 @@ may grow in a minor version and change only in a major one.
 - The Render View prepares only what a change touches, on the card and on the
   processor alike, and shows a picture for every step while you drag, instead
   of when you pause.
+
+### Changed
+
+- The denoiser takes a quarter of the time, with the same result to the last bit.
+- Materials with subsurface scattering render faster on the processor, with the
+  same picture.
 
 ### Fixed
 

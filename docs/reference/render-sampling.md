@@ -93,7 +93,9 @@ documents start with both on (our choice; the template's settings).
 - Glossy reflections and what is seen through glass are guided by the
   mirror's or glass's own surface, so detail in them is softened (a known
   limit of first-hit guides).
-- Pure Rust, in `grid4d-raytrace`, no new dependency; parallel by rows.
+- Pure Rust, in `grid4d-raytrace`, no new dependency; parallel by rows. Each
+  neighbour is weighed once for the light, its noise and all passes (since 1.7;
+  before, twice), and one that cannot count is left early.
 - Open Image Denoise remains an optional later build (D27).
 
 ### A faster BVH

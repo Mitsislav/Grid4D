@@ -73,7 +73,7 @@ impl Source<'_> {
     fn sample(&self, p: Vec3, n: Vec3, range: f32) -> Option<(f32, Vec3)> {
         let cast = |sign: f32| {
             self.tree
-                .cast(|i| self.mesh.points()[us(i)], p, n * sign, |_| true)
+                .cast::<true>(|i| self.mesh.points()[us(i)], p, n * sign, range, |_| true)
                 .filter(|(hit, _, _)| hit.t <= range)
                 .map(|(hit, indices, weights)| (hit.t * sign, us(hit.face), indices, weights))
         };

@@ -765,6 +765,23 @@ impl RenderScene {
         }
     }
 
+    /// Like [`Self::cast`], but a triangle beyond `reach` may be left out.
+    fn cast_within(&self, start: Vec3, dir: Vec3, time: f32, reach: f32) -> Option<grid4d_geom::RayHit> {
+        let index = |p: u32| usize::try_from(p).unwrap_or(usize::MAX);
+        let bvh = &self.shape.bvh;
+        match &self.shape.motion {
+            None => {
+                let points = self.shape.triangles.points();
+                let point = |p| points.get(index(p)).copied().unwrap_or(Vec3::NAN);
+                bvh.raycast_within(point, start, dir, reach, |_| true)
+            }
+            Some(motion) => {
+                let point = |p| Motion::at(&motion.points, index(p), time);
+                bvh.raycast_within(point, start, dir, reach, |_| true)
+            }
+        }
+    }
+
     /// The scene with its tables of lights with a surface: area lights by
     /// their power, emitting triangles by their area times the brightness of
     /// their emission (the mean of four points, so pictures on Emission count
@@ -1270,9 +1287,28 @@ impl RenderScene {
     /// The nearest surface the ray `origin + t · dir` meets at `time` (0 – 1
     /// over the shutter interval; passing where surfaces are cut out).
     pub(crate) fn intersect(&self, origin: Vec3, dir: Vec3, time: f32) -> Option<Hit> {
+        self.first_there(origin, dir, time, |start| self.cast(start, dir, time))
+    }
+
+    /// Like [`Self::intersect`] for a caller that looks only as far as
+    /// `reach`: a surface farther away may be found or not.
+    pub(crate) fn intersect_within(&self, origin: Vec3, dir: Vec3, time: f32, reach: f32) -> Option<Hit> {
+        self.first_there(origin, dir, time, |start| self.cast_within(start, dir, time, reach))
+    }
+
+    /// The first surface along the ray that is not cut out where it is met.
+    /// `cast` finds the nearest triangle from a point on.
+    #[inline]
+    fn first_there(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        time: f32,
+        cast: impl Fn(Vec3) -> Option<grid4d_geom::RayHit>,
+    ) -> Option<Hit> {
         let mut start = origin;
         for _ in 0..MAX_CUT_OUTS {
-            let hit = self.cast(start, dir, time)?;
+            let hit = cast(start)?;
             let triangle = usize::try_from(hit.face).ok()?;
             let position = start + dir * hit.t;
             if let Some(found) = self.hit(triangle, position, time) {

@@ -661,33 +661,48 @@ impl Progressive {
         self.active -= usize::try_from(stopped).unwrap_or(self.active).min(self.active);
     }
 
-    /// The picture so far: each pixel the average of its samples, colour
-    /// premultiplied by coverage. Transparent before the first pass.
+    /// How many samples pixel `i` has.
+    fn count(&self, i: usize) -> u32 {
+        if self.per_pixel() {
+            self.states.get(i).map_or(self.samples, |s| s.count)
+        } else {
+            self.samples
+        }
+    }
+
+    /// The picture so far, to look at while it renders: [`image`](Self::image)
+    /// without the passes and what the denoiser needs, which take longer to
+    /// put together than the picture itself.
     #[must_use]
-    pub fn image(&self) -> Image {
+    pub fn preview(&self) -> Image {
         let mut image = Image::new(self.width, self.height);
         if self.samples == 0 {
             return image;
         }
-        let adaptive = self.per_pixel();
-        let count = |i: usize| -> u32 {
-            if adaptive {
-                self.states.get(i).map_or(self.samples, |s| s.count)
-            } else {
-                self.samples
-            }
-        };
-        for (i, (pixel, &[r, g, b, covered])) in image.pixels.iter_mut().zip(&self.sums).enumerate() {
-            let n = to_f32(count(i).max(1));
+        let pixels = image.pixels.par_iter_mut().zip(&self.sums).enumerate();
+        let pixels = pixels.with_min_len(crate::image::ROW);
+        pixels.for_each(|(i, (pixel, &[r, g, b, covered]))| {
+            let n = to_f32(self.count(i).max(1));
             let colour = Vec3::new(r, g, b) / n;
             *pixel = [colour.x, colour.y, colour.z, covered / n];
-        }
+        });
         if self.adaptive.is_some() {
             image.sample_counts = self.states.iter().map(|s| s.count).collect();
         }
+        image
+    }
+
+    /// The picture so far: each pixel the average of its samples, colour
+    /// premultiplied by coverage. Transparent before the first pass.
+    #[must_use]
+    pub fn image(&self) -> Image {
+        let mut image = self.preview();
+        if self.samples == 0 {
+            return image;
+        }
         if let Some(layout) = &self.layout {
             let extra: &[f32] = if layout.stride == 0 { &[] } else { &self.extra };
-            image.passes = layout.layers(&self.sums, extra, &count, &self.groups);
+            image.passes = layout.layers(&self.sums, extra, &|i| self.count(i), &self.groups);
         }
         if self.guided {
             image.guides = Some(self.guides(&mut image.passes));
@@ -713,10 +728,9 @@ impl Progressive {
         // The variance of the average's brightness: the squared difference
         // between the average of all samples and of the odd ones.
         let weights = Vec3::new(0.2126, 0.7152, 0.0722);
-        let variance = self
-            .sums
-            .iter()
-            .zip(&self.states)
+        let sums = self.sums.par_iter().zip(&self.states);
+        let variance = sums
+            .with_min_len(crate::image::ROW)
             .map(|(sum, state)| {
                 if state.count < 2 {
                     return 0.0;
@@ -3008,6 +3022,31 @@ mod tests {
         // Alpha is the coverage.
         assert_eq!(layer(&image, "Alpha").values[i], 1.0);
         assert_eq!(layer(&image, "Alpha").values[outside], 0.0);
+    }
+
+    /// The picture shown while rendering is the picture itself, without the
+    /// passes and the denoiser's data beside it.
+    #[test]
+    fn a_preview_is_the_picture_alone() {
+        use grid4d_scene::{Pass, Passes};
+        let doc = floor_scene(LightShadow::None);
+        let scene = textured_scene(&doc, &Pictures::new(), top_camera(), &[]);
+        let options = RenderOptions {
+            adaptive: Some(Adaptive {
+                min_samples: 2,
+                threshold: 0.05,
+            }),
+            ..options(48, 8, 2)
+        };
+        let passes: Passes = [Pass::Depth].into_iter().collect();
+        let mut progressive = Progressive::with_passes(&options, passes, &scene).with_denoising();
+        assert_eq!(progressive.preview(), progressive.image());
+        progressive.add_samples(&scene, &top_camera(), &options, u32::MAX, &RenderControl::default());
+        let (preview, image) = (progressive.preview(), progressive.image());
+        assert_eq!(preview.pixels, image.pixels);
+        assert_eq!(preview.sample_counts, image.sample_counts);
+        assert!(preview.passes.is_empty() && preview.guides.is_none());
+        assert!(image.passes.len() == 1 && image.guides.is_some());
     }
 
     /// Root mean square difference of two pictures' 8-bit sRGB values, over
