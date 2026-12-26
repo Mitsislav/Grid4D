@@ -56,6 +56,7 @@ pub(crate) fn offset_mut(tool: Tool, settings: &mut ModelingSettings) -> Option<
         | Tool::Mirror
         | Tool::Sculpt
         | Tool::Paint
+        | Tool::Joint
         | Tool::Array => None,
     }
 }

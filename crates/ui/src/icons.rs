@@ -305,6 +305,15 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 
 fn paint_object(c: &Canvas<'_>, tag: ObjectKindTag, soft: Color32) {
     match tag {
+        // Two joints and the bone between them.
+        ObjectKindTag::Joint => {
+            let bone = [(0.26, 0.74), (0.3, 0.46), (0.78, 0.22), (0.54, 0.7)];
+            c.fill_with(&bone, soft);
+            c.polyline(&bone, true);
+            c.line(bone[0], bone[2]);
+            c.disc((0.24, 0.76), 0.13);
+            c.disc((0.8, 0.2), 0.1);
+        }
         ObjectKindTag::Cube => {
             c.fill_with(&[(0.5, 0.08), (0.9, 0.29), (0.5, 0.5), (0.1, 0.29)], soft);
             c.polyline(

@@ -50,6 +50,7 @@ pub mod sculpting;
 pub mod shell;
 pub mod shortcuts;
 pub mod simulation;
+mod skeleton;
 pub mod sound;
 pub mod startup;
 pub mod textures;

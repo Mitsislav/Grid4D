@@ -547,6 +547,31 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
             }
         });
 
+        ui.menu_button(tr("Character"), |ui| {
+            tool_item(ui, editor, Tool::Joint);
+            create(ui, editor, ObjectKindTag::Joint);
+            ui.separator();
+            let joints = crate::skeleton::any_joint(&doc.scene, editor.selection.as_slice());
+            let align = ui
+                .add_enabled(joints, Button::new(tr("Align Joints")))
+                .on_hover_text(tr("Turns the selected joints and those below them along their bones"))
+                .on_disabled_hover_text(tr("Select a joint"));
+            if align.clicked() {
+                editor.commands.push(EditorCommand::AlignJoints);
+                ui.close();
+            }
+            let mirror = ui
+                .add_enabled(joints, Button::new(tr("Mirror Joints…")))
+                .on_hover_text(tr(
+                    "Copies the selected joints and what is below them to the other side",
+                ))
+                .on_disabled_hover_text(tr("Select a joint"));
+            if mirror.clicked() {
+                editor.show_mirror_joints = true;
+                ui.close();
+            }
+        });
+
         ui.menu_button(tr("Simulate"), |ui| {
             if ui
                 .button(tr("Bake Simulation"))
@@ -812,9 +837,10 @@ fn create(ui: &mut Ui, editor: &mut EditorState, tag: ObjectKindTag) {
 }
 
 fn tool_item(ui: &mut Ui, editor: &mut EditorState, tool: Tool) {
-    let button = Button::new(tr(tool.label()))
-        .shortcut_text(tool.shortcut())
-        .selected(editor.tool == tool);
+    let mut button = Button::new(tr(tool.label())).selected(editor.tool == tool);
+    if !tool.shortcut().is_empty() {
+        button = button.shortcut_text(tool.shortcut());
+    }
     if ui.add(button).clicked() {
         editor.tool = tool;
         ui.close();

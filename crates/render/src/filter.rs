@@ -17,6 +17,8 @@ pub enum FilterItem {
     Effector,
     /// Field objects (their outlines; their effect stays).
     Field,
+    /// Joints and the bones between them.
+    Joint,
     Camera,
     Light,
     /// A Sky's or Environment's background (its light stays).
@@ -29,7 +31,7 @@ pub enum FilterItem {
 }
 
 impl FilterItem {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Polygon,
         Self::Generator,
         Self::SubdivisionSurface,
@@ -37,6 +39,7 @@ impl FilterItem {
         Self::Deformer,
         Self::Effector,
         Self::Field,
+        Self::Joint,
         Self::Camera,
         Self::Light,
         Self::Sky,
@@ -51,6 +54,7 @@ impl FilterItem {
     pub const fn of(kind: ObjectKindTag) -> Option<Self> {
         match kind {
             ObjectKindTag::Null => None,
+            ObjectKindTag::Joint => Some(Self::Joint),
             ObjectKindTag::Cube
             | ObjectKindTag::Sphere
             | ObjectKindTag::Cylinder
@@ -132,6 +136,7 @@ impl FilterItem {
             Self::Effector => 1 << 10,
             Self::Sky => 1 << 11,
             Self::Field => 1 << 12,
+            Self::Joint => 1 << 13,
         }
     }
 }
@@ -146,7 +151,7 @@ impl ViewFilter {
     /// Everything shown.
     pub const ALL: Self = Self { hidden: 0 };
     /// Everything hidden.
-    pub const NONE: Self = Self { hidden: 0x1FFF };
+    pub const NONE: Self = Self { hidden: 0x3FFF };
 
     #[must_use]
     pub const fn shows(self, item: FilterItem) -> bool {

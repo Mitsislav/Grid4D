@@ -883,6 +883,7 @@ fn object_tab(
                 );
                 ui.end_row();
             }
+            ObjectKind::Joint(joint) => joint_rows(ui, k, joint),
             ObjectKind::Cube { size, segments } => {
                 for (axis, label) in ["Size . X", "Size . Y", "Size . Z"].into_iter().enumerate() {
                     length_row(ui, k, label, &mut size[axis]);
@@ -1459,6 +1460,12 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
                 ui.end_row();
                 check_row(ui, "Selected Only", &mut m.selected_only);
                 check_row(ui, "Split", &mut m.split);
+            }
+            Tool::Joint => {
+                let m = &mut editor.joint_settings;
+                check_row(ui, "Place in the Middle", &mut m.middle);
+                check_row(ui, "Align", &mut m.align);
+                check_row(ui, "Move Children", &mut m.move_children);
             }
             Tool::PolygonPen => {
                 attr_label(ui, "Snap Distance", LABEL_WIDTH);
@@ -5003,6 +5010,23 @@ fn check_row(ui: &mut Ui, label: &str, value: &mut bool) {
     let field = ui.checkbox(value, "");
     name_field(ui, &field, label);
     ui.end_row();
+}
+
+/// A joint: how the bones to the joints below it are drawn.
+fn joint_rows(ui: &mut Ui, k: &mut KeyRows, joint: &mut grid4d_scene::Joint) {
+    use grid4d_scene::{BoneStyle, Joint};
+    choice_row(ui, "Bone", &mut joint.bone, &BoneStyle::ALL, |b| tr(b.label()));
+    if joint.bone == BoneStyle::Filled {
+        let mut automatic = joint.thickness.is_none();
+        check_row(ui, "Automatic Thickness", &mut automatic);
+        if automatic {
+            joint.thickness = None;
+        } else {
+            let thickness = joint.thickness.get_or_insert(5.0);
+            length_row(ui, k, "Thickness", thickness);
+            *thickness = thickness.clamp(0.0, Joint::MAX_THICKNESS);
+        }
+    }
 }
 
 fn walk_rows(ui: &mut Ui, options: &mut WalkOptions) {

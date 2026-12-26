@@ -230,6 +230,14 @@ tag's commands into document edits. Generator inputs, including nested
 generators and Fracture pieces, use the requested sculpt level before
 the cache lookup. Hard edge changes invalidate the subdivision cache.
 
+**Joints.** A joint is an ordinary object (`ObjectKind::Joint`) without a
+mesh. Evaluation lists the shown ones with the joint above each
+(`EvaluatedScene::joints`); the viewport paints bones from that list over the
+finished picture and picks them on the screen, so renders never see them. The
+maths of aligning and mirroring is pure (`grid4d_geom::joints`);
+`ui/src/skeleton.rs` turns it into edits. A joint's Z axis points along its
+bone, so that P bends a limb; a mirrored joint takes the same P.
+
 **Files.** A released `.g4d` version never changes. The current module
 (`io/src/v10.rs`) reads and writes. Older archives pass through JSON
 upgrades one version at a time (`v3.rs` through `v9.rs`). Each frozen

@@ -28,6 +28,9 @@ pub const CAMERA_MARKER_SIZE: f32 = 40.0;
 pub enum ObjectKind {
     /// Empty transform used to group other objects.
     Null,
+    /// Where a figure bends (step 22.2): an empty transform like a Null, with
+    /// a bone drawn to each joint below it.
+    Joint(crate::Joint),
     /// Box; `segments` subdivide X, Y and Z.
     Cube { size: Vec3, segments: [u32; 3] },
     /// UV sphere; `segments` around the axis, half as many from pole to pole.
@@ -281,6 +284,7 @@ pub enum ObjectKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ObjectKindTag {
     Null,
+    Joint,
     Cube,
     Sphere,
     Cylinder,
@@ -360,8 +364,9 @@ pub enum ObjectKindTag {
 }
 
 impl ObjectKindTag {
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 75] = [
         Self::Null,
+        Self::Joint,
         Self::Cube,
         Self::Sphere,
         Self::Cylinder,
@@ -534,6 +539,7 @@ impl ObjectKindTag {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Null => "Null",
+            Self::Joint => "Joint",
             Self::Cube => "Cube",
             Self::Sphere => "Sphere",
             Self::Cylinder => "Cylinder",
@@ -616,6 +622,7 @@ impl ObjectKindTag {
     pub fn default_kind(self) -> ObjectKind {
         match self {
             Self::Null => ObjectKind::Null,
+            Self::Joint => ObjectKind::Joint(crate::Joint::default()),
             Self::Cube => ObjectKind::Cube {
                 size: Vec3::splat(200.0),
                 segments: [1, 1, 1],
@@ -969,6 +976,7 @@ impl ObjectKind {
     pub const fn tag(&self) -> ObjectKindTag {
         match self {
             Self::Null => ObjectKindTag::Null,
+            Self::Joint(_) => ObjectKindTag::Joint,
             Self::Cube { .. } => ObjectKindTag::Cube,
             Self::Sphere { .. } => ObjectKindTag::Sphere,
             Self::Cylinder { .. } => ObjectKindTag::Cylinder,
@@ -1063,6 +1071,7 @@ impl ObjectKind {
             // An Instance shows a linked object, not its children; a Matrix's
             // and a Text Clones' children are ordinary objects.
             Self::Null
+            | Self::Joint(_)
             | Self::Instance { .. }
             | Self::Matrix { .. }
             | Self::TextClones { .. }
@@ -1315,6 +1324,7 @@ impl ObjectKind {
         let half = match *self {
             // A generator's extent is its result's: evaluation knows it.
             Self::Null
+            | Self::Joint(_)
             | Self::SubdivisionSurface { .. }
             | Self::Extrude { .. }
             | Self::Lathe(_)

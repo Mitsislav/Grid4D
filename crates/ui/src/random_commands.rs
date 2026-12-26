@@ -145,7 +145,37 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         _ => SelectMode::Remove,
     };
 
-    match rng.below(73) {
+    match rng.below(75) {
+        // Joints: drawn, put into bones, aligned, mirrored.
+        73 | 74 => {
+            let joints: Vec<NodeId> = ids
+                .iter()
+                .copied()
+                .filter(|&id| crate::skeleton::is_joint(&doc.scene, id))
+                .collect();
+            let joint = (!joints.is_empty()).then(|| joints[rng.below(joints.len())]);
+            editor.joint_settings.align = rng.chance(2);
+            match (joint, rng.below(6)) {
+                (Some(below), 0) => EditorCommand::InsertJoint {
+                    below,
+                    place: rng.vec(300.0),
+                },
+                (Some(id), 1) => {
+                    editor.selection.set_single(id);
+                    EditorCommand::AlignJoints
+                }
+                (Some(id), 2) => {
+                    editor.selection.set_single(id);
+                    editor.mirror_joints.axis = grid4d_scene::Axis::ALL[rng.below(3)];
+                    editor.mirror_joints.world = rng.chance(2);
+                    EditorCommand::MirrorJoints
+                }
+                (above, _) => EditorCommand::PlaceJoint {
+                    place: rng.vec(300.0),
+                    above,
+                },
+            }
+        }
         // The document's sound: added, moved, fitted to, removed (its file
         // need not exist; embedding a missing one is an alert).
         72 => match (&mut doc.sound, rng.below(5)) {

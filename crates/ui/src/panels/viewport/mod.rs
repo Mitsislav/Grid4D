@@ -8,6 +8,7 @@ mod frame_time;
 mod gizmo;
 mod gpu_view;
 mod join_tools;
+mod joint_tool;
 mod mesh_tools;
 mod overlay;
 mod pen_tool;
@@ -170,7 +171,7 @@ const STYLE_MENU: [(DisplayStyle, &str, &str); 2] = [
 ];
 
 /// The Filter menu: object types, then elements of the view.
-const FILTER_OBJECTS: [(FilterItem, &str); 10] = [
+const FILTER_OBJECTS: [(FilterItem, &str); 11] = [
     (FilterItem::Polygon, key("Polygon")),
     (FilterItem::Generator, key("Generator")),
     (FilterItem::SubdivisionSurface, key("Subdivision Surface")),
@@ -178,6 +179,7 @@ const FILTER_OBJECTS: [(FilterItem, &str); 10] = [
     (FilterItem::Deformer, key("Deformer")),
     (FilterItem::Effector, key("Effector")),
     (FilterItem::Field, key("Field")),
+    (FilterItem::Joint, key("Joint")),
     (FilterItem::Camera, key("Camera")),
     (FilterItem::Light, key("Light")),
     (FilterItem::Sky, key("Sky")),
@@ -329,6 +331,7 @@ pub struct ViewportPanel {
     /// The Pen's press, pull and preview.
     pen: pen_tool::PenState,
     polygon_pen: polygon_pen::PolygonPenState,
+    joint_tool: joint_tool::JointToolState,
     /// A deformer's strength handle being dragged.
     deformer_drag: Option<deformer_tools::DeformerDrag>,
     /// The render region being drawn or reshaped.
@@ -404,6 +407,7 @@ impl ViewportPanel {
             point_stroke: None,
             pen: pen_tool::PenState::default(),
             polygon_pen: polygon_pen::PolygonPenState::default(),
+            joint_tool: joint_tool::JointToolState::default(),
             deformer_drag: None,
             region_drag: None,
             times: frame_time::FrameTimes::default(),
@@ -895,6 +899,7 @@ impl ViewportPanel {
             if !self.sculpt_tool(ui, &response, rect, doc, editor)
                 && !self.pen_tool(ui, &response, rect, doc, editor)
                 && !self.polygon_pen(ui, &response, rect, doc, editor)
+                && !self.joint_tool(ui, &response, rect, doc, editor)
                 && !self.handle_drag(ui, &response, rect, doc, editor)
                 && !self.mesh_tools(ui, &response, rect, doc, editor)
                 && !self.cut_tools(ui, &response, rect, editor)
@@ -1070,6 +1075,14 @@ impl ViewportPanel {
             self.paint_clone_selection(painter, rect, doc, editor);
             self.paint_matrices(painter, rect, doc);
         }
+        // Never over a Render View's picture.
+        let rendered = editor
+            .renders
+            .view_render()
+            .is_some_and(|view| view.key.view == index && view.picture.has_pixels());
+        if !rendered {
+            self.paint_joints(painter, rect, editor, interactive);
+        }
         overlay::view_label(painter, rect, &label);
         if editor.animation.autokey {
             overlay::autokey_frame(painter, rect);
@@ -1200,7 +1213,8 @@ impl ViewportPanel {
             | Tool::Pen
             | Tool::PolygonPen
             | Tool::Sculpt
-            | Tool::Paint => {}
+            | Tool::Paint
+            | Tool::Joint => {}
             // A click with Bevel/Bridge/Weld still selects; show what it would pick.
             Tool::Bevel | Tool::Bridge | Tool::Weld => {
                 let view = self.screen_view(rect);
@@ -1690,6 +1704,11 @@ impl ViewportPanel {
             return;
         }
         let mode = SelectMode::from_modifiers(modifiers);
+        // Joints lie inside meshes: they are chosen before them.
+        if let Some(hit) = self.joint_at(rect, pointer) {
+            editor.commands.push(EditorCommand::Select { id: hit.joint(), mode });
+            return;
+        }
         // A spline right under the pointer wins over the surface behind it.
         let near = pointer - rect.min;
         let curve = pick_curve(
@@ -1905,6 +1924,7 @@ const fn component_hint(component: Component, tool: Tool, active: bool) -> &'sta
             );
         }
         Tool::PolygonPen => return Tool::PolygonPen.hint(),
+        Tool::Joint => return Tool::Joint.hint(),
         Tool::ExtrudeAlongSpline => return Tool::ExtrudeAlongSpline.hint(),
         Tool::Mirror => return Tool::Mirror.hint(),
         Tool::Array => return Tool::Array.hint(),
@@ -4524,5 +4544,191 @@ mod tests {
         let axis = shown_at(&h, child).y_axis.truncate().normalize();
         assert!(moved.normalize().dot(axis) > 0.999, "along its own axis: {moved}");
         assert_eq!(h.editor.history.undo_label(), Some("Move"));
+    }
+
+    /// A Joint tool over an upright cylinder, 40 cm thick, in front of the
+    /// camera.
+    fn limb() -> Harness {
+        let mut h = Harness::new();
+        h.doc = Document::new("Limb");
+        let mut limb = grid4d_scene::Node::new(
+            "Limb",
+            ObjectKind::Cylinder {
+                radius: 20.0,
+                height: 300.0,
+                rotation_segments: 48,
+                height_segments: 1,
+            },
+        );
+        limb.data.transform.position = Vec3::new(0.0, 150.0, 0.0);
+        h.doc.scene.insert(limb);
+        h.editor.selection = Selection::default();
+        h.editor.tool = Tool::Joint;
+        h.viewport.camera.target = Vec3::new(0.0, 150.0, 0.0);
+        h.viewport.camera.pitch = 0.0;
+        h.frame(vec![]);
+        h
+    }
+
+    impl Harness {
+        /// A click at the screen place of `world`, with Ctrl held if `ctrl`.
+        fn click_at(&mut self, world: Vec3, ctrl: bool) {
+            let at = self.viewport.screen_position(world).unwrap();
+            let modifiers = if ctrl { Modifiers::COMMAND } else { Modifiers::NONE };
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            };
+            self.time += 1.0; // never a double click
+            self.frame(vec![Event::ModifiersChanged(modifiers), Event::PointerMoved(at)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+            self.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        }
+
+        fn joint_places(&self) -> Vec<Vec3> {
+            self.viewport.evaluated.joints().iter().map(|j| j.place).collect()
+        }
+    }
+
+    #[test]
+    fn three_clicks_along_a_limb_make_a_chain_in_its_axis() {
+        let mut h = limb();
+        for y in [280.0, 150.0, 20.0] {
+            h.click_at(Vec3::new(0.0, y, 0.0), true);
+        }
+        let joints = h.viewport.evaluated.joints().to_vec();
+        let above: Vec<Option<usize>> = joints.iter().map(|j| j.above).collect();
+        assert_eq!(above, [None, Some(0), Some(1)]);
+        for (joint, y) in joints.iter().zip([280.0, 150.0, 20.0]) {
+            let place = joint.place;
+            assert!(place.x.hypot(place.z) < 1.0 && (place.y - y).abs() < 3.0, "{place}");
+        }
+        assert_eq!(h.editor.history.undo_len(), 3);
+        assert_eq!(h.editor.history.undo_label(), Some("Add Joint"));
+        assert_eq!(h.editor.selection.active(), Some(joints[2].id));
+        // The first two point down the limb.
+        for joint in &joints[..2] {
+            let z = h.doc.scene.world_matrix(joint.id).z_axis.truncate();
+            assert!(z.dot(Vec3::NEG_Y) > 0.99, "{z}");
+        }
+
+        // A click on the bone puts one in it; the others stay.
+        let before = h.joint_places();
+        h.click_at(before[1].lerp(before[2], 0.5), true);
+        let after = h.viewport.evaluated.joints().to_vec();
+        assert_eq!(after.len(), 4);
+        for (now, was) in [after[0], after[1], after[3]].iter().zip(&before) {
+            assert!(now.place.abs_diff_eq(*was, 1e-2), "{} was {was}", now.place);
+        }
+        assert_eq!(after[3].above, Some(2));
+        assert!((after[2].place.y - 85.0).abs() < 4.0);
+        for _ in 0..4 {
+            h.editor.commands.push(EditorCommand::Undo);
+            h.frame(vec![]);
+        }
+        assert_eq!(h.doc.scene.len(), 1);
+    }
+
+    #[test]
+    fn joints_beside_meshes_go_on_a_plane_and_on_the_surface_when_asked() {
+        let mut h = limb();
+        h.editor.joint_settings.middle = false;
+        h.click_at(Vec3::new(0.0, 150.0, 0.0), true);
+        let skin = h.joint_places()[0];
+        assert!((skin.x.hypot(skin.z) - 20.0).abs() < 0.5, "{skin}");
+        // Beside the limb: as far from the eye as the joint before.
+        h.click_at(skin + h.viewport.camera.right() * 80.0, true);
+        let beside = h.joint_places()[1];
+        assert!(
+            beside.abs_diff_eq(skin + h.viewport.camera.right() * 80.0, 0.5),
+            "{beside}"
+        );
+        // Nothing selected: a new skeleton, on the grid's plane.
+        h.viewport.camera.pitch = 0.5;
+        h.click_at(Vec3::new(150.0, 0.0, 30.0), false);
+        assert!(h.editor.selection.is_empty());
+        h.click_at(Vec3::new(150.0, 0.0, 30.0), true);
+        let joints = h.viewport.evaluated.joints();
+        assert_eq!(joints[2].above, None);
+        assert!(
+            joints[2].place.abs_diff_eq(Vec3::new(150.0, 0.0, 30.0), 0.5),
+            "{}",
+            joints[2].place
+        );
+    }
+
+    #[test]
+    fn a_joint_is_dragged_with_one_undo_step_and_escape_brings_it_back() {
+        let mut h = limb();
+        for y in [280.0, 150.0, 20.0] {
+            h.click_at(Vec3::new(0.0, y, 0.0), true);
+        }
+        let before = h.joint_places();
+        let from = h.viewport.screen_position(before[1]).unwrap();
+        let to = before[1] + h.viewport.camera.right() * 60.0;
+        let to = (to, h.viewport.screen_position(to).unwrap());
+        h.drag(from, to.1);
+        let after = h.joint_places();
+        assert!(after[1].abs_diff_eq(to.0, 0.5), "{} is not {}", after[1], to.0);
+        assert!(after[0].abs_diff_eq(before[0], 1e-2) && after[2].abs_diff_eq(before[2], 1e-2));
+        assert_eq!(h.editor.history.undo_len(), 4);
+        assert_eq!(h.editor.history.undo_label(), Some("Move Joint"));
+        assert_eq!(h.editor.selection.active(), Some(h.viewport.evaluated.joints()[1].id));
+
+        // Esc gives it back and records nothing.
+        h.frame(vec![Event::PointerMoved(to.1), Harness::button(to.1, true)]);
+        for _ in 0..3 {
+            h.frame(vec![Event::PointerMoved(from)]);
+        }
+        assert!(!h.joint_places()[1].abs_diff_eq(after[1], 1.0));
+        h.frame(vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        h.frame(vec![Harness::button(from, false)]);
+        h.frame(vec![]);
+        assert_eq!(h.joint_places(), after);
+        assert_eq!(h.editor.history.undo_len(), 4);
+        h.editor.commands.push(EditorCommand::Undo);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        assert_eq!(h.joint_places(), before);
+    }
+
+    #[test]
+    fn joints_are_chosen_before_the_mesh_round_them_and_the_filter_hides_them() {
+        let mut h = limb();
+        for y in [280.0, 20.0] {
+            h.click_at(Vec3::new(0.0, y, 0.0), true);
+        }
+        let joints: Vec<NodeId> = h.viewport.evaluated.joints().iter().map(|j| j.id).collect();
+        let limb = h.doc.scene.roots()[0];
+        h.editor.tool = Tool::Move;
+        h.editor.selection = Selection::default();
+        h.frame(vec![]);
+        h.click_at(Vec3::new(0.0, 20.0, 0.0), false);
+        assert_eq!(h.editor.selection.active(), Some(joints[1]));
+        // The bone selects the joint it starts from.
+        h.editor.selection = Selection::default();
+        h.click_at(Vec3::new(0.0, 180.0, 0.0), false);
+        assert_eq!(h.editor.selection.active(), Some(joints[0]));
+        // A frame takes joints like objects.
+        h.editor.selection = Selection::default();
+        h.editor.tool = Tool::RectangleSelection;
+        let at = h.viewport.screen_position(Vec3::new(0.0, 20.0, 0.0)).unwrap();
+        h.drag(at - vec2(30.0, 30.0), at + vec2(30.0, 30.0));
+        assert_eq!(h.editor.selection.as_slice(), [joints[1]]);
+        // Hidden: the mesh is chosen.
+        h.viewport.filter.set(FilterItem::Joint, false);
+        h.editor.selection = Selection::default();
+        h.editor.tool = Tool::Move;
+        h.click_at(Vec3::new(0.0, 180.0, 0.0), false);
+        assert_eq!(h.editor.selection.active(), Some(limb));
     }
 }

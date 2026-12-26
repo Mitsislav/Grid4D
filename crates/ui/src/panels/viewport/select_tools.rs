@@ -500,18 +500,21 @@ impl ViewportPanel {
             if mode == SelectMode::Replace {
                 editor.commands.push(EditorCommand::DeselectAll);
             }
+            let mode = if mode == SelectMode::Remove {
+                SelectMode::Remove
+            } else {
+                SelectMode::Add
+            };
             for node in self.evaluated.nodes() {
                 if node.pick != PickShape::None
                     && self.filter.shows_object(node.kind)
                     && project(&view_proj, rect, node.world.w_axis.truncate()).is_some_and(|p| frame.contains(p))
                 {
-                    let mode = if mode == SelectMode::Remove {
-                        SelectMode::Remove
-                    } else {
-                        SelectMode::Add
-                    };
                     editor.commands.push(EditorCommand::Select { id: node.id, mode });
                 }
+            }
+            for id in self.joints_in_frame(rect, frame) {
+                editor.commands.push(EditorCommand::Select { id, mode });
             }
         }
     }

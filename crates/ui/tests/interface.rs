@@ -6,7 +6,10 @@
 #![allow(clippy::unwrap_used, reason = "test code")]
 
 use egui::{Key, Modifiers, PointerButton, Pos2, accesskit::Role};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use glam::Vec3;
 use grid4d_scene::{Document, NodeId, ObjectKind, ObjectKindTag};
 use grid4d_ui::{
@@ -621,4 +624,59 @@ fn render_with_is_chosen_in_the_preferences_and_the_viewer_names_what_rendered()
     }
     harness.run_steps(2);
     harness.get_by_label_contains("Processor (no graphics card can be used)");
+}
+
+#[test]
+fn a_leg_is_drawn_and_mirrored_from_the_character_menu() {
+    let mut harness = harness();
+    harness.state_mut().editor.selection = grid4d_ui::Selection::default();
+    harness.run_steps(2);
+    harness.get_by_label("Character").click();
+    harness.run_steps(2);
+    assert!(
+        harness.get_by_label("Mirror Joints…").accesskit_node().is_disabled(),
+        "nothing to mirror"
+    );
+    harness.get_by_label("Joint Tool").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().editor.tool, grid4d_ui::Tool::Joint);
+    // Its options show in the Attribute Manager.
+    harness.get_by_label("Place in the Middle");
+
+    // Two joints on the floor, away from the demo's objects.
+    let steps = harness.state().editor.history.undo_len();
+    for x in [250.0, 340.0] {
+        let at = harness
+            .state()
+            .panels
+            .viewport
+            .screen_position(Vec3::new(x, 0.0, 150.0));
+        click_at(&mut harness, at.unwrap(), Modifiers::COMMAND, 1);
+    }
+    let shell = harness.state();
+    assert_eq!(shell.editor.history.undo_len(), steps + 2);
+    let (first, second) = (id_of(shell, "Joint"), id_of(shell, "Joint.1"));
+    assert_eq!(shell.doc.scene.get(second).unwrap().parent(), Some(first));
+    let place = shell.doc.scene.world_matrix(first).w_axis.truncate();
+    assert!(place.abs_diff_eq(Vec3::new(250.0, 0.0, 150.0), 1.0), "{place}");
+
+    // The other side, across the world's X.
+    let joint = row(&harness, "Joint").center();
+    click_at(&mut harness, joint, Modifiers::NONE, 1);
+    harness.get_by_label("Character").click();
+    harness.run_steps(2);
+    harness.get_by_label("Mirror Joints…").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "World").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "OK").click();
+    harness.run_steps(3);
+    let shell = harness.state();
+    assert!(!shell.editor.show_mirror_joints);
+    assert_eq!(shell.editor.history.undo_label(), Some("Mirror Joints"));
+    assert_eq!(selected(&harness), ["Joint.2"]);
+    let copy = shell.doc.scene.world_matrix(id_of(shell, "Joint.2")).w_axis.truncate();
+    assert!(copy.abs_diff_eq(Vec3::new(-place.x, place.y, place.z), 1e-2), "{copy}");
+    undo(&mut harness);
+    assert_eq!(selected(&harness), ["Joint"]);
 }

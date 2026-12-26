@@ -52,8 +52,8 @@ use grid4d_geom::{
     surface::{CapType, ExtrudeDirection, Extrusion, Lathe, Loft, Sweep},
 };
 use grid4d_scene::{
-    AreaShape, Boolean, BooleanMode, Denoise, Environment, Join, Lens, LinkMode, Linking, NoiseThreshold, Pass,
-    PngPasses, Reduce, RenderRegion, ShutterPosition, Sky, SunPlacement,
+    AreaShape, BoneStyle, Boolean, BooleanMode, Denoise, Environment, Join, Joint, Lens, LinkMode, Linking,
+    NoiseThreshold, Pass, PngPasses, Reduce, RenderRegion, ShutterPosition, Sky, SunPlacement,
 };
 use grid4d_scene::{
     Axis, Body, CachedBody, CollisionShape, ComponentState, Components, Curve, Document, Falloff, FrameNaming,
@@ -2822,6 +2822,14 @@ impl From<PluginValueKindDto> for PluginValue {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum KindDto {
     Null,
+    /// A joint of a skeleton (version 10, step 22.2); defaults omitted.
+    Joint {
+        #[serde(default, skip_serializing_if = "BoneStyleDto::is_solid")]
+        bone: BoneStyleDto,
+        /// How thick its bones are drawn; a share of their length when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thickness: Option<f32>,
+    },
     /// A daylight sky (version 5, step 16.3).
     Sky(SkyDto),
     /// A picture all round (version 5, step 16.3): its texture by index in
@@ -6070,6 +6078,46 @@ impl From<ProjectModeDto> for ProjectMode {
         }
     }
 }
+/// How a joint's bones are drawn (version 10, step 22.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BoneStyleDto {
+    #[default]
+    Filled,
+    Line,
+    None,
+}
+
+impl BoneStyleDto {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_solid(&self) -> bool {
+        *self == Self::Filled
+    }
+}
+
+impl From<BoneStyle> for BoneStyleDto {
+    fn from(style: BoneStyle) -> Self {
+        match style {
+            BoneStyle::Filled => Self::Filled,
+            BoneStyle::Line => Self::Line,
+            BoneStyle::None => Self::None,
+        }
+    }
+}
+
+impl From<BoneStyleDto> for BoneStyle {
+    fn from(style: BoneStyleDto) -> Self {
+        match style {
+            BoneStyleDto::Filled => Self::Filled,
+            BoneStyleDto::Line => Self::Line,
+            BoneStyleDto::None => Self::None,
+        }
+    }
+}
+
 /// The plane a Symmetry mirrors across (version 6, step 17.4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -7267,6 +7315,10 @@ impl KindDto {
     fn new(kind: &ObjectKind, object: &str, meshes: &mut MeshTable) -> Self {
         match *kind {
             ObjectKind::Null => Self::Null,
+            ObjectKind::Joint(joint) => Self::Joint {
+                bone: joint.bone.into(),
+                thickness: joint.thickness,
+            },
             ObjectKind::Sky(ref sky) => Self::Sky(SkyDto::new(sky)),
             ObjectKind::Environment(ref environment) => Self::Environment {
                 // Written by the object, which has the texture table.
@@ -7776,6 +7828,10 @@ impl KindDto {
     fn into_kind(self, meshes: &[MeshHandle], object: &str) -> Result<ObjectKind, IoError> {
         Ok(match self {
             Self::Null => ObjectKind::Null,
+            Self::Joint { bone, thickness } => ObjectKind::Joint(Joint {
+                bone: bone.into(),
+                thickness: thickness.map(|t| t.clamp(0.0, Joint::MAX_THICKNESS)),
+            }),
             Self::Cube { size, segments } => ObjectKind::Cube {
                 size: Vec3::from_array(size),
                 segments,
@@ -8666,6 +8722,7 @@ impl KindDto {
     fn parameters(&self) -> Vec<f32> {
         match *self {
             Self::Null | Self::Polygon { .. } | Self::SubdivisionSurface { .. } | Self::Loft { .. } => Vec::new(),
+            Self::Joint { thickness, .. } => thickness.into_iter().collect(),
             Self::Boolean { weld, .. } => vec![weld],
             Self::Symmetry { tolerance, .. } | Self::Join { tolerance, .. } => vec![tolerance],
             Self::Instance { .. } | Self::SplineBoolean { .. } => Vec::new(),

@@ -23,8 +23,8 @@ A skin ([deformer-skin.md](deformer-skin.md)) then follows them.
 
 | Name | Type / range | Default | Effect |
 |------|--------------|---------|--------|
-| Bone | Solid, Line, None | Solid | How the bones from this joint to the joints below it are drawn. With None only the joint itself is seen |
-| Thickness | Automatic or a length | Automatic | How thick a Solid bone is drawn. Automatic: a tenth of its length |
+| Bone | Filled, Line, None | Filled | How the bones from this joint to the joints below it are drawn. With None only the joint itself is seen |
+| Thickness | Automatic or a length | Automatic | How thick a Filled bone is drawn. Automatic: a tenth of its length |
 
 The colour is the object's display colour. Position, Rotation and Scale work and
 animate as on any object.
@@ -34,7 +34,7 @@ animate as on any object.
 | Name | Type / range | Default | Effect |
 |------|--------------|---------|--------|
 | Place in the Middle | bool | on | A click on a mesh puts the joint half-way through it, where the bone of a limb belongs. Off: on the surface |
-| Align | bool | on | Turns each joint towards the next one while a chain is drawn (see *Alignment*) |
+| Align | bool | on | Turns each joint towards the next one while a chain is drawn or a joint dragged (see *Alignment*) |
 | Move Children | bool | off | Off: dragging a joint leaves the joints below it where they are. On: they come along |
 
 ## Behaviour
@@ -67,10 +67,15 @@ animate as on any object.
     first joint, on the grid's plane.
   It becomes the child of the selected joint, or a new root, and is then selected,
   so the next Ctrl+click goes on with the chain. Hidden meshes are not hit.
-- **Ctrl+click on a bone** puts a joint in the middle of the chain there: the joints
-  below it become its children and stay where they are.
+- **Ctrl+click on a joint** selects it: the next one goes on from there, which is how a
+  branch begins. No joint is put on top of another.
+- **Ctrl+click on a bone**, near its middle line, puts a joint in the middle of the chain
+  there: the joint below it becomes its child and stays where it is.
+- While Ctrl is held, a line from the selected joint to the cursor shows the bone a click
+  would make.
 - **Drag a joint** to move it over the plane facing the view; snapping works as in the
-  Move tool. *Move Children* decides about the ones below.
+  Move tool. *Move Children* decides about what is below. With *Align*, the joints that
+  pointed along their bones still do. Esc brings the joint back.
 - **Click** a joint to select it, **click** empty space to select none: the next
   Ctrl+click begins a new skeleton.
 - Every click or drag is one undo step.
@@ -86,11 +91,13 @@ whichever way the limb lies.
   so that a knee or an elbow bends with one number; a straight chain takes the turn
   that changes the joint above it least. An end joint has its parent's rotation.
 - With several children the first joint in the Object Manager is the one a joint
-  points to.
+  points to. A branch drawn later does not turn it.
+- Joints turned by hand, and those above them, are not turned by drawing or dragging.
 - **Character ▸ Align Joints** does this to the selected joints and all below them.
   Joints keep their places. A skin bound to them does not change its shape (from
-  step 22.3 on). Joints with rotation keys are left as they are, and a message says
-  how many: turning them would break their animation.
+  step 22.3 on). Joints with rotation keys are left as they are, and so are joints with
+  keyed objects directly below them; a message says how many. Turning them would break
+  the animation. Protected joints and those a Target or Along Path tag turns stay too.
 
 ### Mirroring
 
@@ -107,7 +114,11 @@ the other side.
 - They are built so that the **same bend gives the mirrored pose**: P has the same
   value on both sides; H and B have the opposite sign.
 - Keys, tags and other objects below the joints are copied too; keys are turned over
-  with the axes. Links between copied objects point to the copies.
+  with the axes. Links between copied objects point to the copies. Other objects come to
+  the mirrored place with their own shape unchanged.
+- When the mirror is askew to the parent's axes (*World*, below a turned parent), the
+  numbers of a keyed joint mix: its copy gets a key in position and rotation wherever the
+  original had one.
 - A joint lying on the mirror is copied like the others: select the leg, not the spine.
 
 ### Edge cases
@@ -124,10 +135,11 @@ the other side.
 |-------|-------|
 | `ObjectKind::Joint(Joint { bone, thickness })`, a tag of its own | `grid4d-scene` (`node.rs`, `joint.rs`) |
 | Alignment, mirrored places, the middle of a mesh along a ray | pure functions in `grid4d_geom::joints` |
-| Bones as a list of (joint, child, colour) | `grid4d-eval`, a reused buffer; no mesh, no pick shape |
-| Drawing over the scene, picking on the screen | `grid4d-render`, `viewport/overlay.rs` |
-| `Tool::Joint`, its page | `viewport/joint_tool.rs`, `panels/attributes.rs` |
-| Align, Mirror | `EditorCommand`s through `commit`; menu *Character* |
+| The shown joints, each with its place and the joint above it | `EvaluatedScene::joints` (`grid4d-eval`, `skeleton.rs`), a reused buffer; no mesh, no pick shape |
+| Bones' shapes, picking on the screen, the middle of a mesh | `grid4d_render::{BoneShape, pick_joint, place_in_mesh}` |
+| Placing, inserting, moving, aligning, mirroring as edits | `ui/src/skeleton.rs` |
+| `Tool::Joint`, its page, bones painted over the view | `viewport/joint_tool.rs`, `panels/attributes.rs` |
+| Align, Mirror | `EditorCommand`s through `commit`; menu *Character*, `panels/mirror_joints.rs` |
 | Filter | `FilterItem::Joint` |
 | File | `.g4d` v10: kind `joint` |
 
@@ -137,13 +149,13 @@ command, not with a tool to drag.
 
 ## Acceptance criteria
 
-- [ ] Three Ctrl+clicks along a cylinder give a chain in its axis, each joint the child
+- [x] Three Ctrl+clicks along a cylinder give a chain in its axis, each joint the child
       of the one before, in three undo steps.
-- [ ] A joint put into a bone leaves every other joint in its place.
-- [ ] After Align every joint's Z points to its first child joint, no joint has moved,
+- [x] A joint put into a bone leaves every other joint in its place.
+- [x] After Align every joint's Z points to its first child joint, no joint has moved,
       and undo restores the exact rotations.
-- [ ] Turning a mirrored elbow by the same P gives the mirrored place of the hand.
-- [ ] Bones are seen through a mesh, chosen before it, hidden by the Filter, and in no
+- [x] Turning a mirrored elbow by the same P gives the mirrored place of the hand.
+- [x] Bones are seen through a mesh, chosen before it, hidden by the Filter, and in no
       render.
-- [ ] Joints survive save and reload; a version 9 file that names one is refused.
-- [ ] 200 joints playing over a mesh allocate nothing per frame.
+- [x] Joints survive save and reload; a version 9 file that names one is refused.
+- [x] 200 joints playing over a mesh allocate nothing per frame.

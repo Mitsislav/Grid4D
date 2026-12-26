@@ -235,6 +235,7 @@ pub fn gltf_document(objects: &Objects, buffer_uri: Option<&str>) -> Result<(Vec
             }
             // Baked by the caller; whatever is left has no geometry here.
             ObjectKind::Null
+            | ObjectKind::Joint(_)
             | ObjectKind::Cube { .. }
             | ObjectKind::Sphere { .. }
             | ObjectKind::Cylinder { .. }

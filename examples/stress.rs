@@ -167,7 +167,7 @@ fn textured(mut doc: Document, projection: Projection) -> Result<Document, grid4
         let Some(node) = doc.scene.get_mut(id) else { continue };
         if matches!(
             node.data.kind,
-            ObjectKind::Null | ObjectKind::Camera { .. } | ObjectKind::Light { .. }
+            ObjectKind::Null | ObjectKind::Joint(_) | ObjectKind::Camera { .. } | ObjectKind::Light { .. }
         ) {
             continue;
         }

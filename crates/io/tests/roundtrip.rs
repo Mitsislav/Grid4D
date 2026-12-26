@@ -66,6 +66,7 @@ fn version_4_kinds() -> Vec<ObjectKindTag> {
                     | ObjectKindTag::Smooth
                     | ObjectKindTag::Explode
                     | ObjectKindTag::PointOffsets
+                    | ObjectKindTag::Joint
             ) && !ObjectKindTag::FIELDS.contains(t)
                 // Step 18.5's effectors: version 7's (the first two are 1.0's).
                 && !ObjectKindTag::EFFECTORS[2..].contains(t)
@@ -468,6 +469,43 @@ proptest! {
         let as_v9 = grid4d_io::from_bytes(&labelled(&bytes, 9)).unwrap();
         prop_assert!(grid4d_io::to_bytes(&as_v9).unwrap() == bytes, "version 9 read differently");
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 8)).is_err());
+    }
+
+    /// Joints round-trip with their settings and their place in the tree; a
+    /// version 9 file refuses them.
+    #[test]
+    fn joints_round_trip_and_a_version_9_file_refuses_them(
+        chain in prop::collection::vec(
+            (0usize..3, prop::option::of(0.0f32..500.0), vector(-100.0..100.0), vector(-3.0..3.0)),
+            1..6,
+        ),
+    ) {
+        let mut doc = Document::new("Skeleton");
+        let mut above = None;
+        for &(bone, thickness, position, rotation) in &chain {
+            let joint = grid4d_scene::Joint { bone: grid4d_scene::BoneStyle::ALL[bone], thickness };
+            let mut node = Node::new(doc.scene.unique_name("Joint"), ObjectKind::Joint(joint));
+            node.data.transform.position = position;
+            node.data.transform.rotation = rotation;
+            above = Some(match above {
+                Some(parent) => doc.scene.insert_child(parent, node).unwrap(),
+                None => doc.scene.insert(node),
+            });
+        }
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes);
+        let mut at = loaded.scene.roots().first().copied();
+        for &(bone, thickness, position, rotation) in &chain {
+            let node = loaded.scene.get(at.unwrap()).unwrap();
+            let joint = grid4d_scene::Joint { bone: grid4d_scene::BoneStyle::ALL[bone], thickness };
+            prop_assert_eq!(&node.data.kind, &ObjectKind::Joint(joint));
+            prop_assert_eq!(node.data.transform.position, position);
+            prop_assert_eq!(node.data.transform.rotation, rotation);
+            at = node.children().first().copied();
+        }
+        prop_assert_eq!(at, None);
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 9)).is_err());
     }
 
     #[test]

@@ -2745,5 +2745,6 @@ the denoiser nearly four times. Grid4D 1.7.0 opens and writes the same archives 
 
 Phase 22 (characters, v1.8) started on 2026-12-26. Step 22.1 planned it in ten
 steps, measured what a mesh that changes shape costs, wrote the first three
-specs and opened version 10 of the file format. **Next action:** 22.2, joints
-and the Joint tool ([spec](reference/object-joint.md)).
+specs and opened version 10 of the file format. Step 22.2 (2026-12-26) brought
+joints: the object, the Joint tool, Align and Mirror, the Character menu.
+**Next action:** 22.3, the skin ([spec](reference/deformer-skin.md)).

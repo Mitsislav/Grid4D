@@ -144,6 +144,9 @@ const VERSION_6_KINDS: [ObjectKindTag; 12] = [
     ObjectKindTag::Explode,
 ];
 
+/// The kinds of object version 10 adds ([`full_document`] has them).
+const VERSION_10_KINDS: [ObjectKindTag; 1] = [ObjectKindTag::Joint];
+
 /// The kinds of object version 7 adds ([`full_v7_document`] has them).
 const VERSION_7_KINDS: [ObjectKindTag; 26] = [
     ObjectKindTag::LinearField,
@@ -174,10 +177,27 @@ const VERSION_7_KINDS: [ObjectKindTag; 26] = [
     ObjectKindTag::DelayEffector,
 ];
 
-/// Everything a version 10 file can hold: version 9's so far. Extend this
-/// document as Phase 22 adds data.
+/// Everything a version 10 file can hold: version 9's, and what Phase 22 adds
+/// as it lands — a leg of joints (22.2).
 fn full_document() -> (Document, SimulationCache) {
-    full_v9_document()
+    let (mut doc, cache) = full_v9_document();
+    // 22.2: every way to draw a bone, an end joint at the defaults.
+    let mut above = None;
+    for (name, y, bone, thickness) in [
+        ("Hip", 100.0, grid4d_scene::BoneStyle::Line, None),
+        ("Knee", -45.0, grid4d_scene::BoneStyle::Filled, Some(6.5)),
+        ("Ankle", -45.0, grid4d_scene::BoneStyle::None, None),
+        ("Joint", -5.0, grid4d_scene::BoneStyle::Filled, None),
+    ] {
+        let joint = grid4d_scene::Joint { bone, thickness };
+        let mut node = Node::new(name, ObjectKind::Joint(joint));
+        node.data.transform.position = Vec3::Y * y;
+        above = Some(match above {
+            Some(parent) => doc.scene.insert_child(parent, node).unwrap(),
+            None => doc.scene.insert(node),
+        });
+    }
+    (doc, cache)
 }
 
 /// Everything a version 9 file can hold: version 8's, and what Phase 20
@@ -1118,6 +1138,7 @@ fn full_v3_document() -> (Document, SimulationCache) {
     for tag in ObjectKindTag::ALL
         .into_iter()
         .filter(|t| !VERSION_5_KINDS.contains(t) && !VERSION_6_KINDS.contains(t) && !VERSION_7_KINDS.contains(t))
+        .filter(|t| !VERSION_10_KINDS.contains(t))
     {
         doc.scene
             .insert_child(group, Node::new(tag.label(), tag.default_kind()))

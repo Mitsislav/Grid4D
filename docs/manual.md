@@ -37,7 +37,8 @@ screenshots come from the application itself.
 21. [Plugins](#21-plugins)
 22. [Scripts](#22-scripts)
 23. [Keyboard shortcuts](#23-keyboard-shortcuts)
-24. [Limitations and what is planned](#24-limitations-and-what-is-planned)
+24. [Characters](#24-characters)
+25. [Limitations and what is planned](#25-limitations-and-what-is-planned)
 
 ---
 
@@ -382,8 +383,8 @@ Everything is shown in a new view.
 
 - **Object types**: *Polygon* (polygon objects), *Generator* (the parametric
   objects: Cube, Sphere, …, and the Extrude, Lathe, Sweep and Loft),
-  *Subdivision Surface*, *Spline*, *Deformer* (their boxes), *Camera*, *Light*
-  and *Sky* (a Sky's or Environment's background). A hidden
+  *Subdivision Surface*, *Spline*, *Deformer* (their boxes), *Joint* (joints and
+  their bones), *Camera*, *Light* and *Sky* (a Sky's or Environment's background). A hidden
   type is neither drawn nor clickable in that view: clicks, rectangle selections
   and snapping go through it. Only the objects of that type are hidden, not their
   children. Hidden lights, skies and environments still light the view.
@@ -4486,10 +4487,106 @@ with its full text; the same list comes with Grid4D as
 
 ![The Licences page](images/manual/about-licences.png)
 
-## 24. Limitations and what is planned
+## 24. Characters
+
+A figure is moved by its **skeleton**: joints where it bends, with bones between
+them. This version builds skeletons. A skin that follows them, poses and IK are
+*planned* for the next steps.
+
+![A leg's joints seen through its mesh, the knee selected](images/manual/joints.png)
+
+### 24.1 Joints
+
+A **joint** is an object like any other. It has a place and a rotation, stands in the
+Object Manager, takes keys and tags, and can be copied and undone. What makes it a joint
+is how it looks: a **bone** runs from every joint to each joint directly below it.
+
+- Joints and bones are seen **through** meshes, because they lie inside them. They are
+  never part of a render.
+- **Click a joint** in the view to select it; a click on a bone selects the joint the
+  bone starts from. A joint is chosen before the mesh around it.
+- To see or select what is behind them, hide them with **Filter ▸ Joint**
+  ([3.4](#34-the-filter-menu)).
+- Turning a joint turns everything below it. A knee is bent with **R** and the ring of
+  one axis, or with *Rotation P* in the Attribute Manager.
+
+On its **Object** page:
+
+| Setting | What it does |
+|---------|--------------|
+| Bone | How the bones to the joints below are drawn: *Filled*, *Line*, or *None* (only the joints) |
+| Automatic Thickness | A bone is a tenth as thick as it is long |
+| Thickness | Your own thickness, when Automatic is off |
+
+The colour of the bones is the object's display colour on the **Basic** page.
+
+### 24.2 Drawing a skeleton
+
+Choose **Character ▸ Joint Tool**.
+
+1. **Ctrl+click** where the figure's first joint belongs, for example the hip. Over a mesh
+   the joint goes half-way through it, so it lies in the middle of the limb. The view
+   you click in does not matter much; from the front or the side it is easiest.
+2. **Ctrl+click** the knee, the ankle and the toes. Each joint becomes the child of the
+   one before. While you hold Ctrl a line shows the bone you are about to make.
+3. **Click** beside the skeleton to select nothing. The next Ctrl+click starts another
+   one. To begin a branch, such as the second leg at the hips, **Ctrl+click the joint**
+   it starts from, then go on.
+
+And to correct it:
+
+- **Ctrl+click a bone** puts a joint into it. The others stay where they are.
+- **Drag a joint** to move it. It moves in the plane that faces you, so correct its depth
+  in another view ([3.2](#32-several-views-top-front-and-side)). Snapping works as with
+  the Move tool ([17](#17-snapping)). **Esc** while dragging puts it back.
+- **Delete** removes the selected joint and all below it.
+
+Every click and every drag is one step to undo.
+
+The tool's options, in the Attribute Manager:
+
+| Option | What it does |
+|--------|--------------|
+| Place in the Middle | On: half-way through the mesh. Off: on its surface, where you clicked |
+| Align | Joints turn so that their Z axis points along their bone, while you draw and while you drag. Then *Rotation P* bends a limb and *Rotation B* twists it. Joints you have turned by hand are left alone |
+| Move Children | Off: a dragged joint moves alone. On: what is below it comes along |
+
+Draw knees and elbows **slightly bent**. The bend tells the joints which way the limb
+folds.
+
+### 24.3 Align and Mirror
+
+Both are in the **Character** menu and work on the selected joints.
+
+**Align Joints** turns the selected joints and those below them along their bones. Nothing
+changes its place. Use it when you have moved or turned joints by hand. Joints with
+rotation keys stay as they are, and so do the joints they hang from, because
+turning them would break the animation. A message says how many were left.
+
+**Mirror Joints…** builds the other leg from the first:
+
+1. Name the joints, for example `Left Hip`, `Left Knee`, `Left Ankle`.
+2. Select the leg's first joint, not the spine it hangs from.
+3. Choose **Character ▸ Mirror Joints…** and press **OK**.
+
+| Option | What it does |
+|--------|--------------|
+| Plane | The axis that turns over: X swaps left and right |
+| Across | *Parent*: through the origin of the object above, along its axes. *World*: through the world's |
+| Find / Replace | Swapped in the names, whichever a name has: `Left Knee` gives `Right Knee`, and the other way round |
+
+The copy bends like the first: the same *Rotation P* on both knees gives the mirrored
+pose, *H* and *B* have the opposite sign. Keys and tags are copied too. An object that
+hangs from a joint, such as a boot, is copied to the mirrored place; its own shape is not
+turned over (use a Symmetry for that, [12.6](#126-symmetry-instance-and-join)).
+
+## 25. Limitations and what is planned
 
 The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there yet:
 
+- **Characters**: a mesh does not follow its joints yet (binding, painted
+  weights, IK, constraints and morphs come next); joints are drawn and
+  mirrored only.
 - **Snapping**: Quantize (stepped moves, Shift+Q), per-tool settings, the workplane,
   guides and snapping for tools other than Move.
 - **Modelling**:

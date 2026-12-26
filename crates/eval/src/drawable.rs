@@ -120,7 +120,9 @@ pub fn drawable(kind: &ObjectKind, color: [f32; 3]) -> Option<Drawable> {
         // A plugin's mesh is built during evaluation too.
         // A Sky or Environment draws nothing of its own: the view's
         // background shows it.
+        // Joints are drawn over the view (`EvaluatedScene::joints`).
         ObjectKind::Null
+        | ObjectKind::Joint(_)
         | ObjectKind::Sky(_)
         | ObjectKind::Environment(_)
         | ObjectKind::SplinePrimitive(_)
@@ -333,6 +335,7 @@ pub fn editable_mesh(kind: &ObjectKind) -> Option<PolyMesh> {
                 mesh
             }),
         ObjectKind::Null
+        | ObjectKind::Joint(_)
         | ObjectKind::Camera { .. }
         | ObjectKind::Light { .. }
         | ObjectKind::Polygon { .. }
@@ -407,6 +410,7 @@ mod tests {
             let expected = !matches!(
                 tag,
                 ObjectKindTag::Null
+                    | ObjectKindTag::Joint
                     | ObjectKindTag::Sky
                     | ObjectKindTag::Environment
                     | ObjectKindTag::Polygon
@@ -492,6 +496,7 @@ mod tests {
         }
         for tag in [
             ObjectKindTag::Null,
+            ObjectKindTag::Joint,
             ObjectKindTag::Camera,
             ObjectKindTag::Light,
             ObjectKindTag::Polygon,

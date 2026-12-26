@@ -304,6 +304,23 @@ pub enum EditorCommand {
         node: NodeId,
         onto: Option<u32>,
     },
+    /// Puts a joint at `place` (world), below joint `above` or as a new root,
+    /// and selects it (the Joint tool's Ctrl+click). One undo step.
+    PlaceJoint {
+        place: Vec3,
+        above: Option<NodeId>,
+    },
+    /// Puts a joint at `place` (world) into the bone that ends at joint
+    /// `below`, which stays where it is. One undo step.
+    InsertJoint {
+        below: NodeId,
+        place: Vec3,
+    },
+    /// Character ▸ Align Joints: the selected joints and those below them
+    /// point along their bones. One undo step.
+    AlignJoints,
+    /// Character ▸ Mirror Joints…, with its options. One undo step.
+    MirrorJoints,
     /// Optimize with its options: the active polygon object, limited to the
     /// selection's points in a component mode. One undo step.
     Optimize,
@@ -1288,6 +1305,22 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                     vec![SceneEdit::SetData { id, data }],
                     |_, _| {},
                 );
+            }
+        }
+        EditorCommand::PlaceJoint { place, above } => {
+            let done = crate::skeleton::place_joint(doc, place, above, editor.joint_settings.align);
+            record_done(doc, editor, "Add Joint", done);
+        }
+        EditorCommand::InsertJoint { below, place } => {
+            let done = crate::skeleton::insert_joint(doc, below, place, editor.joint_settings.align);
+            record_done(doc, editor, "Add Joint", done);
+        }
+        EditorCommand::AlignJoints => align_joints(doc, editor),
+        EditorCommand::MirrorJoints => {
+            let settings = editor.mirror_joints.clone();
+            let done = crate::skeleton::mirror_joints(doc, editor.selection.as_slice(), &settings);
+            if let Some(done) = done.transpose() {
+                record_done(doc, editor, "Mirror Joints", done);
             }
         }
         EditorCommand::Optimize => {
@@ -3085,6 +3118,45 @@ fn apply_changes(doc: &mut Document, editor: &mut EditorState, label: &'static s
     }
 }
 
+/// Records joints made by edits already applied as one undo step and selects them.
+fn record_done(
+    doc: &mut Document,
+    editor: &mut EditorState,
+    label: &'static str,
+    done: Result<crate::skeleton::Done, grid4d_scene::SceneError>,
+) {
+    match done {
+        Ok(done) => {
+            let before = editor.selection.clone();
+            editor.selection.set_all(done.nodes);
+            let after = editor.selection.clone();
+            editor.history.record(doc, label, done.inverses, before, after);
+        }
+        Err(err) => log::warn!("{label} rejected: {err}"),
+    }
+}
+
+/// Character ▸ Align Joints; says how many joints keys kept as they are.
+fn align_joints(doc: &mut Document, editor: &mut EditorState) {
+    let joints = crate::skeleton::joints_in(&doc.scene, editor.selection.as_slice());
+    let frame = f64::from(doc.time.frame());
+    let (edits, kept) = crate::skeleton::aligned_edits(&doc.scene, &joints, frame);
+    let edits = edits
+        .into_iter()
+        .map(|(id, data)| SceneEdit::SetData { id, data })
+        .collect();
+    commit(doc, editor, "Align Joints", edits, |_, _| {});
+    if kept > 0 {
+        editor.file.alert = Some(file::Alert {
+            title: key("Some Joints Were Left as They Are"),
+            message: trf(
+                "Turning them would break their animation: they, or objects directly below them, have keys. Joints left: {0}",
+                &[&kept],
+            ),
+        });
+    }
+}
+
 /// Inserts the copies [`crate::current_state::bake`] makes as one undo step and
 /// selects the top ones.
 fn current_state_to_object(doc: &mut Document, editor: &mut EditorState) {
@@ -3453,6 +3525,7 @@ fn new_object_data(tag: ObjectKindTag, scene: &Scene, camera: &OrbitCamera) -> N
         }
         // At infinity: where it stands does not matter.
         ObjectKindTag::Sky | ObjectKindTag::Environment => data.display_color = [0.6, 0.8, 1.0],
+        ObjectKindTag::Joint => data.display_color = crate::skeleton::JOINT_COLOR,
         // Light lines show on the dark viewport.
         ObjectKindTag::Circle
         | ObjectKindTag::Rectangle
@@ -3574,7 +3647,7 @@ fn has_selected_ancestor(scene: &Scene, selection: &Selection, id: NodeId) -> bo
 #[must_use]
 pub fn tag_color(tag: ObjectKindTag) -> egui::Color32 {
     match tag {
-        ObjectKindTag::Null => palette().icon_null,
+        ObjectKindTag::Null | ObjectKindTag::Joint => palette().icon_null,
         ObjectKindTag::Camera => palette().icon_camera,
         ObjectKindTag::Light | ObjectKindTag::Sky | ObjectKindTag::Environment => palette().icon_light,
         ObjectKindTag::SubdivisionSurface

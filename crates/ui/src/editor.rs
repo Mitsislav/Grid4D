@@ -54,6 +54,8 @@ pub enum Tool {
     Crease,
     Sculpt,
     Paint,
+    /// Character ▸ Joint Tool: Ctrl+click to place joints, drag to move them.
+    Joint,
 }
 
 impl Tool {
@@ -95,6 +97,7 @@ impl Tool {
             Self::Sculpt => "Sculpt",
             Self::Paint => "Paint",
             Self::Crease => "Crease",
+            Self::Joint => "Joint Tool",
         }
     }
 
@@ -121,7 +124,8 @@ impl Tool {
             | Self::Array
             | Self::Crease
             | Self::Sculpt
-            | Self::Paint => "",
+            | Self::Paint
+            | Self::Joint => "",
             Self::Move => "E",
             Self::Scale => "T",
             Self::Rotate => "R",
@@ -167,6 +171,9 @@ impl Tool {
             Self::Sculpt => "Sculpt on an editable polygon object. Ctrl inverts, Shift smooths, Esc cancels",
             Self::Crease => {
                 "Crease: in Edges mode, drag left/right to set the selected edges' crease for the Subdivision Surface"
+            }
+            Self::Joint => {
+                "Joint Tool: Ctrl+click places a joint, or puts one into a bone · drag moves a joint · click selects · Esc cancels"
             }
         }
     }
@@ -232,7 +239,10 @@ impl Tool {
             || self.is_mesh_tool()
             || self.is_cut_tool()
             || self.is_join_tool()
-            || matches!(self, Self::Pen | Self::PolygonPen | Self::Sculpt | Self::Paint)
+            || matches!(
+                self,
+                Self::Pen | Self::PolygonPen | Self::Sculpt | Self::Paint | Self::Joint
+            )
     }
 }
 
@@ -966,6 +976,10 @@ pub struct EditorState {
     pub bake: crate::baking::Bake,
     pub selection_settings: SelectionSettings,
     pub transform_settings: TransformSettings,
+    /// The Joint tool's options.
+    pub joint_settings: crate::skeleton::JointSettings,
+    /// Character ▸ Mirror Joints…'s options.
+    pub mirror_joints: crate::skeleton::MirrorSettings,
     pub modeling_settings: ModelingSettings,
     /// The UV tools' options.
     pub uv_settings: crate::uv_tools::UvSettings,
@@ -1041,6 +1055,8 @@ pub struct EditorState {
     pub build: BuildInfo,
     /// Mesh ▸ Optimize… dialog is open.
     pub show_optimize: bool,
+    /// Character ▸ Mirror Joints… dialog is open.
+    pub show_mirror_joints: bool,
     /// Plugins ▸: the command whose options dialog is open, and each
     /// command's options as last set.
     pub plugin_commands: PluginCommands,
@@ -1115,6 +1131,8 @@ impl Default for EditorState {
             brushes: Default::default(),
             selection_settings: SelectionSettings::default(),
             transform_settings: TransformSettings::default(),
+            joint_settings: crate::skeleton::JointSettings::default(),
+            mirror_joints: crate::skeleton::MirrorSettings::default(),
             modeling_settings: ModelingSettings::default(),
             uv_settings: crate::uv_tools::UvSettings::default(),
             uv_frame: None,
@@ -1151,6 +1169,7 @@ impl Default for EditorState {
             show_licences: false,
             build: BuildInfo::default(),
             show_optimize: false,
+            show_mirror_joints: false,
             plugin_commands: PluginCommands::default(),
             scripts: crate::scripts::Scripts::default(),
             show_render_settings: false,

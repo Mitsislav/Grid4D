@@ -109,6 +109,19 @@ fn scene(count: usize, animated: usize) -> (Document, NodeId) {
         rider.data.tracks.push(track(Param::PathPosition, 0.0, 3.0));
         doc.scene.insert(rider);
     }
+    // Ten limbs of twenty joints, each joint turning (step 22.2).
+    for _ in 0..10 {
+        let mut above = None;
+        for _ in 0..20 {
+            let mut joint = Node::new("Joint", ObjectKind::Joint(grid4d_scene::Joint::default()));
+            joint.data.transform.position = Vec3::Z * 10.0;
+            joint.data.tracks.push(track(Param::Rotation(Axis::Y), 0.0, 0.5));
+            above = Some(match above {
+                Some(above) => doc.scene.insert_child(above, joint).unwrap(),
+                None => doc.scene.insert(joint),
+            });
+        }
+    }
     (doc, polygon)
 }
 
@@ -189,6 +202,8 @@ fn a_steady_frame_allocates_nothing() {
         std::hint::black_box(Vec::<u8>::with_capacity(16));
     });
     assert_eq!(counted.count_total, 1, "the counter counts");
+
+    assert_eq!(view.evaluated.joints().len(), 200);
 
     // The animated objects do move from frame to frame.
     let height = |view: &View| -> f32 { view.evaluated.nodes().iter().map(|n| n.world.w_axis.y).sum() };

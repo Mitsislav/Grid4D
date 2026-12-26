@@ -446,6 +446,7 @@ impl ObjectKind {
                 P::Size(Axis::Z),
             ],
             Self::Null
+            | Self::Joint(_)
             | Self::Polygon { .. }
             | Self::SubdivisionSurface { .. }
             | Self::Loft(_)

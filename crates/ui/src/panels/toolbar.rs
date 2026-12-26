@@ -270,6 +270,7 @@ const fn tool_icon(tool: Tool) -> Icon {
         | Tool::Crease => Icon::Move,
         Tool::Paint => Icon::Tag(grid4d_scene::TagKind::VertexColour),
         Tool::Sculpt => Icon::Tag(grid4d_scene::TagKind::Sculpt),
+        Tool::Joint => Icon::Object(ObjectKindTag::Joint),
     }
 }
 
@@ -299,12 +300,14 @@ const fn tool_tooltip(tool: Tool) -> &'static str {
         Tool::Crease => "Crease",
         Tool::Sculpt => "Sculpt",
         Tool::Paint => "Paint",
+        Tool::Joint => "Joint Tool",
     }
 }
 
 const fn create_tooltip(tag: ObjectKindTag) -> &'static str {
     match tag {
         ObjectKindTag::Null => key("Add Null"),
+        ObjectKindTag::Joint => key("Add Joint"),
         ObjectKindTag::Cube => key("Add Cube"),
         ObjectKindTag::Sphere => key("Add Sphere"),
         ObjectKindTag::Cylinder => key("Add Cylinder"),

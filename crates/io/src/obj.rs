@@ -601,6 +601,7 @@ fn texts(
             ObjectKind::Polygon { mesh, .. } if mesh.mesh().face_count() > 0 => mesh,
             ObjectKind::Polygon { .. }
             | ObjectKind::Null
+            | ObjectKind::Joint(_)
             | ObjectKind::Cube { .. }
             | ObjectKind::Sphere { .. }
             | ObjectKind::Cylinder { .. }

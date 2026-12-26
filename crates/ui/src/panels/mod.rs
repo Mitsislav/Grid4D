@@ -22,6 +22,7 @@ pub mod fcurve;
 pub mod layers;
 pub mod materials;
 pub mod menu_bar;
+pub mod mirror_joints;
 pub mod mode_palette;
 pub mod optimize;
 pub mod outliner;

@@ -7,6 +7,15 @@ may grow in a minor version and change only in a major one.
 
 ## [Unreleased]
 
+### Added
+
+- Joints, for the skeletons of figures: Character ▸ Joint Tool draws a chain of
+  them through the middle of a mesh, one click each. Bones are seen through
+  meshes and never rendered. Align Joints turns a chain along its bones, and
+  Mirror Joints builds the other arm or leg from the first.
+- Documents are saved as version 10 of `.g4d`. Files of every earlier version
+  still open; Grid4D 1.7 and older cannot open the new ones.
+
 ## [1.7.0] - 2026-12-26
 
 Rendering on the graphics card: the same picture as before, several times

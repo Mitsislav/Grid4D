@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 22 — Characters (v1.8), started 2026-12-26 |
 | Last release | 1.7.0, tag `v1.7.0` (2026-12-26): all checks passed, packages built for Windows, macOS and Linux and sent to itch.io |
-| Current step | 22.1 — the phase planned in ten steps, the cost of a mesh that changes shape measured, `.g4d` version 10 opened, the first three specs. R12 and R13 remain open |
-| Next implementation | 22.2, joints and the Joint tool ([spec](reference/object-joint.md)) |
-| Tests | 1363 workspace tests passed, 74 ignored. Of the ignored checks, the new measurement of a changing mesh ran for 22.1; those with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
+| Current step | 22.2 — joints, the Joint tool, Align and Mirror, the Character menu. R12 and R13 remain open |
+| Next implementation | 22.3, the skin that follows the joints ([spec](reference/deformer-skin.md)) |
+| Tests | 1396 workspace tests passed, 75 ignored. Of the ignored checks, the manual's picture of joints ran for 22.2, the measurement of a changing mesh for 22.1; those with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
 
 ---
 
@@ -4710,6 +4710,41 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   documents' links.
 - **Not checked:** the fuzz target was changed in its comment only and not run here; CI
   runs it.
+
+**22.2 — Joints and the Joint tool (2026-12-26)**
+
+- **Built:** the first piece of a character, its skeleton. A joint is an object like the
+  others, with bones drawn to the joints below it, over the meshes they lie in. The
+  **Joint tool** draws a chain through the middle of a limb with one Ctrl+click per
+  joint, puts a joint into a bone and moves one without the rest. The new **Character**
+  menu has it, *Align Joints* and *Mirror Joints…*. Manual:
+  [24](manual.md#24-characters).
+- **A joint looks ahead to the next bend.** Turning each one only towards the next left
+  its other axes to chance, so a knee needed two or three numbers to bend. Now they
+  follow the plane the limb folds in, and *P* alone bends it. A straight chain takes the
+  turn that changes least.
+- **The other leg bends with the same numbers.** A mirrored rotation is not a rotation, so
+  a copy turned over as a picture would bend backwards. The copies are turned so that the same
+  *P* gives the mirrored pose. Keys are turned over number by number; only a mirror
+  askew to the parent needs new keys.
+- **Aligning stops at keys.** Turning a keyed joint, or one above keyed objects, would
+  break the animation. Such joints stay, and a message says how many.
+- **Two texts for translation were wrong.** The bone style "Solid" would have shown the
+  Greek of a field's "Solid" (constant), so it is called *Filled*. A label of the new
+  dialog was missing from the list of texts to translate.
+- **An older test failed on a busy machine.** It took for granted that a small Boolean is
+  rebuilt within 33 ms. It now sets that time itself.
+- **Checked:** a leg drawn with real clicks through a bent mesh: four joints at most
+  0.7 cm from where they were wanted. Three clicks along a cylinder are three undo steps,
+  and undoing them leaves nothing behind. A joint put into a bone, aligned or mirrored
+  moves no other. The same *P* on both knees gives mirrored feet, also with keys and
+  below a turned parent. Long random runs of commands with undo and redo. 200 joints
+  playing over a mesh allocate nothing per frame. Joints survive saving, are in no render,
+  and go to glTF as plain nodes. In the real window: the menu, the dialog, the tool's
+  options and a joint dragged. All tests of the workspace, Clippy, rustfmt and the
+  documents' links.
+- **Not checked:** skeletons of real characters, made by an artist; Ctrl+click in the
+  real window (the tests send it to the interface itself); macOS and Linux.
 
 ---
 

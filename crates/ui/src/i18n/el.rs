@@ -125,6 +125,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Absolute", "Απόλυτη"),
     ("Accumulate", "Συσσώρευση"),
+    ("Across", "Κάτοπτρο"),
     ("Adaptive", "Προσαρμοστική"),
     ("Add", "Πρόσθεση"),
     ("Add All Takes", "Προσθήκη όλων των takes"),
@@ -218,6 +219,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Join: its children as one mesh (Alt: around the selected objects)",
         "Προσθήκη ένωσης: τα παιδιά της ως ένα πλέγμα (Alt: γύρω από τα επιλεγμένα αντικείμενα)",
     ),
+    ("Add Joint", "Προσθήκη Άρθρωσης"),
     ("Add Key", "Προσθήκη κλειδιού"),
     (
         "Add Lathe (Alt: around the selected spline)",
@@ -386,6 +388,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Albedo", "Albedo (χρώμα επιφάνειας)"),
     ("Align", "Στοίχιση"),
     ("Align Clone", "Ευθυγράμμιση κλώνου"),
+    ("Align Joints", "Στοίχιση Αρθρώσεων"),
     ("Align to Surface", "Ευθυγράμμιση στην επιφάνεια"),
     ("All", "Όλα"),
     ("All Frames", "Όλα τα καρέ"),
@@ -471,6 +474,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Autokeying on / off", "Αυτόματα κλειδιά ναι / όχι"),
     ("Automatic", "Αυτόματη"),
+    ("Automatic Thickness", "Αυτόματο πάχος"),
     ("Autosave", "Αυτόματη αποθήκευση"),
     ("Autosave Failed", "Η αυτόματη αποθήκευση απέτυχε"),
     ("Average", "Μέσος όρος"),
@@ -534,6 +538,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Blend", "Ανάμειξη"),
     ("Blue", "Μπλε"),
     ("Blur Mask", "Θόλωση μάσκας"),
+    ("Bone", "Οστό"),
     ("Bookmarks", "Σελιδοδείκτες"),
     ("Bookmarks — planned", "Σελιδοδείκτες — προγραμματίζεται"),
     ("Boolean", "Λογική πράξη"),
@@ -614,6 +619,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Αλλαγμένο χωρίς καταγραφή: χάνεται όταν αλλάξει το καρέ · κλικ: κλειδί · Shift+Ctrl+κλικ: διαγραφή του καναλιού",
     ),
     ("Channel", "Κανάλι"),
+    ("Character", "Χαρακτήρας"),
     ("Child 1: profile; child 2: path", "Παιδί 1: προφίλ· παιδί 2: διαδρομή"),
     ("Children", "Παιδιά"),
     ("Children Together", "Τα παιδιά μαζί"),
@@ -756,6 +762,14 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Copies stand up along the surface",
         "Τα αντίγραφα στέκονται κάθετα στην επιφάνεια",
+    ),
+    (
+        "Copies the selected joints and what is below them to the other side",
+        "Αντιγράφει τις επιλεγμένες αρθρώσεις και ό,τι είναι κάτω από αυτές στην άλλη πλευρά",
+    ),
+    (
+        "Copies the selected joints and what is below them to the other side.",
+        "Αντιγράφει τις επιλεγμένες αρθρώσεις και ό,τι είναι κάτω από αυτές στην άλλη πλευρά.",
     ),
     ("Copy", "Αντιγραφή"),
     (
@@ -1107,10 +1121,12 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Fields", "Πεδία"),
     ("File", "Αρχείο"),
     ("Fill", "Γέμισμα"),
+    ("Filled", "Γεμάτο"),
     ("Fillet", "Στρογγύλεμα"),
     ("Filter", "Φίλτρο"),
     ("Final Picture", "Τελική εικόνα"),
     ("Final and Render View", "Τελική και Render View"),
+    ("Find", "Εύρεση"),
     ("Finished", "Ολοκληρώθηκε"),
     ("Fit", "Προσαρμογή"),
     ("Fit Range to Sound", "Εύρος όσο ο ήχος"),
@@ -1396,6 +1412,12 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Its children with fewer polygons", "Τα παιδιά της με λιγότερα πολύγωνα"),
     ("Join", "Ένωση πλεγμάτων"),
+    ("Joint", "Άρθρωση"),
+    ("Joint Tool", "Εργαλείο Αρθρώσεων"),
+    (
+        "Joint Tool: Ctrl+click places a joint, or puts one into a bone · drag moves a joint · click selects · Esc cancels",
+        "Εργαλείο Αρθρώσεων: Ctrl+κλικ τοποθετεί άρθρωση ή προσθέτει μία μέσα σε οστό · σύρσιμο μετακινεί άρθρωση · κλικ επιλέγει · Esc ακυρώνει",
+    ),
     (
         "Jumps up with the value below and fades by the rate each second (effectors' lists)",
         "Ανεβαίνει μαζί με την τιμή από κάτω και σβήνει κατά τον ρυθμό κάθε δευτερόλεπτο (λίστες επιδραστών)",
@@ -1484,6 +1506,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("Limit", "Όριο"),
     ("Limited", "Περιορισμένο"),
+    ("Line", "Γραμμή"),
     ("Line Cut", "Κοπή γραμμής"),
     ("Line Cut (K~K)", "Κοπή γραμμής (K~K)"),
     (
@@ -1658,6 +1681,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Minimum Samples", "Ελάχιστα δείγματα"),
     ("Minimum Time", "Ελάχιστος χρόνος"),
     ("Mirror", "Κατοπτρισμός"),
+    ("Mirror Joints", "Κατοπτρισμός Αρθρώσεων"),
+    ("Mirror Joints…", "Κατοπτρισμός Αρθρώσεων…"),
     ("Mirror Plane", "Επίπεδο κατοπτρισμού"),
     ("Mirror X", "Κατοπτρισμός X"),
     ("Mirror Y", "Κατοπτρισμός Y"),
@@ -1689,9 +1714,11 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Εργαλείο Μετακίνησης / Κλιμάκωσης / Περιστροφής",
     ),
     ("Move Camera", "Μετακίνηση κάμερας"),
+    ("Move Children", "Μετακίνηση παιδιών"),
     ("Move Down", "Μετακίνηση κάτω"),
     ("Move Edges", "Μετακίνηση ακμών"),
     ("Move Handle", "Μετακίνηση λαβής"),
+    ("Move Joint", "Μετακίνηση Άρθρωσης"),
     ("Move Keys", "Μετακίνηση κλειδιών"),
     ("Move Points", "Μετακίνηση σημείων"),
     ("Move Polygons", "Μετακίνηση πολυγώνων"),
@@ -1955,6 +1982,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Panel", "Πάνελ"),
     ("Parallel Movement", "Παράλληλη κίνηση"),
     ("Parameters", "Παράμετροι"),
+    ("Parent", "Γονέα"),
     ("Particles", "Σωματίδια"),
     ("Pass", "Πέρασμα"),
     ("Passes", "Περάσματα"),
@@ -2003,6 +2031,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Pipe Radius", "Ακτίνα σωλήνα"),
     ("Pipe Segments", "Τμήματα σωλήνα"),
     ("Pitch", "Κλίση"),
+    ("Place in the Middle", "Τοποθέτηση στη μέση"),
     ("Placement", "Τοποθέτηση"),
     ("Placement and Color", "Τοποθέτηση και χρώμα"),
     (
@@ -2510,6 +2539,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Select Objects", "Επιλογή αντικειμένων"),
     ("Select Points", "Επιλογή σημείων"),
     ("Select Polygons", "Επιλογή πολυγώνων"),
+    ("Select a joint", "Επιλέξτε μια άρθρωση"),
     (
         "Select a material and objects first",
         "Επιλέξτε πρώτα ένα υλικό και αντικείμενα",
@@ -2718,6 +2748,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Solo: φαίνονται μόνο τα αντικείμενα των στρωμάτων Solo",
     ),
     ("Solver Iterations", "Επαναλήψεις επιλυτή"),
+    (
+        "Some Joints Were Left as They Are",
+        "Κάποιες αρθρώσεις έμειναν όπως ήταν",
+    ),
     ("Sound", "Ήχος"),
     ("Sound Settings", "Ρυθμίσεις ήχου"),
     ("Sound Settings…", "Ρυθμίσεις ήχου…"),
@@ -2886,6 +2920,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "The aperture's shape: 0 round, else a polygon (out-of-focus highlights take it)",
         "Το σχήμα του διαφράγματος: 0 στρογγυλό, αλλιώς πολύγωνο (το παίρνουν οι εκτός εστίασης ανταύγειες)",
     ),
+    ("The axis that turns over", "Ο άξονας που αντιστρέφεται"),
     (
         "The camera renders of this take look through",
         "Η κάμερα μέσα από την οποία βλέπουν οι αποδόσεις αυτής της λήψης",
@@ -3051,6 +3086,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Η άκρη ενός δοντιού, ως ποσοστό της απόστασης από το ένα δόντι στο επόμενο",
     ),
     (
+        "The two are exchanged in the copies' names, whichever a name has",
+        "Τα δύο εναλλάσσονται στα ονόματα των αντιγράφων, όποιο από τα δύο έχει το όνομα",
+    ),
+    (
         "The type of a new spline; points added to a spline keep its type",
         "Ο τύπος μιας νέας καμπύλης· τα σημεία που προστίθενται κρατούν τον τύπο της",
     ),
@@ -3099,6 +3138,14 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Αυτή η έκδοση δεν έχει λίστα αδειών.",
     ),
     ("Threshold", "Κατώφλι"),
+    (
+        "Through the parent's origin, along its axes",
+        "Από την αρχή των αξόνων του γονέα, κατά τους άξονές του",
+    ),
+    (
+        "Through the world's origin, along its axes",
+        "Από την αρχή των αξόνων του κόσμου, κατά τους άξονές του",
+    ),
     ("Tiling", "Επανάληψη"),
     ("Tiling U", "Επανάληψη U"),
     ("Tiling V", "Επανάληψη V"),
@@ -3139,6 +3186,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Tube", "Σωλήνας"),
     ("Turbidity", "Θολότητα"),
     (
+        "Turning them would break their animation: they, or objects directly below them, have keys. Joints left: {0}",
+        "Η στροφή τους θα χαλούσε την κίνησή τους: έχουν κλειδιά οι ίδιες ή αντικείμενα ακριβώς κάτω από αυτές. Αρθρώσεις που έμειναν: {0}",
+    ),
+    (
         "Turns each clone's Z towards the target (none: the effector itself)",
         "Στρέφει τον άξονα Z κάθε κλώνου προς τον στόχο (χωρίς στόχο: προς τον ίδιο τον επιδραστή)",
     ),
@@ -3149,6 +3200,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Turns its first child spline around Y",
         "Περιστρέφει την πρώτη θυγατρική καμπύλη του γύρω από τον Y",
+    ),
+    (
+        "Turns the selected joints and those below them along their bones",
+        "Στρέφει τις επιλεγμένες αρθρώσεις και όσες είναι κάτω από αυτές κατά μήκος των οστών τους",
     ),
     ("Tweak Mode", "Λειτουργία τσιμπήματος"),
     ("Twist", "Συστροφή"),

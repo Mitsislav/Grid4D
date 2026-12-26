@@ -2509,6 +2509,36 @@ mod tests {
     }
 
     #[test]
+    fn joints_are_in_no_render_and_go_to_gltf_as_plain_nodes() {
+        let mut f = Fixture::new("export_joints", None, Some("leg.glb"));
+        let triangles = |doc: &Document| {
+            let mut evaluated = grid4d_eval::EvaluatedScene::for_render();
+            evaluated.update(&doc.scene);
+            grid4d_raytrace::RenderScene::new(&evaluated).triangle_count()
+        };
+        let before = triangles(&f.doc);
+        let mut above = None;
+        let places = [[10.0, 90.0, 0.0], [11.0, 50.0, 4.0], [12.0, 10.0, 0.0]].map(glam::Vec3::from);
+        for place in places {
+            f.run(&[EditorCommand::PlaceJoint { place, above }]);
+            above = f.editor.selection.active();
+        }
+        assert_eq!(triangles(&f.doc), before);
+        f.run(&[EditorCommand::Export]);
+        let back = grid4d_io::import(&f.dir.join("leg.glb"), None).unwrap();
+        let mut world: Vec<glam::Mat4> = Vec::new();
+        for node in &back.nodes {
+            let local = node.data.transform.matrix();
+            world.push(node.parent.map_or(local, |parent| world[parent] * local));
+        }
+        for (name, place) in ["Joint", "Joint.1", "Joint.2"].iter().zip(places) {
+            let at = back.nodes.iter().position(|n| n.data.name == *name).unwrap();
+            assert!(matches!(back.nodes[at].data.kind, ObjectKind::Null));
+            assert!(world[at].w_axis.truncate().abs_diff_eq(place, 1e-2), "{name}");
+        }
+    }
+
+    #[test]
     fn export_writes_glb_or_gltf_and_leaves_the_document_alone() {
         let mut f = Fixture::new("export", None, Some("scene.glb"));
         with_subdivision_surface(&mut f);

@@ -4,8 +4,9 @@
 //! for the GPU ([`Triangulator`] → [`TriMesh`]), vertex normals ([`Smoothing`]),
 //! adjacency ([`Topology`]), ray casting ([`Bvh`]) and component selections
 //! ([`ComponentSet`], [`selection::convert`]), modelling operations ([`ops`]) and
-//! Catmull-Clark subdivision ([`subdivision`]), texture coordinates ([`uv`]) and
-//! mesh booleans with exact predicates ([`boolean`]).
+//! Catmull-Clark subdivision ([`subdivision`]), texture coordinates ([`uv`]),
+//! mesh booleans with exact predicates ([`boolean`]) and the arithmetic of
+//! skeletons ([`joints`]).
 //!
 //! ## Architecture rule
 //!
@@ -35,6 +36,7 @@ pub mod field;
 pub mod follow;
 pub mod formula;
 pub mod fracture;
+pub mod joints;
 pub mod loops;
 mod mesh;
 pub mod multires;

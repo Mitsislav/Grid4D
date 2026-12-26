@@ -109,7 +109,7 @@ impl ViewportPanel {
     /// Where the screen position `at` meets the plane the Pen draws on: the
     /// floor in perspective views, the view's own plane through the origin in
     /// parallel ones.
-    fn pen_plane(&self, rect: Rect, at: Pos2) -> Option<Vec3> {
+    pub(super) fn pen_plane(&self, rect: Rect, at: Pos2) -> Option<Vec3> {
         let ray = self.camera.ray_from_ndc(to_ndc(at, rect), rect.aspect_ratio());
         let normal = if self.camera.is_parallel() {
             GridPlane::facing(self.camera.back()).axes().0

@@ -1783,6 +1783,122 @@ fn dope_sheet_picture() {
     }
 }
 
+/// A bent leg with a foot (cm), closed.
+fn leg_mesh() -> grid4d_geom::PolyMesh {
+    use glam::Vec3;
+    // Middle, the way the leg goes there, half its width and depth.
+    let rings = [
+        (Vec3::new(0.0, 100.0, 0.0), Vec3::NEG_Y, 10.5, 10.5),
+        (Vec3::new(0.0, 92.0, 0.5), Vec3::NEG_Y, 10.5, 10.5),
+        (Vec3::new(0.0, 74.0, 3.0), Vec3::new(0.0, -1.0, 0.14), 9.0, 9.5),
+        (Vec3::new(0.0, 58.0, 5.4), Vec3::new(0.0, -1.0, 0.1), 7.0, 7.5),
+        (Vec3::new(0.0, 51.0, 6.0), Vec3::NEG_Y, 6.4, 7.0),
+        (Vec3::new(0.0, 44.0, 5.0), Vec3::new(0.0, -1.0, -0.12), 6.0, 6.4),
+        (Vec3::new(0.0, 34.0, 2.6), Vec3::new(0.0, -1.0, -0.18), 6.2, 7.0),
+        (Vec3::new(0.0, 18.0, 0.6), Vec3::new(0.0, -1.0, -0.06), 4.4, 4.8),
+        (Vec3::new(0.0, 10.0, 0.6), Vec3::new(0.0, -1.0, 0.4), 4.2, 5.6),
+        (Vec3::new(0.0, 6.0, 5.0), Vec3::new(0.0, -0.35, 1.0), 4.6, 5.4),
+        (Vec3::new(0.0, 4.6, 13.0), Vec3::new(0.0, -0.12, 1.0), 5.2, 4.0),
+        (Vec3::new(0.0, 3.2, 20.0), Vec3::Z, 4.6, 2.6),
+        (Vec3::new(0.0, 2.6, 23.0), Vec3::Z, 2.6, 1.4),
+    ];
+    let count = 24u16;
+    let mut points = Vec::new();
+    for (middle, way, wide, deep) in rings {
+        let front = way.normalize().cross(Vec3::X);
+        for k in 0..count {
+            let (sin, cos) = (std::f32::consts::TAU * f32::from(k) / f32::from(count)).sin_cos();
+            points.push(middle + Vec3::X * (cos * wide) + front * (sin * deep));
+        }
+    }
+    let count = u32::from(count);
+    let last = u32::try_from(rings.len()).unwrap() - 1;
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    for ring in 0..last {
+        for k in 0..count {
+            let next = (k + 1) % count;
+            let at = |ring: u32, k: u32| ring * count + k;
+            faces.push(vec![at(ring, k), at(ring, next), at(ring + 1, next), at(ring + 1, k)]);
+        }
+    }
+    faces.push((0..count).rev().collect());
+    faces.push((0..count).map(|k| last * count + k).collect());
+    grid4d_geom::PolyMesh::from_faces(points, faces).unwrap()
+}
+
+/// The manual's picture of joints: a leg drawn with the Joint tool, by
+/// clicks, seen from the side; the knee selected.
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored joints`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn joints_picture() {
+    use glam::Vec3;
+    use grid4d_scene::{Lens, MeshHandle, Node, ObjectKind};
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (tag, language, theme) in [
+        ("en-dark", Language::English, ColorTheme::Dark),
+        ("el-light", Language::Greek, ColorTheme::Light),
+    ] {
+        let mut doc = Document::new("Leg");
+        let mesh = leg_mesh();
+        assert!(grid4d_geom::Topology::build(&mesh).is_closed());
+        doc.scene
+            .insert(Node::new("Leg", ObjectKind::polygon(MeshHandle::new(mesh))));
+        let eye = Vec3::new(150.0, 75.0, 105.0);
+        let look = glam::camera::rh::view::look_at_mat4(eye, Vec3::new(0.0, 48.0, 4.0), Vec3::Y).inverse();
+        let camera = doc.scene.insert(
+            Node::new(
+                "Camera",
+                ObjectKind::Camera {
+                    fov_y_deg: 36.0,
+                    lens: Lens::default(),
+                },
+            )
+            .with_transform(grid4d_scene::Transform::from_matrix(&look)),
+        );
+        let mut h = harness_with(doc, language, theme);
+        h.state_mut().editor.view_camera = Some(camera);
+        h.state_mut().editor.selection = grid4d_ui::Selection::default();
+        h.state_mut().editor.tool = grid4d_ui::Tool::Joint;
+        h.run_steps(3);
+        for (place, name) in [
+            (Vec3::new(0.0, 93.0, 0.5), "Left Hip"),
+            (Vec3::new(0.0, 51.0, 6.0), "Left Knee"),
+            (Vec3::new(0.0, 9.0, 1.0), "Left Ankle"),
+            (Vec3::new(0.0, 4.0, 18.0), "Left Toes"),
+        ] {
+            let at = h.state().panels.viewport.screen_position(place).unwrap();
+            let held = egui::Modifiers::COMMAND;
+            for pressed in [None, Some(true), Some(false)] {
+                let event = pressed.map_or(egui::Event::PointerMoved(at), |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: held,
+                });
+                h.event_modifiers(event, held);
+                h.run_steps(1);
+            }
+            h.run_steps(20); // never a double click
+            let shell = h.state_mut();
+            let id = shell.editor.selection.active().unwrap();
+            let placed = shell.doc.scene.world_matrix(id).w_axis.truncate();
+            println!("{name}: {placed}, asked for {place}");
+            assert!(placed.x.abs() < 2.5, "in the middle of the leg: {placed}");
+            shell.doc.scene.get_mut(id).unwrap().data.name = name.into();
+        }
+        let shell = h.state_mut();
+        let knee = named(shell, "Left Knee");
+        shell.editor.selection.set_single(knee);
+        h.hover_at(egui::pos2(5.0, 895.0));
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("joints-{tag}"));
+    }
+}
+
 /// The manual's picture of the Along Path tag: a camera on a circle round the
 /// demo scene, looking at the cube, its tag's page open (and the same in
 /// Greek, Light, to check that the texts fit):

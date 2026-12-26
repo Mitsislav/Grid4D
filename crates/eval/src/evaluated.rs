@@ -201,6 +201,8 @@ pub struct EvaluatedScene {
     cloning: Cloning,
     /// The visible light objects, in pre-order.
     lights: Vec<EvaluatedLight>,
+    /// The visible joints, in pre-order.
+    joints: Vec<crate::EvaluatedJoint>,
     /// The topmost visible Sky or Environment.
     environment: Option<crate::EvaluatedEnvironment>,
     /// The light groups' names met so far (a light's `group` is an index
@@ -1096,6 +1098,7 @@ impl EvaluatedScene {
         }
         // Simulated objects where the simulation put them.
         crate::overrides::apply(&self.overrides, &mut self.nodes, &mut self.override_stack);
+        crate::skeleton::joints(scene, &self.nodes, &mut self.joints);
         // Clones follow their Cloner where animation, Target tags and the
         // simulation put it.
         self.instances.clear();
@@ -1218,6 +1221,13 @@ impl EvaluatedScene {
     #[must_use]
     pub fn nodes(&self) -> &[EvaluatedNode] {
         &self.nodes
+    }
+
+    /// The visible joints in Object Manager pre-order, each after the one
+    /// above it. For a final render too: nothing there draws them.
+    #[must_use]
+    pub fn joints(&self) -> &[crate::EvaluatedJoint] {
+        &self.joints
     }
 
     /// Whether `id`'s Along Path tag put it on its path in the last update
@@ -3139,7 +3149,8 @@ fn curve_of(kind: &ObjectKind) -> Polyline {
 fn pick_shape(kind: &ObjectKind) -> PickShape {
     match *kind {
         // Nothing to pick: at infinity.
-        ObjectKind::Null | ObjectKind::Sky(_) | ObjectKind::Environment(_) => PickShape::None,
+        // Joints are picked on the screen (`EvaluatedScene::joints`).
+        ObjectKind::Null | ObjectKind::Joint(_) | ObjectKind::Sky(_) | ObjectKind::Environment(_) => PickShape::None,
         ObjectKind::Polygon { ref mesh, .. } => PickShape::Mesh(mesh.id()),
         ObjectKind::Sphere { radius, .. } => PickShape::Sphere { radius },
         ObjectKind::Light { .. } => PickShape::Sphere {
@@ -5003,6 +5014,7 @@ mod tests {
                 // has; a Cloner's clones are its children's meshes, an
                 // Instance's its reference's.
                 K::Null
+                | K::Joint
                 | K::Instance
                 | K::SplineBoolean
                 | K::Camera
@@ -6975,7 +6987,8 @@ mod tests {
         assert!(eval.update(&doc.scene), "the release re-evaluates");
         assert_ne!(result_of(&eval, boolean).id(), before);
         assert!(!eval.is_stale());
-        // A fast one is never kept.
+        // A fast one is never kept (however busy the machine is now).
+        eval.generated.get_mut(&boolean).unwrap().took = Duration::ZERO;
         eval.set_deferring(true);
         doc.scene.get_mut(sphere).unwrap().data.transform.position.x += 20.0;
         let fast = result_of(&eval, boolean).id();

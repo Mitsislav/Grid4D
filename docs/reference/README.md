@@ -154,5 +154,5 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 20.7 | [Starter scenes and render presets](app-starter-scenes.md) | implemented 2026-12-23 |
 | 21.1 – 21.7 | [Rendering on the graphics card](render-gpu.md) | prototype 2026-12-24 (21.1); in the program 2026-12-25 (21.2); materials 2026-12-25 (21.3); surroundings, lens and shutter 2026-12-25 (21.4); subsurface scattering and all passes 2026-12-25 (21.5); the Render View 2026-12-26 (21.6); released with Grid4D 1.7 |
 | 22.1 | [File format v10 and the v9 upgrade](app-format-v10.md) | written 2026-12-26 (22.1), grows with the phase until 1.8 |
-| 22.2 | [Joints and the Joint tool](object-joint.md) | draft 2026-12-26 |
+| 22.2 | [Joints and the Joint tool](object-joint.md) | implemented 2026-12-26 |
 | 22.3 | [Skin: weights, the deformer, automatic weights](deformer-skin.md) | draft 2026-12-26 |

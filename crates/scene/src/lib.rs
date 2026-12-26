@@ -25,6 +25,7 @@ mod dynamics;
 mod edit;
 mod effector;
 mod join;
+mod joint;
 mod layer;
 mod lens;
 mod light;
@@ -65,6 +66,7 @@ pub use effector::EffectorType;
 /// clones.
 pub const FORMULA_EFFECTOR: &str = "0.5 + 0.5 * sin(index / count * 2 * pi + t * 2)";
 pub use join::Join;
+pub use joint::{BoneStyle, Joint};
 pub use layer::{Layer, LayerId, LayerSwitches, Layers};
 pub use lens::{Lens, ShutterPosition};
 pub use light::{AreaShape, Falloff, LightDetails, LightShadow, LightType, LinkMode, Linking};

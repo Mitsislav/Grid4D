@@ -108,6 +108,7 @@ The `kind` of an object, by its `type`:
 | `type` | Parameters |
 |--------|------------|
 | `null` | — |
+| `joint` | Version 10: `bone` (`filled`, `line` or `none`: how the bones to the joints below it are drawn; `filled` when absent), `thickness` (of a filled bone, 0 – 10 000; a tenth of the bone's length when absent) |
 | `cube` | `size` (vector), `segments` ([x, y, z] integers) |
 | `sphere` | `radius`, `segments` |
 | `cylinder` | `radius`, `height`, `rotation_segments`, `height_segments` |
@@ -358,13 +359,14 @@ make the file invalid.
 
 ## Version 10 and version 9
 
-A version 9 file is read as a version 10 file with the number changed. Nothing
-else differs yet: Grid4D 1.8 adds what characters need step by step, and this
-table lists it as it comes.
+A version 9 file is read as a version 10 file with the number changed. Values
+marked *new* make a version 9 file invalid. Grid4D 1.8 adds what characters need
+step by step, and this table lists it as it comes.
 
 | Where | Addition | Since |
 |-------|----------|-------|
 | `version` | `10` | step 22.1 |
+| objects | the kind `joint` (*new*) | step 22.2 |
 
 See the [version 10 specification](reference/app-format-v10.md).
 

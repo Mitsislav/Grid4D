@@ -35,7 +35,8 @@ impl ViewportPanel {
             | Tool::Array
             | Tool::Crease
             | Tool::Sculpt
-            | Tool::Paint => false,
+            | Tool::Paint
+            | Tool::Joint => false,
         }
     }
 

@@ -52,7 +52,8 @@ impl ViewportPanel {
             | Tool::Array
             | Tool::Crease
             | Tool::Sculpt
-            | Tool::Paint => {
+            | Tool::Paint
+            | Tool::Joint => {
                 self.loop_preview = None;
                 false
             }

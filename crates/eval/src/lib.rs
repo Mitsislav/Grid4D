@@ -32,6 +32,7 @@ mod key;
 mod material_layer;
 mod overrides;
 mod sculpt;
+mod skeleton;
 pub mod sky;
 mod text_clones;
 
@@ -51,4 +52,5 @@ pub use key::{MeshKey, Ratio};
 pub use material_layer::{MaterialLayer, MaterialLayers};
 pub use overrides::Overrides;
 pub use sculpt::{sculpt_mesh, sculpt_surface};
+pub use skeleton::{EvaluatedJoint, joint_above};
 pub use sky::{Ambient, EvaluatedEnvironment, PictureSurround, SkyModel, Sun, Surround};
