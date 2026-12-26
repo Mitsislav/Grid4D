@@ -231,8 +231,8 @@ generators and Fracture pieces, use the requested sculpt level before
 the cache lookup. Hard edge changes invalidate the subdivision cache.
 
 **Files.** A released `.g4d` version never changes. The current module
-(`io/src/v9.rs`) reads and writes. Older archives pass through JSON
-upgrades one version at a time (`v3.rs` through `v8.rs`). Each frozen
+(`io/src/v10.rs`) reads and writes. Older archives pass through JSON
+upgrades one version at a time (`v3.rs` through `v9.rs`). Each frozen
 version describes how to reach the next. The shared `upgrade.rs` drops
 fields ignored by the old reader and rejects new enum values.
 Loading never trusts sizes a file claims and rejects

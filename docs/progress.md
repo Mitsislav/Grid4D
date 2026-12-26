@@ -12,11 +12,11 @@ solved them. Newest steps at the bottom of each phase.
 
 | | |
 |-|-|
-| Current phase | 21 — GPU rendering (v1.7), finished 2026-12-26; its release is prepared |
-| Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
-| Current step | 21.7 — the manual's steps, an acceptance test, the measurements repeated, wax and the denoiser faster, version 1.7.0. R12 and R13 remain open |
-| Next implementation | Phase 22, characters (v1.8): first its plan in steps |
-| Tests | 1360 workspace tests passed, 73 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.7 on two cards through Vulkan, those in the program and the acceptance test on one. Clippy, rustfmt, `cargo deny` and the documents' links clean. |
+| Current phase | 22 — Characters (v1.8), started 2026-12-26 |
+| Last release | 1.7.0, tag `v1.7.0` (2026-12-26): all checks passed, packages built for Windows, macOS and Linux and sent to itch.io |
+| Current step | 22.1 — the phase planned in ten steps, the cost of a mesh that changes shape measured, `.g4d` version 10 opened, the first three specs. R12 and R13 remain open |
+| Next implementation | 22.2, joints and the Joint tool ([spec](reference/object-joint.md)) |
+| Tests | 1363 workspace tests passed, 74 ignored. Of the ignored checks, the new measurement of a changing mesh ran for 22.1; those with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
 
 ---
 
@@ -4684,6 +4684,32 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
 - **Not checked:** all 120 frames of the movie in one go, DirectX 12 with the
   changed shader, macOS, Linux on a real card and Intel cards, and the packages, which
   the release workflow builds from the tag.
+
+## Phase 22 — Characters (v1.8) (from 2026-12-26)
+
+**22.1 — The plan, version 10 of the file and the first specs (2026-12-26)**
+
+- **Built:** the phase [planned in ten steps](IMPLEMENTATION_PLAN.md#phase-22--characters-v18)
+  with its decisions (D73 – D84) and risks (R21 – R23). Specs for
+  [joints](reference/object-joint.md), [skins](reference/deformer-skin.md) and
+  [version 10 of the file](reference/app-format-v10.md). Version 9 is read-only now,
+  as Grid4D 1.6 and 1.7 write it. Version 10 says the same with another number, until
+  the next steps add to it.
+- **Found while planning: an arm moved by IK would leave its skin behind.** What
+  tags do to an object (Along Path, Target) is worked out after the shapes are
+  built, so nothing that builds shapes sees it. Joints would make this visible
+  everywhere. The plan works poses out first, in a pass of their own (D77).
+- **Measured: bending a mesh is cheap, preparing it for the card is not.** With
+  50 000 polygons the deformer takes 4 ms and the rest 23 ms
+  ([numbers](performance.md#characters-grid4d-18-step-221-before-phase-22)), because a mesh that
+  only moved is triangulated and sent again from nothing. Bending on the graphics card
+  would not have helped with that; keeping what did not change will (D84, with 22.3).
+- **Checked:** the frozen files of version 9 open as the documents they were made
+  from; random documents marked as version 9 are read the same, with every kind of
+  object, movies, sound and paths. All tests of the workspace, Clippy, rustfmt and the
+  documents' links.
+- **Not checked:** the fuzz target was changed in its comment only and not run here; CI
+  runs it.
 
 ---
 

@@ -127,13 +127,16 @@ fn measure_document(name: &str, mut doc: Document, mut between: impl FnMut()) ->
     let mut frame = FrameData::new();
     let aspect = f32::from(u16::try_from(SIZE[0]).unwrap()) / f32::from(u16::try_from(SIZE[1]).unwrap());
     let mut times = Vec::with_capacity(FRAMES);
+    let mut parts = [Duration::ZERO; 3];
     for k in 0..WARM_UP + FRAMES {
         let start = Instant::now();
         doc.time.set_frame(i32::try_from(k % 90).unwrap());
         evaluated.set_frame(f64::from(doc.time.frame()));
         evaluated.update(&doc.scene);
+        let evaluation = start.elapsed();
         frame.set_camera(&camera, aspect);
         frame.extract_with_materials(&evaluated, Some(doc.scene.materials()), |_| false);
+        let extraction = start.elapsed();
         renderer.render(device, queue, &frame, &mut target);
         device
             .poll(wgpu::PollType::Wait {
@@ -142,11 +145,18 @@ fn measure_document(name: &str, mut doc: Document, mut between: impl FnMut()) ->
             })
             .unwrap();
         if k >= WARM_UP {
-            times.push(start.elapsed());
+            let all = start.elapsed();
+            times.push(all);
+            parts[0] += evaluation;
+            parts[1] += extraction - evaluation;
+            parts[2] += all - extraction;
         }
         between();
     }
-    let mean = times.iter().sum::<Duration>() / u32::try_from(times.len()).unwrap();
+    let count = u32::try_from(times.len()).unwrap();
+    let [evaluation, extraction, drawing] = parts.map(|part| part / count);
+    println!("  evaluation {evaluation:.2?}, extraction {extraction:.2?}, drawing {drawing:.2?}");
+    let mean = times.iter().sum::<Duration>() / count;
     let worst = times.iter().copied().max().unwrap_or_default();
     (mean, worst)
 }
@@ -159,6 +169,50 @@ fn starter_scenes_against_the_budget() {
         let (mean, worst) = measure_document(example.label(), example.open().doc, || {});
         println!("  mean {mean:.2?}, worst {worst:.2?}");
         assert!(mean < Duration::from_micros(16_667), "{example:?}: {mean:.2?}");
+    }
+}
+
+/// The size of a character: `polygons` in one polygon object that changes its
+/// shape in every frame, beside a chain of 100 animated objects.
+fn character(polygons: u32) -> Document {
+    use grid4d_scene::{Axis, Curve, Interpolation, Key, Node, ObjectKind, ObjectKindTag, ObjectParam, Param, Track};
+    let swing = |param: Param, by: f32| Track {
+        param,
+        curve: Curve::from_keys([(0.0, -by), (45.0, by), (90.0, -by)].map(|(frame, value)| Key {
+            interpolation: Interpolation::Linear,
+            ..Key::new(frame, value)
+        })),
+    };
+    let mut doc = Document::new("character");
+    // Twice as many segments around as rings.
+    let mesh = grid4d_geom::primitives::sphere(100.0, (polygons * 2).isqrt());
+    let mesh = grid4d_scene::MeshHandle::new(mesh);
+    let body = doc.scene.insert(Node::new("Body", ObjectKind::polygon(mesh)));
+    let mut bend = Node::new("Bend", ObjectKindTag::Bend.default_kind());
+    bend.data
+        .tracks
+        .push(swing(Param::Object(ObjectParam::Strength), std::f32::consts::FRAC_PI_2));
+    doc.scene.insert_child(body, bend).unwrap();
+    let mut parent = None;
+    for i in 0..100 {
+        let mut joint = Node::new(format!("Joint.{i}"), ObjectKind::Null);
+        joint.data.transform.position.y = 2.0;
+        joint.data.tracks.push(swing(Param::Rotation(Axis::X), 0.05));
+        parent = Some(match parent {
+            Some(parent) => doc.scene.insert_child(parent, joint).unwrap(),
+            None => doc.scene.insert(joint),
+        });
+    }
+    doc
+}
+
+/// What a character's surface costs while it plays (Phase 22).
+#[test]
+#[ignore = "a measurement on the GPU; run by hand in release"]
+fn a_character_that_changes_shape() {
+    for polygons in [10_000, 50_000, 200_000] {
+        let (mean, worst) = measure_document(&format!("{polygons} polygons"), character(polygons), || {});
+        println!("  mean {mean:.2?}, worst {worst:.2?}");
     }
 }
 

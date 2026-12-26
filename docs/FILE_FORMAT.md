@@ -1,8 +1,10 @@
 # The `.g4d` file format
 
 The specification of Grid4D's document files, so that other programs can read
-and write them. Grid4D 1.6 writes **format version 9** (frozen). Versions 3
-through 9 share the same container. For the differences see
+and write them. Grid4D 1.6 and 1.7 write **format version 9** (frozen). The
+development version writes **version 10**, which grows until Grid4D 1.8.
+Versions 3 through 10 share the same container. For the differences see
+[Version 10 and version 9](#version-10-and-version-9),
 [Version 9 and version 8](#version-9-and-version-8),
 [Version 8 and version 7](#version-8-and-version-7),
 [Version 7 and version 6](#version-7-and-version-6),
@@ -11,8 +13,8 @@ through 9 share the same container. For the differences see
 [Version 4 and version 3](#version-4-and-version-3) and
 [Versions](#versions).
 
-> Version 9 was frozen with Grid4D 1.6 on 2026-12-23. Further format changes
-> require a new version, migration and fixtures.
+> Version 9 was frozen with Grid4D 1.6 on 2026-12-23. Version 10 is frozen when
+> Grid4D 1.8 is released; until then only read it with the build that wrote it.
 
 ## The container
 
@@ -38,7 +40,7 @@ The top level:
 ```json
 {
   "format": "grid4d",
-  "version": 9,
+  "version": 10,
   "document": { … },
   "meshes": [ { "points": 8, "faces": 6, "corners": 24, "uvs": false } ]
 }
@@ -47,7 +49,7 @@ The top level:
 | Field | Type | Meaning |
 |-------|------|---------|
 | `format` | string | Always `"grid4d"` |
-| `version` | integer | `9` (older archives use `3` through `8`) |
+| `version` | integer | `10` (older archives use `3` through `9`) |
 | `document` | object | The document (below) |
 | `meshes` | array | One entry per `meshes/<n>.bin`, in order: its numbers of `points`, `faces`, `corners` and whether it has `uvs` |
 
@@ -354,6 +356,18 @@ memory). Indices out of range, a parent index not smaller than the object's
 own, mesh faces pointing past their points, and numbers that are not finite
 make the file invalid.
 
+## Version 10 and version 9
+
+A version 9 file is read as a version 10 file with the number changed. Nothing
+else differs yet: Grid4D 1.8 adds what characters need step by step, and this
+table lists it as it comes.
+
+| Where | Addition | Since |
+|-------|----------|-------|
+| `version` | `10` | step 22.1 |
+
+See the [version 10 specification](reference/app-format-v10.md).
+
 ## Version 9 and version 8
 
 A version 8 file is read as a version 9 file with the number changed, minus
@@ -564,7 +578,8 @@ its `version` says `3`.
 | 6 | the same archive with version 6's additions; Grid4D 1.3 (frozen) | yes, converted when opened |
 | 7 | the same archive with version 7's additions; Grid4D 1.4 (frozen) | yes, converted when opened |
 | 8 | the same archive with version 8's additions; Grid4D 1.5 (frozen) | yes, converted when opened |
-| 9 | the same archive with version 9's additions; Grid4D 1.6 (frozen) | read and written |
+| 9 | the same archive with version 9's additions; Grid4D 1.6 and 1.7 (frozen) | yes, converted when opened |
+| 10 | the same archive with version 10's additions; Grid4D 1.8 (in development) | read and written |
 
 A version grows during development only by optional fields and new types.
 **From Grid4D 1.0 a released version never changes:** new data means a new
@@ -572,5 +587,5 @@ version number, written by newer Grid4Ds and converted from every older
 version when opened. A Grid4D refuses files with a version newer than it
 knows, with a message naming both versions (Grid4D 1.0 refuses version 4
 files this way, Grid4D 1.1 version 5 files, Grid4D 1.2 version 6 files,
-Grid4D 1.3 version 7 files, Grid4D 1.4 version 8 files and Grid4D 1.5
-version 9 files).
+Grid4D 1.3 version 7 files, Grid4D 1.4 version 8 files, Grid4D 1.5
+version 9 files, and Grid4D 1.6 and 1.7 version 10 files).

@@ -2334,16 +2334,138 @@ processor does, and the picture is the same.
 on another computer, vendor interfaces (CUDA, OptiX, HIP, Metal ray tracing),
 the denoiser itself on the card.
 
-## Phase 22 — Characters (v1.8) — outline
+## Phase 22 — Characters (v1.8)
 
-**Goal:** rig and animate a character, and organise longer animations.
+**Goal:** give a figure a skeleton, bend it, and make it move. An artist
+places joints inside a mesh, binds the mesh to them with weights the program
+finds by itself, corrects the weights with a brush, plants the feet with IK,
+builds a face from shapes, and puts longer animations together from pieces.
+The character goes to other programs as glTF and comes back.
 
-* **Rigging:** joints and hierarchies, a skin deformer with weights
-  (painted in Phase 19's engine, automatic weights by heat diffusion), IK
-  (two-bone and chain, pole targets), constraints (parent, aim, position,
-  rotation), pose morphs (blend shapes), mirroring a rig.
-* **Animation:** motion layers / clips with blending, onion skinning.
-* **Interchange:** glTF skins and morph targets, in and out.
+### Where things stand (2026-12-26, Grid4D 1.7)
+
+* **Hierarchies** move together, but every polygon follows one object: a
+  figure can be a puppet of separate parts, not one skin that bends.
+* **Deformers** reshape a mesh for a frame; none reads other objects' places
+  point by point.
+* **Weights** per point exist as Vertex Maps with a brush
+  ([paint-weights.md](reference/paint-weights.md)): one map at a time, each on
+  its own. A skin needs one per joint, and they must add up to 100 %.
+* **Tags that move objects** (Along Path, Target) are applied after the
+  hierarchy has been walked. Generators and deformers read the document's
+  places during the walk and do not see them
+  ([tag-along-path.md](reference/tag-along-path.md)). An arm moved by IK
+  would leave its skin behind.
+* **Keys** belong to one object and one stretch of time. A walk cannot be
+  repeated, or faded into a run, without copying keys.
+* **glTF** carries object animation; skins and morph targets are skipped.
+* **A mesh that changes shape in every frame** is triangulated and sent to the
+  graphics card from nothing each time. Measured in 22.1: at 50 000 polygons
+  a frame takes 26 – 28 ms, of which the deformer 4 and the rest 23
+  ([measurements](performance.md#characters-grid4d-18-step-221-before-phase-22)).
+* `.g4d` version 9 is frozen (Grid4D 1.6): Phase 22's data needs version 10.
+
+### Design
+
+* **The `.g4d` format v10** (D73): `v9.rs` becomes read-only and lists what
+  v10 adds; `v10.rs` reads and writes. New: joints, the Weights tag, the Skin
+  and Morph deformers, the IK and Constraint tags, motions and clips. Frozen
+  with 1.8.
+* **Joints are objects** (D74): a kind of object like a Null, so everything
+  that works on objects (keys, tags, layers, takes, the Dope Sheet) works on
+  them. The bones are only drawn between a joint and its children, in the
+  viewport, never in a render. Any object can drive a skin, not only joints.
+* **The Weights tag and the Skin deformer** (D75):
+  * The tag, on the mesh, lists the objects that move it, each with its place
+    when it was bound and a weight per point. Weights are kept in shared
+    chunks like painted data (D54), so a stroke copies only what it touches.
+  * The deformer moves the points. As a deformer it has a place in the order:
+    a Morph above it changes the figure before it bends, a Smooth below it
+    softens the result. A field list limits it.
+  * Two methods: **Linear**, what games and glTF use, and **Volume**, which
+    keeps the thickness of a twisted arm (dual quaternions).
+  * The place of a bound point depends on the joints alone, as in glTF. Moving
+    the mesh object by itself does not tear it off its skeleton.
+* **Automatic weights** (D76): each joint's weight spreads over the surface
+  like heat from the bone nearest to it, so an arm does not take hold of the
+  hip beside it. Solved on several threads. Where no bone can be seen from the
+  surface (open or overlapping meshes) the distance decides instead.
+* **Poses before shapes** (D77): what tags do to objects is worked out once,
+  *before* the walk that builds shapes: Along Path, constraints, IK, Target.
+  Each waits for the objects it refers to, so there are no priorities to set.
+  Objects that wait for each other in a circle stay where their keys put them,
+  and the tag says so. Skins, generators' inputs and deformers read the posed
+  places, which also ends today's exception for Along Path and Target.
+* **IK** (D78): a tag on the first joint of a chain, with an end joint, a goal
+  object and a pole object that the knee points to. Two bones are solved
+  exactly, longer chains step by step from the keyed pose. The result depends
+  only on the frame, never on the frame shown before, so scrubbing, rendering
+  and exporting agree. A strength goes from keys (0 %) to the goal (100 %).
+* **Constraints** (D79): one tag, several per object, applied in their order:
+  *Parent*, *Position*, *Rotation*. Each has targets with weights and a
+  strength, all animatable, so a hand can take a cup and hand it over. Aiming
+  stays the Target tag's job; it gains an axis and a strength.
+* **Morph** (D80): a deformer that keeps named shapes as offsets per point,
+  each with an animatable strength. It is Point Offsets with several entries,
+  and is edited the same way: choose a shape, move points.
+* **Motions and clips** (D81): a motion is a stored piece of animation of an
+  object and what is below it, kept in the document like a material. Clips
+  place motions in time: moved, repeated, stretched, faded into each other,
+  on layers that replace or add to what is under them. Turning a character's
+  keys into a motion, and back into keys, loses nothing.
+* **Onion skin** (D82): the active character's earlier and later poses, drawn
+  faintly in the viewport. A view option; the document stores nothing.
+* **glTF** (D83): skins and morph targets with their animation, in and out.
+  glTF bends linearly, so a *Volume* skin looks slightly different elsewhere;
+  the export says so.
+* **Shapes that move keep their place on the card** (D84): when only the
+  points of a mesh moved, its triangles and buffers are used again, and the
+  normals are computed on several threads. This speeds up every deformer. The
+  points are bent on the processor: picking, later deformers, renders and
+  exports need them there.
+* **Rules kept**: specs first, clean-room, our own names (R8); every command
+  through `SceneEdit`, undo and the random-command test; Greek for every text;
+  the viewport's frame stays allocation-free, playing characters included.
+
+### Steps
+
+| Step | Size | Work |
+|------|------|------|
+| 22.1 | M | The phase planned; what a changing mesh costs measured; `.g4d` v10 (`v9.rs` read-only with `ADDED` / `NEW_VALUES`, `v10.rs`, golden fixtures, property tests, `FILE_FORMAT.md`); specs [app-format-v10.md](reference/app-format-v10.md), [object-joint.md](reference/object-joint.md) and [deformer-skin.md](reference/deformer-skin.md) |
+| 22.2 | L | **Joints**: the object, its bones drawn over the mesh and picked there, the Joint tool (placing in the middle of a limb, inserting, moving a joint without its children), Align, Mirror, the Character menu |
+| 22.3 | L | **Skin**: Bind to Joints with automatic weights, the Weights tag, the Skin deformer with both methods; moved meshes updated on the card in place (D84) |
+| 22.4 | L | **Weight painting**: Phase 19's brush on a joint's weights with the total kept at 100 %, locked joints, smoothing, mirroring, clearing small weights, all joints shown in colour |
+| 22.5 | L | **Poses**: the pass before the walk (D77), the IK tag, the Constraint tag, the Target tag's axis and strength |
+| 22.6 | M | **Morph**: the deformer, editing its shapes, mirroring a shape, taking a shape from another mesh |
+| 22.7 | L | **Motions**: the Motion pane, clips and layers, making a motion from keys and keys from clips |
+| 22.8 | S | **Onion skin** |
+| 22.9 | M | **glTF** skins and morph targets in and out |
+| 22.10 | M | A character among the starter scenes, the manual's chapter with pictures, an acceptance test, the budget re-measured; release v1.8 (`.g4d` v10 frozen) |
+
+### Acceptance
+
+An artist brings a figure to life:
+1. Draws a spine, an arm and a leg inside the mesh with the **Joint tool**
+   and mirrors them to the other side.
+2. Chooses **Bind to Joints**. The elbow and the knee bend, and no point stays
+   behind.
+3. Paints the shoulder's weights. Every point's weights still add up to 100 %.
+4. Gives the legs **IK**: the hips go down, the feet stay on the floor and the
+   knees point forward.
+5. Makes a smile as a **Morph** shape and keys it.
+6. Keys a step, turns it into a **motion**, repeats it and fades it into a
+   wave of the hand.
+7. Renders a movie on the graphics card and on the processor: the same picture.
+8. Exports **glTF**: the character walks in another program. Imported again, it
+   moves the same.
+9. With 50 000 polygons and 60 joints the character plays at 60 frames a
+   second on the reference laptop, and playing allocates nothing.
+10. Saves; the document reopens the same, and every 1.x file still opens.
+
+**Not in Phase 22:** ready-made skeletons, limits on a joint's rotation, IK
+along a spline and stretching limbs, carrying motions between skeletons of
+different proportions, motion-capture files, FBX (Phase 25), muscles, cloth
+(Phase 23).
 
 ## Phase 23 — Simulation 2 (v1.9) — outline
 
@@ -2506,6 +2628,18 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D70 | The card proves itself | A small scene rendered by both devices before the first use with a driver; one that differs is not used | Phase 21 |
 | D71 | Render With | A preference of the machine (Automatic, Graphics Card, Processor), not document data | Phase 21 |
 | D72 | No rasterised preview | Looking at materials while working is the Render View's task. Measured in 21.6: a whole picture 16 – 79 ms after a change at 1280 × 720, against the 100 ms wanted. Mirroring the surroundings in the viewport would be a second look to keep in step with the first | Phase 21 |
+| D73 | The file format in 1.8 | `.g4d` v10 holds Phase 22's data (joints, Weights tags, Skin and Morph deformers, IK and Constraint tags, motions and clips); `v9.rs` read-only with `ADDED` / `NEW_VALUES`, upgraded as JSON; frozen with Grid4D 1.8 | Phase 22 |
+| D74 | Joints | An object kind of their own beside the Null: keys, tags, layers and takes work on them as on any object. Bones are drawn between a joint and its children, never rendered. Any object can drive a skin | Phase 22 |
+| D75 | Skin | A Weights tag on the mesh (per influence: the object, its bind matrix, a weight per point in chunks, D54) and a Skin deformer in the deformer order; Linear or Volume (dual quaternions). Points follow the joints alone, as glTF defines it | Phase 22 |
+| D76 | Automatic weights | Heat diffusion over the surface from the nearest visible bone (after Baran and Popović, 2007), solved per joint by conjugate gradients on several threads; distance to the bones where none is visible | Phase 22 |
+| D77 | Poses before shapes | Along Path, Constraint, IK and Target tags are evaluated before the walk that builds meshes, ordered by what they refer to rather than by priorities; circles are left at their keyed places and reported | Phase 22 |
+| D78 | IK | Two bones in closed form with a pole object, longer chains iteratively from the frame's keyed pose: a frame's result never depends on another frame | Phase 22 |
+| D79 | Constraints | One repeating Constraint tag (Parent, Position, Rotation) with weighted targets, applied in the tags' order; aiming stays the Target tag, with an axis and a strength | Phase 22 |
+| D80 | Morphs | A deformer holding named offset sets with a strength each, built on Point Offsets, so its place before the Skin is visible in the Object Manager | Phase 22 |
+| D81 | Motions | Stored tracks of a hierarchy, matched by the names on the way from its root, in a table of the document like materials; clips and layers in a tag on that root. Converting to and from keys is exact | Phase 22 |
+| D82 | Onion skin | Neighbouring frames evaluated apart and drawn faintly; a view option, not document data | Phase 22 |
+| D83 | glTF characters | Skins and morph targets both ways; more than four influences written as further sets; what IK, constraints and clips do is sampled like other tags (D64) | Phase 22 |
+| D84 | Meshes that only move | The renderer keeps triangles and buffers while the topology is the same and rewrites positions and normals, computed on several threads. No skinning on the card: picking, later deformers, renders and exports need the points on the processor | Phase 22 |
 | R5 | Scope against capacity | The suites Grid4D is compared with have large teams. Ship one phase per minor release in the order above; a phase may be cut, never the rules (undo, tests, docs, the frame budget) | ongoing |
 | R6 | Robust mesh booleans | Coplanar and degenerate cases break naive booleans; Phase 17 starts with a spike on exact predicates and a fuzzed test corpus before any interface. 17.2: the plane-based method passes the corpus, property tests and a fuzz target; its speed is 17.3's work (the product shell 29 – 38 ms against a target of 8 ms) | Phase 17 |
 | R7 | GPU compute portability | Shader behaviour differs between Vulkan, Metal and DX12; CI renders the reference scenes on every backend it has and compares with the CPU tracer | Phase 21 |
@@ -2522,6 +2656,9 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | R18 | Faulty shader compilers | Drivers build a shader wrong without an error (found in 21.1: AMD's Vulkan of 2022, Windows' software card). The self-test (D70), narrow limits and the processor as fallback; every fault noted in [render-gpu.md](reference/render-gpu.md#known-compiler-faults) | Phase 21 |
 | R19 | Memory on the card | The whole scene must fit, pictures included; a scene that does not goes to the processor. Watch pictures (21.3), the largest part: each is there once, only while a render lasts, and counts against the card's largest buffer in one table. Render passes come next (21.5): all of them take about 210 bytes a pixel | Phase 21 |
 | R20 | One computer to measure on | Only an NVIDIA and an AMD card under Windows here: Metal, Linux and Intel cards are untried until someone runs `compare` on them | Phase 21 |
+| R21 | Automatic weights on real meshes | Open, overlapping or very coarse meshes break the assumptions of heat diffusion. Fall back to distance per part, test on meshes with holes and loose parts, and keep painting quick (22.4) for the rest | Phase 22 |
+| R22 | A new order of evaluation | Posing before the walk (D77) touches everything that reads a place: generators, deformers, Cloners, simulation, cameras. The scenes of the tests and all starter scenes are compared before and after, matrix by matrix | Phase 22 |
+| R23 | The size of the phase | Ten steps, four of them new kinds of data. If it grows too long, onion skin and motions move to 1.9 (R5); joints, skin, IK and glTF do not | Phase 22 |
 
 ---
 
@@ -2604,5 +2741,9 @@ comes well within the 100 ms wanted, so the rasterised preview is not built
 (D72). Step 21.7 (2026-12-26) finished the phase: the manual's steps, an
 acceptance test, the measurements repeated, wax 1.7 times as fast on the card and
 the denoiser nearly four times. Grid4D 1.7.0 opens and writes the same archives as 1.6
-(v9). The next phase is characters (v1.8, Phase 22). **Next action:** its plan
-in steps, with specs first.
+(v9). The next phase is [characters](#phase-22--characters-v18).
+
+Phase 22 (characters, v1.8) started on 2026-12-26. Step 22.1 planned it in ten
+steps, measured what a mesh that changes shape costs, wrote the first three
+specs and opened version 10 of the file format. **Next action:** 22.2, joints
+and the Joint tool ([spec](reference/object-joint.md)).

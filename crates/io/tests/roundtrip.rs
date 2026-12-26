@@ -2,7 +2,8 @@
 //! the same — saved again, they give the same bytes. Every kind of object with
 //! random parameters, a random hierarchy, transforms, switches, tags,
 //! animation, materials, layers and plugin values (see `docs/FILE_FORMAT.md`);
-//! the same documents labelled version 8 (Grid4D 1.5), version 7 (Grid4D 1.4),
+//! the same documents labelled version 9 (Grid4D 1.6), version 8 (Grid4D 1.5),
+//! version 7 (Grid4D 1.4),
 //! version 6 (Grid4D 1.3), version 5 (Grid4D
 //! 1.2), version 4 (Grid4D 1.1) and, without what version 4 added, version 3
 //! (Grid4D 1.0) read the same.
@@ -372,8 +373,10 @@ proptest! {
         let bytes=grid4d_io::to_bytes(&doc).unwrap();
         let loaded=grid4d_io::from_bytes(&bytes).unwrap();
         prop_assert!(grid4d_io::to_bytes(&loaded).unwrap()==bytes);
-        let as_v8 = grid4d_io::from_bytes(&labelled(&bytes, 8)).unwrap();
-        prop_assert!(grid4d_io::to_bytes(&as_v8).unwrap() == bytes, "version 8 read differently");
+        for version in [8, 9] {
+            let older = grid4d_io::from_bytes(&labelled(&bytes, version)).unwrap();
+            prop_assert!(grid4d_io::to_bytes(&older).unwrap() == bytes, "version {version} read differently");
+        }
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes,7)).is_err());
     }
 
@@ -389,6 +392,7 @@ proptest! {
         doc.render.movie_quality = quality;
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
         prop_assert_eq!(&grid4d_io::from_bytes(&bytes).unwrap().render, &doc.render);
+        prop_assert_eq!(&grid4d_io::from_bytes(&labelled(&bytes, 9)).unwrap().render, &doc.render);
         match grid4d_io::from_bytes(&labelled(&bytes, 8)) {
             Ok(older) => {
                 prop_assert!(!format.is_movie());
@@ -416,6 +420,7 @@ proptest! {
         doc.sound = Some(Sound { source, start, volume });
         let bytes = grid4d_io::to_bytes(&doc).unwrap();
         prop_assert_eq!(&grid4d_io::from_bytes(&bytes).unwrap().sound, &doc.sound);
+        prop_assert_eq!(&grid4d_io::from_bytes(&labelled(&bytes, 9)).unwrap().sound, &doc.sound);
         prop_assert_eq!(&grid4d_io::from_bytes(&labelled(&bytes, 8)).unwrap().sound, &None);
         doc.sound = None;
         let silent = grid4d_io::to_bytes(&doc).unwrap();
@@ -460,6 +465,8 @@ proptest! {
         prop_assert_eq!(&data.tracks, &tracks);
         let spline = linked.then_some(find("Path").0);
         prop_assert_eq!(&data.tags, &vec![Tag::AlongPath(grid4d_scene::AlongPath { spline, ..tag })]);
+        let as_v9 = grid4d_io::from_bytes(&labelled(&bytes, 9)).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&as_v9).unwrap() == bytes, "version 9 read differently");
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 8)).is_err());
     }
 
@@ -1349,13 +1356,16 @@ proptest! {
     }
 }
 
-/// All the strategies for documents through 1.4 also exercise the v7 upgrade.
+/// All the strategies for documents through 1.4 also exercise the upgrades
+/// from version 7 on.
 fn check_v7(bytes: &[u8]) -> Result<(), TestCaseError> {
-    let upgraded = grid4d_io::from_bytes(&labelled(bytes, 7)).unwrap();
-    prop_assert!(
-        grid4d_io::to_bytes(&upgraded).unwrap() == bytes,
-        "version 7 read differently"
-    );
+    for version in [7, 9] {
+        let upgraded = grid4d_io::from_bytes(&labelled(bytes, version)).unwrap();
+        prop_assert!(
+            grid4d_io::to_bytes(&upgraded).unwrap() == bytes,
+            "version {version} read differently"
+        );
+    }
     Ok(())
 }
 

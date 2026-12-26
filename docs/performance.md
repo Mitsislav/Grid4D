@@ -924,6 +924,34 @@ The goal was 33 ms on average, and it is met. The 16 ms of 21.6 were measured by
 a trial program on a day when the card drew the same scene alone in 9 ms; why it
 took 14 ms this time was not found. The test is now part of the repository.
 
+## Characters (Grid4D 1.8, step 22.1: before Phase 22)
+
+Measured on 2026-12-26 on the reference laptop, plugged in, with Rust 1.101.0
+and NVIDIA driver 610.91 (Vulkan); some other programs were open. One polygon
+object under an animated Bend, so its shape changes in every frame as a
+character's does, beside a chain of 100 animated objects. The numbers are the
+means of two runs of 180 frames, each frame waited for on the card.
+
+```text
+cargo test --release -p grid4d-ui --test budget -- --ignored --nocapture a_character
+```
+
+| Polygons | Evaluation (the Bend) | Drawing | A frame | |
+|----------|-----------------------|---------|---------|-|
+| 10 000 | 1.3 / 1.2 ms | 8.6 / 10.9 ms | 9.9 / 12.1 ms | 83 – 101 fps |
+| 50 000 | 4.1 / 3.5 ms | 23.5 / 22.7 ms | 27.6 / 26.2 ms | 36 – 38 fps |
+| 200 000 | 11.3 / 12.5 ms | 79.4 / 82.7 ms | 90.9 / 95.4 ms | 11 fps |
+
+Bending is not the problem. The card draws a still mesh of 1 000 000 triangles in
+2.8 ms ([1.6](#animation-and-movies-grid4d-16-step-208)), so nearly all of
+*Drawing* here is the processor preparing the changed mesh: every polygon
+triangulated again, its normals found on one thread, and new buffers made for it.
+
+**Target for 1.8:** 50 000 polygons and 60 joints at 60 frames a second
+(16.7 ms), with nothing allocated per frame. Step 22.3 keeps the triangles and
+buffers of a mesh whose points only moved (D84), which also helps the deformers
+that exist.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds
