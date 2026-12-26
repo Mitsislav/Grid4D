@@ -164,7 +164,7 @@ pub(crate) struct EnvironmentLight {
     pub visible: bool,
     /// Importance over the equirectangular grid (the sun left out); `None`:
     /// even over the sphere.
-    table: Option<Table>,
+    table: Option<Arc<Table>>,
     sun: Option<Sun>,
     /// The chance of sampling the sun rather than the rest.
     sun_chance: f32,
@@ -175,8 +175,8 @@ pub(crate) struct EnvironmentLight {
 impl EnvironmentLight {
     /// The surround `environment` describes; an Environment reads its
     /// picture from `pictures` (without it, or while it is missing: the
-    /// uniform grey).
-    pub(crate) fn new(environment: &EvaluatedEnvironment, pictures: Option<&Pictures>) -> Self {
+    /// uniform grey). `earlier` lends its table if it shows the same picture.
+    pub(crate) fn new(environment: &EvaluatedEnvironment, pictures: Option<&Pictures>, earlier: Option<&Self>) -> Self {
         let source = match environment.surround {
             Surround::Sky(model) => Source::Sky(model),
             Surround::Picture(surround) => match surround.texture.and_then(|id| pictures?.get(id)) {
@@ -192,8 +192,12 @@ impl EnvironmentLight {
             Source::Sky(model) => Table::new(SKY_COLUMNS, SKY_COLUMNS / 2, |column, row| {
                 let uv = centre(column, row, SKY_COLUMNS, SKY_COLUMNS / 2);
                 luminance(model.radiance(sky::equirect_direction(uv))) * (uv.y * PI).sin()
-            }),
-            Source::Picture { picture, .. } => picture_table(picture),
+            })
+            .map(Arc::new),
+            Source::Picture { picture, .. } => match earlier.map(|earlier| (&earlier.source, &earlier.table)) {
+                Some((Source::Picture { picture: own, .. }, table)) if Arc::ptr_eq(own, picture) => table.clone(),
+                _ => picture_table(picture).map(Arc::new),
+            },
             Source::Uniform(_) => None,
         };
         let sun = match &source {
@@ -493,7 +497,7 @@ mod tests {
             },
             Mat3::IDENTITY,
         );
-        EnvironmentLight::new(&environment(Surround::Picture(surround)), Some(&pictures))
+        EnvironmentLight::new(&environment(Surround::Picture(surround)), Some(&pictures), None)
     }
 
     /// Estimates ∫ radiance · weight over the sphere by sampling `light`.
@@ -516,7 +520,7 @@ mod tests {
             ..Sky::default()
         };
         let lights = [
-            EnvironmentLight::new(&environment(Surround::Sky(SkyModel::new(&sky, Vec3::Z))), None),
+            EnvironmentLight::new(&environment(Surround::Sky(SkyModel::new(&sky, Vec3::Z))), None, None),
             picture_light(gradient(64, 32), 0.7),
         ];
         for light in &lights {
@@ -556,6 +560,7 @@ mod tests {
                 Mat3::IDENTITY,
             ))),
             None,
+            None,
         );
         assert_eq!(plain.radiance(Vec3::X), Vec3::splat(0.5));
     }
@@ -588,7 +593,7 @@ mod tests {
             ..Sky::default()
         };
         let model = SkyModel::new(&sky, Vec3::Z);
-        let light = EnvironmentLight::new(&environment(Surround::Sky(model)), None);
+        let light = EnvironmentLight::new(&environment(Surround::Sky(model)), None, None);
         let sun = model.sun().unwrap();
         assert!(light.radiance(sun.direction).y > 1000.0);
         assert!(light.radiance(Vec3::Y).y < 10.0);
@@ -612,7 +617,7 @@ mod tests {
                 azimuth: 2.0,
                 ..Sky::default()
             };
-            let light = EnvironmentLight::new(&environment(Surround::Sky(SkyModel::new(&sky, Vec3::Z))), None);
+            let light = EnvironmentLight::new(&environment(Surround::Sky(SkyModel::new(&sky, Vec3::Z))), None, None);
             let sun = light.sun.unwrap();
             let mut rng = Rng::new(7, 7, 7, 7);
             for _ in 0..10_000 {

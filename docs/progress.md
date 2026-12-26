@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 21 — GPU rendering (v1.7), from 2026-12-24 |
 | Last release | 1.6.0, tag `v1.6.0` (2026-12-24): all checks passed, packages built for Windows, macOS and Linux |
-| Current step | 21.5 — subsurface scattering, all render passes, light groups and IDs render on the graphics card: every scene that fits does. R12 and R13 remain open |
-| Next implementation | 21.6 — the Render View on the card |
-| Tests | 1345 workspace tests passed, 67 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.5 on two cards through Vulkan. Through DirectX 12 the new scenes passed on NVIDIA; on AMD they were not tried (a fault of its driver of 2022 with moving things resets the card, see 21.4). Clippy, rustfmt and `cargo deny` clean. |
+| Current step | 21.6 — the interactive Render View renders on the graphics card, and a change costs only what it touches. R12 and R13 remain open |
+| Next implementation | 21.7 — the manual's chapter, an acceptance test, the budget measured again, release 1.7 |
+| Tests | 1356 workspace tests passed, 70 ignored. Of the ignored checks, those that compare the graphics card with the processor ran for 21.6 on two cards through Vulkan, those of the Render View and of final renders in the program on one. Clippy, rustfmt and the documents' links clean. |
 
 ---
 
@@ -4587,6 +4587,58 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   passed; the new scenes are compared there too from now on.
 - **Not checked:** the new shaders on the AMD card through DirectX 12; macOS,
   Linux on a real card and Intel cards.
+
+**21.6 — The Render View on the card (2026-12-26)**
+
+- **Built:** the interactive Render View renders on the graphics card. A change
+  costs what it touches: turning the view copies a few numbers, a material's
+  values or a light a small table, and only an object's shape or place makes the
+  triangles' hierarchy again. The processor's renderer keeps the same things, and
+  so do the frames of an animation in which nothing but the camera, lights or
+  materials change.
+- **The worker** of the Render View has a file of its own
+  (`ui/src/render_view.rs`). A card is got ready on a thread beside it: the
+  processor shows the first pictures, and the card takes over when it can.
+- **No rasterised preview** (D72): the Render View is quick enough. From a change to a
+  whole picture at 1280 × 720 it takes 16 – 79 ms on the reference laptop's
+  card, where 100 were wanted; wax starts with a small one after 22 ms
+  ([measurements](performance.md#the-render-view-step-216)). Only moving an
+  object in a scene of a million triangles takes a second, and a preview in the
+  viewport would not have helped there.
+- **Problem: a dragged value showed nothing until the hand paused.** Every change
+  cut short the render of the one before, first picture included. The first
+  picture of a start is now always finished.
+- **Problem: while something was dragged, only the small, blocky picture came**,
+  although the whole one takes 50 ms. How long a scene takes was learnt only
+  from whole pictures, and none was ever finished. It is now learnt from the small
+  ones too.
+- **Problem: the card came late**, 6 – 8 seconds after the first Render View of a
+  session. The processor rendered at full tilt meanwhile and held up the building
+  of the shader. It now pauses between its passes, and the card is there after
+  about 5. The driver keeps the shader, so later sessions take one second.
+- **Two old faults found on the way.** An order that came while the scene was still
+  being built was noticed only after the last sample of the old picture. And a
+  Displace deformer kept the picture it had when the Render View started. Both
+  have tests that fail without the correction.
+- **A third, rare one:** if the last sample came in just as something changed, the
+  program took the Render View for finished while it was rendering again.
+- **A fourth, seen in the program's window:** the time in the Render View's line
+  went on after the last sample.
+- **Tests that waited for the clock** failed once with the machine busy. They now
+  wait for what the worker says, and passed 48 times in a row, four at once.
+- **A test scene that was wrong:** after the camera moved, 1.2 % of the pixels
+  differed between card and processor. The glass block stood exactly on the
+  floor, two surfaces in one place, and rounding decided which one a ray met. It
+  now floats 1 cm above it. The limit was not loosened.
+- **Checked:** all twenty comparisons on an NVIDIA and an AMD card through
+  Vulkan, among them nine changes one after another, each against a frame made
+  from nothing: at most 0.10 % of the pixels off. In the Render View itself, after
+  a changed camera, colour and object, no pixel differed from the processor's. In the
+  program's own window: started, a cube moved, the picture followed. All tests of
+  the workspace, Clippy, rustfmt and the documents' links.
+- **Not checked:** dragging in the real window (the tests send the changes without it),
+  DirectX 12 (the shader did not change), macOS, Linux on a real card and Intel
+  cards.
 
 ---
 

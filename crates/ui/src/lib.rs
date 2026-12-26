@@ -43,6 +43,7 @@ mod random_commands;
 pub mod recent;
 pub mod render_card;
 pub mod render_queue;
+mod render_view;
 pub mod rendering;
 pub mod scripts;
 pub mod sculpting;

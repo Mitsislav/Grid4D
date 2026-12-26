@@ -2,12 +2,12 @@
 //! triangles in one bounding volume hierarchy, with their materials (Material
 //! tags as layers, read at each hit), and the lights.
 
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use glam::{Affine2, Mat3, Mat4, Vec2, Vec3, Vec4};
-use grid4d_eval::{Drawable, EvaluatedLight, EvaluatedScene, MaterialLayers, MeshKey};
+use grid4d_eval::{Drawable, EvaluatedLight, EvaluatedScene, MaterialLayer, MeshKey};
 use grid4d_geom::{Bvh, BvhSplit, PolyMesh, TriMesh, Triangulator, uv};
-use grid4d_scene::{Aabb, Falloff, LightShadow, LightType, MaterialId, Materials, NodeId, Projection};
+use grid4d_scene::{Aabb, Channel, Falloff, LightShadow, LightType, MaterialId, Materials, NodeId, Projection};
 
 use crate::environment::EnvironmentLight;
 use crate::{
@@ -15,6 +15,7 @@ use crate::{
     channels::Channels,
     lights::{AreaLight, Entry, LightTable, SurfacePoint},
     picture::Pictures,
+    shape::{CornerSource, Corners, Form, Gathered, Kept, Motion, Place, Relief, Shape, Sources, UvSource, unique},
 };
 
 /// How a surface reflects and gives off light at a point: its material there.
@@ -177,16 +178,6 @@ pub(crate) struct Hit {
     pub time: f32,
 }
 
-/// Where the triangles are over the shutter interval (motion blur): their
-/// corners and smoothed normals at each of its moments, evenly spread from
-/// its opening (0) to its closing (1); in between, blended from the two
-/// moments around.
-#[derive(Debug)]
-struct Motion {
-    points: Vec<Vec<Vec3>>,
-    normals: Vec<Vec<Vec3>>,
-}
-
 impl Motion {
     /// `moments`' value at corner `i`, at `time`.
     fn at(moments: &[Vec<Vec3>], i: usize, time: f32) -> Vec3 {
@@ -276,19 +267,17 @@ pub(crate) struct Object {
 /// Everything a render needs from the scene, built once per render.
 #[derive(Debug)]
 pub struct RenderScene {
-    /// Every triangle as its own face of three points, in world space.
-    triangles: PolyMesh,
-    bvh: Bvh,
-    /// Three smoothed normals per triangle.
-    normals: Vec<Vec3>,
+    /// Scenes with the same number are the same.
+    id: u64,
+    /// Where the triangles are.
+    shape: Arc<Shape>,
+    /// What layers have for the triangles' corners.
+    corners: Arc<Corners>,
+    /// What both are made from (`None`: it cannot be told, things moved).
+    sources: Option<Arc<Sources>>,
     objects: Vec<Object>,
-    /// The object of each triangle.
-    object_of: Vec<u32>,
     layers: Vec<Layer>,
     materials: Vec<Channels>,
-    uvs: Vec<Vec2>,
-    tangents: Vec<Vec4>,
-    colours: Vec<Vec4>,
     aspect: f32,
     lights: Vec<Light>,
     /// The area lights among `lights`.
@@ -299,15 +288,12 @@ pub struct RenderScene {
     with_emitters: LightTable,
     areas_only: LightTable,
     /// What surrounds the scene (a Sky or an Environment).
-    environment: Option<EnvironmentLight>,
-    bounds: Option<(Vec3, Vec3)>,
-    /// The triangles over the shutter interval; `None`: they stand still.
-    motion: Option<Motion>,
+    environment: Option<Arc<EnvironmentLight>>,
+    /// Rendered over a shutter interval, though nothing may move in it.
+    timed: bool,
     /// Render passes: the object IDs in use and the objects they name.
     object_ids: Vec<(u32, NodeId)>,
     /// The light groups' names (a light's `group` n names entry n − 1).
-    /// Objects displacement split less than asked (the budget ran out).
-    split_less: usize,
     light_groups: Vec<String>,
 }
 
@@ -321,38 +307,164 @@ pub(crate) struct SurfaceSample {
 /// What the build keeps between objects.
 #[derive(Default)]
 struct Build {
-    points: Vec<Vec3>,
-    normals: Vec<Vec3>,
-    objects: Vec<Object>,
-    object_of: Vec<u32>,
-    layers: Vec<Layer>,
+    /// The triangles; left out when an earlier scene's are taken over.
+    gathered: Option<Gathered>,
+    corners: Corners,
     materials: Vec<Channels>,
     material_index: HashMap<MaterialId, usize>,
-    uvs: Vec<Vec2>,
-    tangents: Vec<Vec4>,
-    colours: Vec<Vec4>,
-    bounds: Option<(Vec3, Vec3)>,
     triangulator: Triangulator,
     tri: TriMesh,
     corner_tangents: Vec<Vec4>,
-    /// Render passes: the object IDs in use and their objects.
-    object_ids: Vec<(u32, NodeId)>,
     /// Triangles displacement may still make.
     budget: usize,
-    /// Objects displacement split less than asked (the budget ran out).
-    split_less: usize,
 }
 
-/// One object to add: its mesh at unit size and how it is drawn.
+/// An object's mesh at unit size.
+#[derive(Clone, Copy)]
+enum PartMesh<'a> {
+    Stored(&'a PolyMesh),
+    /// Made from its key when it is needed.
+    Primitive(MeshKey),
+}
+
+/// One object to add: its mesh and how it is drawn.
 struct Part<'a> {
-    source: NodeId,
-    mesh: &'a PolyMesh,
+    mesh: PartMesh<'a>,
     world: Mat4,
-    draw: &'a Drawable,
-    bounds: Option<Aabb>,
-    layers: MaterialLayers,
+    draw: Drawable,
+    plans: Vec<Plan>,
+    /// The layer whose Bump picture moves the surface.
+    displacing: Option<usize>,
     unlit: u64,
     object_id: u32,
+    material_id: u32,
+}
+
+impl Part<'_> {
+    /// Whether it is flattened to nothing.
+    fn is_flat(&self) -> bool {
+        self.model_axes().determinant().abs() <= f32::EPSILON
+    }
+
+    /// From the unit mesh into the world.
+    fn model(&self) -> Mat4 {
+        self.world * Mat4::from_scale(self.draw.scale)
+    }
+
+    fn model_axes(&self) -> Mat3 {
+        Mat3::from_mat4(self.model())
+    }
+
+    /// What its triangles are made from.
+    fn form(&self, materials: &[Channels], budget: usize) -> Form {
+        let relief = self.displacing.and_then(|layer| {
+            let plan = self.plans.get(layer)?;
+            let channels = materials.get(plan.slot)?;
+            let material = channels.material();
+            Some(Relief {
+                layer,
+                picture: Arc::clone(channels.shared_picture(Channel::Bump)?),
+                slot: *material.map(Channel::Bump)?,
+                mid_level: material.displacement_mid,
+                height: material.bump_height,
+                level: channels.displacement_level(),
+                uvs: plan.source.uvs?,
+                budget,
+            })
+        });
+        Form {
+            mesh: self.draw.key,
+            world: self.world,
+            scale: self.draw.scale,
+            shading: self.draw.shading,
+            relief,
+        }
+    }
+}
+
+/// A layer of a [`Part`].
+struct Plan {
+    /// Into the scene's materials.
+    slot: usize,
+    /// Seen through a camera.
+    camera: Option<(RenderCamera, Affine2)>,
+    /// What its corners' data are made from.
+    source: CornerSource,
+}
+
+/// The objects `evaluated` draws, with the layers `texturing` gives them, whose
+/// materials go to `b`; and the object IDs in use with the objects they name.
+fn parts<'a>(
+    evaluated: &'a EvaluatedScene,
+    texturing: Option<&Texturing<'_>>,
+    b: &mut Build,
+) -> (Vec<Part<'a>>, Vec<(u32, NodeId)>) {
+    // Object IDs (render passes): the place in the evaluated order + 1;
+    // clones take their Cloner's.
+    let place: HashMap<NodeId, u32> = evaluated
+        .nodes()
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id, u32::try_from(i + 1).unwrap_or(u32::MAX)))
+        .collect();
+    let id_of = |id: NodeId| place.get(&id).copied().unwrap_or(0);
+    // Objects, then clones.
+    let objects = evaluated
+        .nodes()
+        .iter()
+        .map(|n| (n.world, n.drawable, n.bounds, n.materials, n.unlit, n.id, n.id));
+    let clones = evaluated
+        .instances()
+        .iter()
+        .map(|c| (c.world, c.drawable, c.bounds, c.materials, c.unlit, c.owner, c.source));
+    let mut parts = Vec::new();
+    let mut object_ids = Vec::new();
+    let mut named = std::collections::HashSet::new();
+    for (world, drawable, bounds, layers, unlit, owner, source) in objects.chain(clones) {
+        let Some(draw) = drawable.filter(|d| !d.marker) else {
+            continue;
+        };
+        if named.insert(owner) {
+            object_ids.push((id_of(owner), owner));
+        }
+        let mesh = match draw.key {
+            MeshKey::Polygon(id) => match evaluated.mesh(id) {
+                Some(handle) => PartMesh::Stored(handle.mesh()),
+                None => continue,
+            },
+            MeshKey::Curve(_) => continue,
+            key => PartMesh::Primitive(key),
+        };
+        let layers = evaluated.material_layers(layers);
+        let plans: Vec<Plan> = texturing.map_or_else(Vec::new, |texturing| {
+            let plans = layers.iter();
+            plans
+                .filter_map(|layer| b.plan(evaluated, texturing, layer, (source, bounds)))
+                .collect()
+        });
+        let displaces =
+            |plan: &Plan| plan.source.uvs.is_some() && b.materials.get(plan.slot).is_some_and(Channels::displaces);
+        let part = Part {
+            mesh,
+            world,
+            draw,
+            displacing: plans.iter().rposition(displaces),
+            plans,
+            unlit,
+            object_id: id_of(owner),
+            material_id: texturing
+                .and_then(|t| {
+                    let top = layers.last()?;
+                    let place = t.materials.ids().iter().position(|&m| m == top.material)?;
+                    u32::try_from(place + 1).ok()
+                })
+                .unwrap_or(0),
+        };
+        if !part.is_flat() {
+            parts.push(part);
+        }
+    }
+    (parts, object_ids)
 }
 
 impl RenderScene {
@@ -362,7 +474,7 @@ impl RenderScene {
     /// camera markers are left out.
     #[must_use]
     pub fn new(evaluated: &EvaluatedScene) -> Self {
-        Self::build(evaluated, None)
+        Self::build(evaluated, None, None)
     }
 
     /// The scene `evaluated` shows in its materials: every Material tag of
@@ -370,96 +482,126 @@ impl RenderScene {
     /// with their pictures.
     #[must_use]
     pub fn textured(evaluated: &EvaluatedScene, texturing: &Texturing<'_>) -> Self {
-        Self::build(evaluated, Some(texturing))
+        Self::build(evaluated, Some(texturing), None)
     }
 
-    fn build(evaluated: &EvaluatedScene, texturing: Option<&Texturing<'_>>) -> Self {
+    /// Like [`Self::textured`], taking over from an earlier scene what comes out
+    /// the same: its triangles and their hierarchy when no object changed its
+    /// shape or place, and what corners have for pictures when no layer lies
+    /// otherwise.
+    #[must_use]
+    pub fn textured_after(evaluated: &EvaluatedScene, texturing: &Texturing<'_>, kept: Option<Kept>) -> Self {
+        Self::build(evaluated, Some(texturing), kept)
+    }
+
+    /// What the next scene may take over from this one.
+    #[must_use]
+    pub fn kept(&self) -> Kept {
+        Kept {
+            shape: Arc::clone(&self.shape),
+            corners: Arc::clone(&self.corners),
+            sources: self.sources.clone(),
+            environment: self.environment.clone(),
+        }
+    }
+
+    fn build(evaluated: &EvaluatedScene, texturing: Option<&Texturing<'_>>, kept: Option<Kept>) -> Self {
+        let budget = texturing.map_or(0, |t| t.displacement_budget);
         let mut b = Build {
-            budget: texturing.map_or(0, |t| t.displacement_budget),
+            budget,
             ..Build::default()
         };
-        // Object IDs (render passes): the place in the evaluated order + 1;
-        // clones take their Cloner's.
-        let place: HashMap<NodeId, u32> = evaluated
-            .nodes()
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.id, u32::try_from(i + 1).unwrap_or(u32::MAX)))
-            .collect();
-        let id_of = |id: NodeId| place.get(&id).copied().unwrap_or(0);
-        // Objects, then clones.
-        let objects = evaluated
-            .nodes()
-            .iter()
-            .map(|n| (n.world, n.drawable, n.bounds, n.materials, n.unlit, n.id, n.id));
-        let clones = evaluated
-            .instances()
-            .iter()
-            .map(|c| (c.world, c.drawable, c.bounds, c.materials, c.unlit, c.owner, c.source));
-        let mut named = std::collections::HashSet::new();
-        for (world, drawable, bounds, layers, unlit, owner, source) in objects.chain(clones) {
-            if drawable.is_some_and(|d| !d.marker) && named.insert(owner) {
-                b.object_ids.push((id_of(owner), owner));
+        let (parts, object_ids) = parts(evaluated, texturing, &mut b);
+        let forms: Vec<Form> = parts.iter().map(|part| part.form(&b.materials, budget)).collect();
+        let sources = Sources {
+            forms,
+            corners: parts
+                .iter()
+                .map(|part| part.plans.iter().map(|plan| plan.source.clone()).collect())
+                .collect(),
+        };
+        let (mut kept_shape, mut kept_corners, mut kept_environment) = (None, None, None);
+        if let Some(kept) = kept {
+            // What does not fit is dropped here, before anything new is made.
+            if let Some(from) = kept.sources
+                && from.forms == sources.forms
+            {
+                kept_shape = Some(kept.shape);
+                kept_corners = (from.corners == sources.corners).then_some(kept.corners);
             }
-            let Some(draw) = drawable.filter(|d| !d.marker) else {
-                continue;
-            };
-            let generated;
-            let mesh = match draw.key {
-                MeshKey::Polygon(id) => match evaluated.mesh(id) {
-                    Some(handle) => handle.mesh(),
-                    None => continue,
-                },
-                key => match key.build() {
-                    Some(mesh) => {
-                        generated = mesh;
-                        &generated
-                    }
-                    None => continue,
-                },
-            };
-            let part = Part {
-                source,
-                mesh,
-                world,
-                draw: &draw,
-                bounds,
-                layers,
-                unlit,
-                object_id: id_of(owner),
-            };
-            b.add(evaluated, &part, texturing);
+            kept_environment = kept.environment;
         }
-        let faces = (0..b.object_of.len()).map(|t| {
-            let first = u32::try_from(t * 3).unwrap_or(u32::MAX - 2);
-            [first, first + 1, first + 2]
+        if kept_corners.is_none() {
+            b.gathered = kept_shape.is_none().then(Gathered::default);
+            for part in &parts {
+                b.add(part);
+            }
+        }
+        let gathered = b.gathered.unwrap_or_default();
+        let shape = kept_shape.unwrap_or_else(|| Arc::new(gathered.finish()));
+        let corners = kept_corners.unwrap_or_else(|| {
+            let id = unique();
+            Arc::new(Corners { id, ..b.corners })
         });
-        let triangles = PolyMesh::from_faces(b.points, faces).unwrap_or_default();
-        let bvh = Bvh::build_with(&triangles, &[], BvhSplit::SurfaceArea);
+
+        let mut layers = Vec::with_capacity(corners.places.len());
+        let mut places = corners.places.iter().copied();
+        let objects = parts.iter().zip(&shape.firsts).map(|(part, &first_triangle)| {
+            let start = layers.len();
+            layers.extend(part.plans.iter().map(|plan| {
+                let place = places.next().unwrap_or_default();
+                Layer {
+                    material: plan.slot,
+                    coords: match (plan.camera, place.uvs) {
+                        (Some((camera, transform)), _) => Coords::Camera(camera, transform),
+                        (None, Some(start)) => Coords::Corners(start),
+                        (None, None) => Coords::None,
+                    },
+                    tangents: place.tangents,
+                    displaced: place.displaced,
+                    colours: place.colours,
+                }
+            }));
+            let draw = &part.draw;
+            Object {
+                plain: Surface::plain(
+                    Vec3::from(draw.color),
+                    draw.surface.roughness,
+                    draw.surface.metallic,
+                    Vec3::from(draw.surface.emission),
+                ),
+                layers: (start, layers.len()),
+                first_triangle,
+                unlit: part.unlit,
+                object_id: part.object_id,
+                material_id: part.material_id,
+            }
+        });
+        let objects = objects.collect();
         Self {
-            triangles,
-            bvh,
-            normals: b.normals,
-            objects: b.objects,
-            object_of: b.object_of,
-            layers: b.layers,
+            id: unique(),
+            objects,
+            layers,
             materials: b.materials,
-            uvs: b.uvs,
-            tangents: b.tangents,
-            colours: b.colours,
             aspect: texturing.map_or(1.0, |t| t.aspect),
             lights: evaluated.lights().iter().map(Light::new).collect(),
             areas: evaluated.lights().iter().filter_map(AreaLight::new).collect(),
             with_emitters: LightTable::default(),
             areas_only: LightTable::default(),
-            environment: evaluated
-                .environment()
-                .map(|environment| EnvironmentLight::new(environment, texturing.map(|t| t.pictures))),
-            bounds: b.bounds,
-            motion: None,
-            object_ids: b.object_ids,
-            split_less: b.split_less,
+            environment: evaluated.environment().map(|environment| {
+                let pictures = texturing.map(|t| t.pictures);
+                Arc::new(EnvironmentLight::new(
+                    environment,
+                    pictures,
+                    kept_environment.as_deref(),
+                ))
+            }),
+            timed: false,
+            object_ids,
             light_groups: evaluated.light_groups().to_vec(),
+            shape,
+            corners,
+            sources: Some(Arc::new(sources)),
         }
         .with_light_tables()
     }
@@ -484,23 +626,34 @@ impl RenderScene {
             };
             return (scene, 0);
         }
-        let end_of = |s: &Self, i: usize| s.objects.get(i + 1).map_or(s.object_of.len(), |o| o.first_triangle);
+        if moments.iter().all(|m| Arc::ptr_eq(&m.shape, &moments[base].shape)) {
+            // Nothing moves (the camera may).
+            let mut scene = moments.swap_remove(base);
+            scene.timed = true;
+            return (scene, 0);
+        }
+        let end_of = |s: &Self, i: usize| {
+            s.objects
+                .get(i + 1)
+                .map_or(s.shape.object_of.len(), |o| o.first_triangle)
+        };
         let (points, normals, still) = {
             let at_base = &moments[base];
+            let (base_points, base_normals) = (at_base.shape.triangles.points(), &at_base.shape.normals);
             let objects = at_base.objects.len();
             let mut still = vec![false; objects];
             let mut points = Vec::with_capacity(moments.len());
             let mut normals = Vec::with_capacity(moments.len());
             for moment in &moments {
-                let mut p = at_base.triangles.points().to_vec();
-                let mut n = at_base.normals.clone();
+                let mut p = base_points.to_vec();
+                let mut n = base_normals.clone();
                 if moment.objects.len() == objects {
                     for (i, flag) in still.iter_mut().enumerate() {
                         let (from, to) = (at_base.objects[i].first_triangle * 3, end_of(at_base, i) * 3);
                         let (m_from, m_to) = (moment.objects[i].first_triangle * 3, end_of(moment, i) * 3);
                         if to - from == m_to - m_from {
-                            p[from..to].copy_from_slice(&moment.triangles.points()[m_from..m_to]);
-                            n[from..to].copy_from_slice(&moment.normals[m_from..m_to]);
+                            p[from..to].copy_from_slice(&moment.shape.triangles.points()[m_from..m_to]);
+                            n[from..to].copy_from_slice(&moment.shape.normals[m_from..m_to]);
                         } else {
                             *flag = true;
                         }
@@ -515,21 +668,26 @@ impl RenderScene {
             for (i, _) in still.iter().enumerate().filter(|(_, s)| **s) {
                 let (from, to) = (at_base.objects[i].first_triangle * 3, end_of(at_base, i) * 3);
                 for (p, n) in points.iter_mut().zip(normals.iter_mut()) {
-                    p[from..to].copy_from_slice(&at_base.triangles.points()[from..to]);
-                    n[from..to].copy_from_slice(&at_base.normals[from..to]);
+                    p[from..to].copy_from_slice(&base_points[from..to]);
+                    n[from..to].copy_from_slice(&base_normals[from..to]);
                 }
             }
             (points, normals, still)
         };
         let mut scene = moments.swap_remove(base);
+        drop(moments);
+        let mut shape = Arc::unwrap_or_clone(scene.shape);
+        shape.id = unique();
         let refs: Vec<&[Vec3]> = points.iter().map(Vec::as_slice).collect();
-        scene.bvh = Bvh::build_with(&scene.triangles, &refs, BvhSplit::SurfaceArea);
+        shape.bvh = Bvh::build_with(&shape.triangles, &refs, BvhSplit::SurfaceArea);
         for moment in &points {
             for &p in moment {
-                scene.bounds = Some(scene.bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p))));
+                shape.bounds = Some(shape.bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p))));
             }
         }
-        scene.motion = Some(Motion { points, normals });
+        shape.motion = Some(Motion { points, normals });
+        scene.shape = Arc::new(shape);
+        scene.sources = None;
         (scene, still.iter().filter(|s| **s).count())
     }
 
@@ -544,7 +702,7 @@ impl RenderScene {
     /// the Triangle Budget ran out.
     #[must_use]
     pub fn split_less(&self) -> usize {
-        self.split_less
+        self.shape.split_less
     }
 
     /// The light groups' names, as the Light Groups pass names its layers
@@ -556,24 +714,26 @@ impl RenderScene {
 
     /// `triangle`'s object's IDs: (object, material).
     pub(crate) fn ids_of(&self, triangle: usize) -> (u32, u32) {
-        self.object_of
+        self.shape
+            .object_of
             .get(triangle)
             .and_then(|&o| self.objects.get(usize::try_from(o).ok()?))
             .map_or((0, 0), |o| (o.object_id, o.material_id))
     }
 
-    /// Whether the triangles move over the shutter interval.
+    /// Whether it is rendered over a shutter interval, in which triangles may
+    /// move.
     #[must_use]
     pub fn is_moving(&self) -> bool {
-        self.motion.is_some()
+        self.shape.motion.is_some() || self.timed
     }
 
     /// `triangle`'s corners at `time`.
     fn corner_points(&self, triangle: usize, time: f32) -> Option<[Vec3; 3]> {
         let first = triangle * 3;
-        match &self.motion {
+        match &self.shape.motion {
             None => {
-                let points = self.triangles.points().get(first..first + 3)?;
+                let points = self.shape.triangles.points().get(first..first + 3)?;
                 Some([points[0], points[1], points[2]])
             }
             Some(motion) => Some(std::array::from_fn(|i| Motion::at(&motion.points, first + i, time))),
@@ -583,9 +743,9 @@ impl RenderScene {
     /// `triangle`'s smoothed normals at `time`.
     fn corner_normals(&self, triangle: usize, time: f32) -> Option<[Vec3; 3]> {
         let first = triangle * 3;
-        match &self.motion {
+        match &self.shape.motion {
             None => {
-                let normals = self.normals.get(first..first + 3)?;
+                let normals = self.shape.normals.get(first..first + 3)?;
                 Some([normals[0], normals[1], normals[2]])
             }
             Some(motion) => Some(std::array::from_fn(|i| Motion::at(&motion.normals, first + i, time))),
@@ -594,9 +754,9 @@ impl RenderScene {
 
     /// The nearest triangle hit by the ray at `time`, from `start`.
     fn cast(&self, start: Vec3, dir: Vec3, time: f32) -> Option<grid4d_geom::RayHit> {
-        match &self.motion {
-            None => self.bvh.raycast(self.triangles.points(), start, dir),
-            Some(motion) => self.bvh.raycast_by(
+        match &self.shape.motion {
+            None => self.shape.bvh.raycast(self.shape.triangles.points(), start, dir),
+            Some(motion) => self.shape.bvh.raycast_by(
                 |p| Motion::at(&motion.points, usize::try_from(p).unwrap_or(usize::MAX), time),
                 start,
                 dir,
@@ -641,9 +801,9 @@ impl RenderScene {
             let end = self
                 .objects
                 .get(index + 1)
-                .map_or(self.object_of.len(), |next| next.first_triangle);
+                .map_or(self.shape.object_of.len(), |next| next.first_triangle);
             for triangle in object.first_triangle..end {
-                let Some(corners) = self.triangles.points().get(triangle * 3..triangle * 3 + 3) else {
+                let Some(corners) = self.shape.triangles.points().get(triangle * 3..triangle * 3 + 3) else {
                     continue;
                 };
                 let area = (corners[1] - corners[0]).cross(corners[2] - corners[0]).length() * 0.5;
@@ -660,94 +820,121 @@ impl RenderScene {
                 }
             }
         }
-        let (triangles, area_count) = (self.object_of.len(), self.areas.len());
+        let (triangles, area_count) = (self.shape.object_of.len(), self.areas.len());
         self.with_emitters = LightTable::new(&all, triangles, area_count);
         self.areas_only = LightTable::new(&areas, triangles, area_count);
         self
     }
 }
 
-/// A layer of the object being added, before its triangles are stored: its
-/// material and the coordinates its pictures are read through.
+/// A layer of the object being added: the corners of `Build::tri` as its
+/// pictures and colours are read at them.
 struct Planned {
-    // Two pairs of components follow the same interpolation as UVs during displacement.
-    colours: Option<[Vec<Vec2>; 2]>,
     /// Into `Build::materials`.
     slot: usize,
-    /// Seen through a camera.
-    camera: Option<(RenderCamera, Affine2)>,
-    /// One per corner of `Build::tri`, for pictures read through coordinates.
+    /// For pictures read through coordinates.
     uvs: Option<Vec<Vec2>>,
+    // Two pairs of components follow the same interpolation as UVs during displacement.
+    colours: Option<[Vec<Vec2>; 2]>,
 }
 
 /// Displaced surfaces: normals averaged across edges up to this angle.
 const DISPLACED_SMOOTHING: f32 = 60.0 * std::f32::consts::PI / 180.0;
 
 impl Build {
-    /// Adds `part`'s triangles, and its layers when `texturing`: a layer
-    /// that displaces splits and moves them first (see
-    /// `docs/reference/material-subsurface-displacement.md`).
-    fn add(&mut self, evaluated: &EvaluatedScene, part: &Part<'_>, texturing: Option<&Texturing<'_>>) {
-        let draw = part.draw;
-        let model = part.world * Mat4::from_scale(draw.scale);
-        let linear = Mat3::from_mat4(model);
-        let determinant = linear.determinant();
-        if determinant.abs() <= f32::EPSILON {
-            return; // flattened to nothing
+    /// What `layer` shows on an object (whose vertex colours `source` has and
+    /// whose bounds are `bounds`): its material, read when it is first met, and
+    /// what its corners' data will be made from. `None` without its material.
+    fn plan(
+        &mut self,
+        evaluated: &EvaluatedScene,
+        texturing: &Texturing<'_>,
+        layer: &MaterialLayer,
+        (source, bounds): (NodeId, Option<Aabb>),
+    ) -> Option<Plan> {
+        let material = texturing.materials.get(layer.material)?;
+        let slot = *self.material_index.entry(layer.material).or_insert_with(|| {
+            self.materials.push(Channels::new(material, texturing.pictures));
+            self.materials.len() - 1
+        });
+        let channels = self.materials.get(slot)?;
+        let mut plan = Plan {
+            slot,
+            camera: None,
+            source: CornerSource {
+                colours: evaluated
+                    .vertex_colours(source, &material.vertex_colour)
+                    .map(<[_]>::to_vec),
+                ..CornerSource::default()
+            },
+        };
+        if !channels.has_pictures() {
+            return Some(plan);
         }
-        let normal_matrix = linear.inverse().transpose();
-        self.triangulator
-            .triangulate(part.mesh, draw.shading.smoothing(), &mut self.tri);
+        if layer.projection == Projection::Camera {
+            let camera = layer
+                .camera
+                .and_then(|id| texturing.cameras.iter().find(|(c, _)| *c == id))
+                .map_or(texturing.camera, |&(_, camera)| camera);
+            plan.camera = Some((camera, layer.uv_transform));
+        } else {
+            plan.source.uvs = Some(UvSource {
+                projection: layer.projection,
+                to_unit: layer.to_unit(bounds),
+                transform: layer.uv_transform,
+            });
+            plan.source.tangents = channels.has_normal_map();
+        }
+        Some(plan)
+    }
 
-        // The layers and their coordinates, on the mesh as triangulated.
-        let mut planned = Vec::new();
-        if let Some(texturing) = texturing {
-            for layer in evaluated.material_layers(part.layers) {
-                let Some(material) = texturing.materials.get(layer.material) else {
-                    continue;
-                };
-                let slot = *self.material_index.entry(layer.material).or_insert_with(|| {
-                    self.materials.push(Channels::new(material, texturing.pictures));
-                    self.materials.len() - 1
-                });
-                let pictured = self.materials.get(slot).is_some_and(Channels::has_pictures);
-                let mut plan = Planned {
-                    colours: evaluated
-                        .vertex_colours(part.source, &material.vertex_colour)
-                        .filter(|c| c.len() == self.tri.positions.len())
-                        .map(|rgba| {
-                            [
-                                rgba.iter().map(|v| Vec2::new(v[0], v[1])).collect(),
-                                rgba.iter().map(|v| Vec2::new(v[2], v[3])).collect(),
-                            ]
-                        }),
-                    slot,
-                    camera: None,
-                    uvs: None,
-                };
-                if pictured && layer.projection == Projection::Camera {
-                    let camera = layer
-                        .camera
-                        .and_then(|id| texturing.cameras.iter().find(|(c, _)| *c == id))
-                        .map_or(texturing.camera, |&(_, camera)| camera);
-                    plan.camera = Some((camera, layer.uv_transform));
-                } else if pictured {
-                    // The mesh is the object's at unit size: its scale first.
-                    let projected = layer
-                        .to_unit(part.bounds)
-                        .map(|to_unit| uv::project(layer.projection, part.mesh, to_unit * Mat4::from_scale(draw.scale)))
-                        .filter(|uvs| uvs.len() == self.tri.positions.len());
-                    let mut corner_uvs = projected.unwrap_or_else(|| self.tri.uvs.clone());
-                    if layer.uv_transform != Affine2::IDENTITY {
-                        for uv in &mut corner_uvs {
-                            *uv = layer.uv_transform.transform_point2(*uv);
-                        }
-                    }
-                    plan.uvs = Some(corner_uvs);
-                }
-                planned.push(plan);
+    /// Adds what `part`'s layers have for its triangles' corners, and the
+    /// triangles too unless they are taken over: a layer that displaces splits
+    /// and moves them first (see
+    /// `docs/reference/material-subsurface-displacement.md`).
+    fn add(&mut self, part: &Part<'_>) {
+        let model = part.model();
+        let linear = part.model_axes();
+        let mirrored = linear.determinant() < 0.0;
+        let normal_matrix = linear.inverse().transpose();
+        let made;
+        let mesh = match part.mesh {
+            PartMesh::Stored(mesh) => mesh,
+            PartMesh::Primitive(key) => {
+                made = key.build().unwrap_or_default();
+                &made
             }
-        }
+        };
+        self.triangulator
+            .triangulate(mesh, part.draw.shading.smoothing(), &mut self.tri);
+
+        // The layers' corners, on the mesh as triangulated.
+        let corners = self.tri.positions.len();
+        let coordinates = |tri: &TriMesh, from: &UvSource| {
+            // The mesh is the object's at unit size: its scale first.
+            let projected = from
+                .to_unit
+                .map(|to_unit| uv::project(from.projection, mesh, to_unit * Mat4::from_scale(part.draw.scale)))
+                .filter(|uvs| uvs.len() == corners);
+            let mut uvs = projected.unwrap_or_else(|| tri.uvs.clone());
+            if from.transform != Affine2::IDENTITY {
+                for uv in &mut uvs {
+                    *uv = from.transform.transform_point2(*uv);
+                }
+            }
+            uvs
+        };
+        let planned = part.plans.iter().map(|plan| Planned {
+            slot: plan.slot,
+            uvs: plan.source.uvs.as_ref().map(|from| coordinates(&self.tri, from)),
+            colours: plan.source.colours.as_ref().filter(|c| c.len() == corners).map(|rgba| {
+                [
+                    rgba.iter().map(|v| Vec2::new(v[0], v[1])).collect(),
+                    rgba.iter().map(|v| Vec2::new(v[2], v[3])).collect(),
+                ]
+            }),
+        });
+        let mut planned: Vec<Planned> = planned.collect();
 
         // In world space from here (displacement is in cm of the world).
         for p in &mut self.tri.positions {
@@ -756,39 +943,42 @@ impl Build {
         for n in &mut self.tri.normals {
             *n = (normal_matrix * *n).normalize_or_zero();
         }
-        let displaced = self.displace(&mut planned, determinant < 0.0);
+        let displaced = part
+            .displacing
+            .filter(|&layer| self.displace(&mut planned, layer, mirrored).is_some());
 
-        let index = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
-        let first_triangle = self.object_of.len();
         let tri = &self.tri;
-        for triangle in tri.indices.as_chunks::<3>().0 {
-            for &corner in triangle {
-                let corner = usize::try_from(corner).unwrap_or(usize::MAX);
-                let (Some(&p), Some(&n)) = (tri.positions.get(corner), tri.normals.get(corner)) else {
-                    continue;
-                };
-                self.points.push(p);
-                self.normals.push(n);
-                self.bounds = Some(self.bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p))));
+        if let Some(gathered) = &mut self.gathered {
+            let index = u32::try_from(gathered.firsts.len()).unwrap_or(u32::MAX);
+            gathered.firsts.push(gathered.object_of.len());
+            for triangle in tri.indices.as_chunks::<3>().0 {
+                for &corner in triangle {
+                    let corner = usize::try_from(corner).unwrap_or(usize::MAX);
+                    let (Some(&p), Some(&n)) = (tri.positions.get(corner), tri.normals.get(corner)) else {
+                        continue;
+                    };
+                    gathered.points.push(p);
+                    gathered.normals.push(n);
+                    let around = gathered.bounds.map_or((p, p), |(min, max)| (min.min(p), max.max(p)));
+                    gathered.bounds = Some(around);
+                }
+                gathered.object_of.push(index);
             }
-            self.object_of.push(index);
         }
 
-        let layer_start = self.layers.len();
-        for (i, plan) in planned.iter().enumerate() {
-            let normal_map = self.materials.get(plan.slot).is_some_and(Channels::has_normal_map);
-            let mut coords = Coords::None;
-            let mut tangents = None;
-            if let Some((camera, transform)) = plan.camera {
-                coords = Coords::Camera(camera, transform);
-            } else if let Some(corner_uvs) = &plan.uvs {
-                coords = Coords::Corners(self.uvs.len());
-                let tri = &self.tri;
+        let stored = &mut self.corners;
+        for (i, (plan, planned)) in part.plans.iter().zip(&planned).enumerate() {
+            let mut place = Place {
+                displaced: displaced == Some(i),
+                ..Place::default()
+            };
+            if let Some(corner_uvs) = &planned.uvs {
+                place.uvs = Some(stored.uvs.len());
                 for &corner in &tri.indices {
                     let corner = usize::try_from(corner).unwrap_or(usize::MAX);
-                    self.uvs.push(corner_uvs.get(corner).copied().unwrap_or(Vec2::ZERO));
+                    stored.uvs.push(corner_uvs.get(corner).copied().unwrap_or(Vec2::ZERO));
                 }
-                if normal_map {
+                if plan.source.tangents {
                     // In world space already.
                     uv::tangents(
                         &tri.positions,
@@ -797,62 +987,32 @@ impl Build {
                         &tri.indices,
                         &mut self.corner_tangents,
                     );
-                    tangents = Some(self.tangents.len());
+                    place.tangents = Some(stored.tangents.len());
                     for &corner in &tri.indices {
                         let corner = usize::try_from(corner).unwrap_or(usize::MAX);
                         let t = self.corner_tangents.get(corner).copied().unwrap_or(Vec4::X);
-                        self.tangents.push(t);
+                        stored.tangents.push(t);
                     }
                 }
             }
-            let colours = plan.colours.as_ref().map(|[rg, ba]| {
-                let start = self.colours.len();
-                for &index in &self.tri.indices {
+            if let Some([rg, ba]) = &planned.colours {
+                place.colours = Some(stored.colours.len());
+                for &index in &tri.indices {
                     let i = index as usize;
-                    self.colours.push(Vec4::new(rg[i].x, rg[i].y, ba[i].x, ba[i].y));
+                    stored.colours.push(Vec4::new(rg[i].x, rg[i].y, ba[i].x, ba[i].y));
                 }
-                start
-            });
-            self.layers.push(Layer {
-                colours,
-                material: plan.slot,
-                coords,
-                tangents,
-                displaced: displaced == Some(i),
-            });
+            }
+            stored.places.push(place);
         }
-        self.objects.push(Object {
-            plain: Surface::plain(
-                Vec3::from(draw.color),
-                draw.surface.roughness,
-                draw.surface.metallic,
-                Vec3::from(draw.surface.emission),
-            ),
-            layers: (layer_start, self.layers.len()),
-            first_triangle,
-            unlit: part.unlit,
-            object_id: part.object_id,
-            material_id: texturing
-                .and_then(|t| {
-                    let top = evaluated.material_layers(part.layers).last()?;
-                    let place = t.materials.ids().iter().position(|&m| m == top.material)?;
-                    u32::try_from(place + 1).ok()
-                })
-                .unwrap_or(0),
-        });
     }
 
-    /// Displaces `self.tri` (in world space) by the top layer of `planned`
-    /// whose Bump picture moves the surface, read through its coordinates:
-    /// split to its level (less when the budget would run out), moved along
-    /// the smoothed normals, its normals found again; every layer's
-    /// coordinates split alike. `mirrored`: the object is turned inside out
-    /// (its normals follow the corners', not the winding). Returns the
-    /// layer's place, if one displaced.
-    fn displace(&mut self, planned: &mut [Planned], mirrored: bool) -> Option<usize> {
-        let index = planned
-            .iter()
-            .rposition(|plan| plan.uvs.is_some() && self.materials.get(plan.slot).is_some_and(Channels::displaces))?;
+    /// Displaces `self.tri` (in world space) by the Bump picture of layer
+    /// `index` of `planned`, read through its coordinates: split to its level
+    /// (less when the budget would run out), moved along the smoothed normals,
+    /// its normals found again; every layer's coordinates split alike.
+    /// `mirrored`: the object is turned inside out (its normals follow the
+    /// corners', not the winding).
+    fn displace(&mut self, planned: &mut [Planned], index: usize, mirrored: bool) -> Option<()> {
         let wanted = self.materials.get(planned[index].slot)?.displacement_level();
         let triangles = self.tri.indices.len() / 3;
         let made = |level: u32| triangles.saturating_mul(1usize << (2 * level.min(15)));
@@ -860,12 +1020,21 @@ impl Build {
         while level > 0 && made(level) > self.budget {
             level -= 1;
         }
-        if level < wanted {
-            self.split_less += 1;
+        if level < wanted
+            && let Some(gathered) = &mut self.gathered
+        {
+            gathered.split_less += 1;
         }
         self.budget = self.budget.saturating_sub(made(level));
         // Every layer's coordinates follow the split.
-        let mut sets: Vec<Vec<Vec2>> = planned.iter_mut().filter_map(|plan| plan.uvs.take()).collect();
+        let mut with_uvs = Vec::new();
+        let mut sets = Vec::new();
+        for (i, plan) in planned.iter_mut().enumerate() {
+            if let Some(uvs) = plan.uvs.take() {
+                with_uvs.push(i);
+                sets.push(uvs);
+            }
+        }
         let mut colour_layers = Vec::new();
         for (i, plan) in planned.iter_mut().enumerate() {
             if let Some(pair) = plan.colours.take() {
@@ -878,11 +1047,8 @@ impl Build {
             let ba = sets.pop()?;
             planned[i].colours = Some([sets.pop()?, ba]);
         }
-        let mut sets = sets.into_iter();
-        for plan in planned.iter_mut() {
-            if plan.camera.is_none() && self.materials.get(plan.slot).is_some_and(Channels::has_pictures) {
-                plan.uvs = sets.next();
-            }
+        for (i, uvs) in with_uvs.into_iter().zip(sets) {
+            planned[i].uvs = Some(uvs);
         }
         let channels = self.materials.get(planned[index].slot)?;
         let uvs = planned[index].uvs.as_ref()?;
@@ -899,23 +1065,38 @@ impl Build {
                 *n = -*n;
             }
         }
-        Some(index)
+        Some(())
     }
 }
 
 /// What [`RenderScene::packed`] reads.
 impl RenderScene {
-    pub(crate) const fn bvh(&self) -> &Bvh {
-        &self.bvh
+    /// Its number: scenes with the same one are the same.
+    pub(crate) const fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The number of its shape: where its triangles are.
+    pub(crate) fn shape_id(&self) -> u64 {
+        self.shape.id
+    }
+
+    /// The number of what its layers have for corners.
+    pub(crate) fn corners_id(&self) -> u64 {
+        self.corners.id
+    }
+
+    pub(crate) fn bvh(&self) -> &Bvh {
+        &self.shape.bvh
     }
 
     /// `triangle`'s corners and smoothed normals (standing still) and its
     /// object.
     pub(crate) fn still_triangle(&self, triangle: usize) -> Option<([Vec3; 3], [Vec3; 3], u32)> {
         let first = triangle * 3;
-        let points = self.triangles.points().get(first..first + 3)?;
-        let normals = self.normals.get(first..first + 3)?;
-        let object = *self.object_of.get(triangle)?;
+        let points = self.shape.triangles.points().get(first..first + 3)?;
+        let normals = self.shape.normals.get(first..first + 3)?;
+        let object = *self.shape.object_of.get(triangle)?;
         Some((
             [points[0], points[1], points[2]],
             [normals[0], normals[1], normals[2]],
@@ -923,10 +1104,16 @@ impl RenderScene {
         ))
     }
 
+    /// The object of `triangle`.
+    pub(crate) fn object_of(&self, triangle: usize) -> Option<usize> {
+        let object = self.shape.object_of.get(triangle)?;
+        usize::try_from(*object).ok()
+    }
+
     /// At how many moments of the shutter interval the triangles are known (0:
     /// they stand still).
     pub(crate) fn moments(&self) -> usize {
-        self.motion.as_ref().map_or(0, |motion| motion.points.len())
+        self.shape.motion.as_ref().map_or(0, |motion| motion.points.len())
     }
 
     /// `triangle`'s corners and smoothed normals at each moment; none if it
@@ -934,7 +1121,7 @@ impl RenderScene {
     pub(crate) fn moving_triangle(&self, triangle: usize) -> Vec<[[Vec3; 3]; 2]> {
         let first = triangle * 3;
         let of = |values: &[Vec3]| <[Vec3; 3]>::try_from(values.get(first..first + 3)?).ok();
-        let Some(motion) = &self.motion else {
+        let Some(motion) = &self.shape.motion else {
             return Vec::new();
         };
         let moments = motion.points.iter().zip(&motion.normals);
@@ -948,7 +1135,7 @@ impl RenderScene {
     /// The objects, each with its triangles.
     pub(crate) fn objects(&self) -> impl Iterator<Item = (&Object, Range<usize>)> {
         let ends = self.objects.iter().skip(1).map(|next| next.first_triangle);
-        let ends = ends.chain(std::iter::once(self.object_of.len()));
+        let ends = ends.chain(std::iter::once(self.shape.object_of.len()));
         self.objects
             .iter()
             .zip(ends)
@@ -966,7 +1153,7 @@ impl RenderScene {
 
     /// What layers' `coords`, `tangents` and `colours` start in.
     pub(crate) fn corner_tables(&self) -> (&[Vec2], &[Vec4], &[Vec4]) {
-        (&self.uvs, &self.tangents, &self.colours)
+        (&self.corners.uvs, &self.corners.tangents, &self.corners.colours)
     }
 
     /// The picture's width per unit of height, for Camera projections.
@@ -982,13 +1169,13 @@ impl RenderScene {
     /// The world bounds of every surface (min, max); `None` for an empty scene.
     #[must_use]
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        self.bounds
+        self.shape.bounds
     }
 
     /// Number of triangles.
     #[must_use]
     pub fn triangle_count(&self) -> usize {
-        self.object_of.len()
+        self.shape.object_of.len()
     }
 
     pub(crate) fn lights(&self) -> &[Light] {
@@ -996,8 +1183,8 @@ impl RenderScene {
     }
 
     /// What surrounds the scene.
-    pub(crate) const fn environment(&self) -> Option<&EnvironmentLight> {
-        self.environment.as_ref()
+    pub(crate) fn environment(&self) -> Option<&EnvironmentLight> {
+        self.environment.as_deref()
     }
 
     /// The area lights.
@@ -1060,7 +1247,8 @@ impl RenderScene {
         let Some(bit) = link else {
             return true;
         };
-        self.object_of
+        self.shape
+            .object_of
             .get(triangle)
             .and_then(|&o| self.objects.get(usize::try_from(o).ok()?))
             .is_none_or(|object| object.unlit & (1u64 << bit) == 0)
@@ -1170,6 +1358,7 @@ impl RenderScene {
     /// bend the shading; `None` where every layer is cut out.
     fn surface_at(&self, triangle: usize, position: Vec3, time: f32) -> Option<(Surface, Bend)> {
         let object = self
+            .shape
             .object_of
             .get(triangle)
             .and_then(|&o| self.objects.get(usize::try_from(o).ok()?))?;
@@ -1197,8 +1386,9 @@ impl RenderScene {
             let mut surface = channels.surface(uv);
             if let Some(start) = layer.colours {
                 let i = start + local * 3;
-                let rgba =
-                    self.colours[i] * weights.x + self.colours[i + 1] * weights.y + self.colours[i + 2] * weights.z;
+                let rgba = self.corners.colours[i] * weights.x
+                    + self.corners.colours[i + 1] * weights.y
+                    + self.corners.colours[i + 2] * weights.z;
                 surface.color *= Vec3::ONE.lerp(rgba.truncate(), rgba.w);
             }
             let mut bend = Bend::None;
@@ -1206,7 +1396,7 @@ impl RenderScene {
                 if let Some(bent) = channels.normal(Some(uv)) {
                     let tangent = layer
                         .tangents
-                        .and_then(|start| self.tangents.get(start + local * 3..start + local * 3 + 3))
+                        .and_then(|start| self.corners.tangents.get(start + local * 3..start + local * 3 + 3))
                         .map(|t| t[0] * weights.x + t[1] * weights.y + t[2] * weights.z)
                         .or_else(|| triangle_tangent(points, corner_uvs));
                     if let Some(tangent) = tangent {
@@ -1238,7 +1428,7 @@ impl RenderScene {
             Coords::None => None,
             Coords::Corners(start) => {
                 let at = start + local * 3;
-                let uvs = self.uvs.get(at..at + 3)?;
+                let uvs = self.corners.uvs.get(at..at + 3)?;
                 Some([uvs[0], uvs[1], uvs[2]])
             }
             Coords::Camera(camera, transform) => {

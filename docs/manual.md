@@ -4009,9 +4009,10 @@ View**, on by default):
 - **edit** the scene, undo, change the frame, the Render Settings or the
   view's size, and it prepares the scene again in the background, then
   renders it;
-- the picture you see **stays until the new one's first pass is in** — a
-  quick, blocky picture at a quarter of the size, which then sharpens — so
-  the view never goes blank while you drag;
+- the picture you see **stays until the new one's first pass is in**, so the
+  view never goes blank and follows while you drag. Where a first pass takes
+  longer than a moment, a quick, blocky picture at a quarter of the size
+  comes first and then sharpens;
 - selecting objects, switching panels and idle moments change nothing.
 
 The gizmo and the other overlays stay on top, so you can carry on working.
@@ -4020,6 +4021,11 @@ It stops with **Esc**, **Ctrl+R** again, when another view becomes active
 document. With **Interactive Render View** off, it goes away as soon as it
 would no longer be true (any of the changes above), and Ctrl+R renders
 afresh.
+
+The Render View renders on your **graphics card** when it can
+([§20.7](#207-rendering-with-the-graphics-card)), which makes it a good place to
+try materials and lights: put the Attribute Manager beside it, drag a value
+and watch the finished look change.
 
 The Render View is never saved and does not appear in the Picture Viewer's
 history; use **Shift+R** for a picture to keep.
@@ -4131,8 +4137,9 @@ instead.
 
 ### 20.7 Rendering with the graphics card
 
-Your graphics card can render the final picture, often several times sooner
-than the processor. You do not have to do anything: Grid4D uses it when it can.
+Your graphics card can render the final picture and the
+[Render View](#203-the-render-view), often several times sooner than the
+processor. You do not have to do anything: Grid4D uses it when it can.
 The picture is the same, so you can move a document between computers, or
 render part of an animation on another one.
 
@@ -4154,7 +4161,15 @@ graphics card…"): Grid4D has the card render a few small test scenes and compa
 them with the processor's. A card that gets them wrong is not used, and Grid4D
 tells you. A newer driver often helps. The first render with
 [motion blur](#31-looking-through-a-camera), with subsurface scattering or with
-lighting and light-group passes prepares the card once more.
+lighting and light-group passes prepares the card once more. The Render View
+does not wait: the processor starts, and the card takes over as soon as it is
+ready.
+
+**The Render View** keeps the scene on the card, so a change copies only what
+is new: turning the view, a material's values or a light are the quickest.
+Moving an object prepares all shapes again, which you notice only in very large
+scenes. When you have changed nothing for ten seconds, the card's memory is
+free for other programs again.
 
 **Every scene renders on the card**, with all its materials, lights and
 [render passes](#201-render-settings), as long as there is room for it in the card's memory.
@@ -4165,12 +4180,12 @@ What takes the most room:
 - **render passes**: all of them at 1920 × 1080 take about 440 MB, four times
   as much at 3840 × 2160. Choose only those you need.
 
-What does not fit is rendered by the processor. The Render View is always
-rendered by the processor for now.
+What does not fit is rendered by the processor.
 
 If the card stops working during a render (it runs out of memory, or its driver
 starts again), the processor renders that frame again and goes on with the
-rest. The render finishes, and a message tells you.
+rest. The render finishes, and a message tells you. The Render View goes on
+with the processor in the same way.
 
 ## 21. Plugins
 

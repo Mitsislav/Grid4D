@@ -809,6 +809,39 @@ joined: **wax**, which is studio with its glass ball, ring and box made of wax.
 - **At most 0.02 % of the pixels** of the new scene are off, and 0.01 % of any
   pass.
 
+### The Render View (step 21.6)
+
+Measured on 2026-12-26 on the NVIDIA card, no other program at work: the time from
+a change to the first picture of it, at 1280 × 720, in a view that is rendering
+already. Each number is the middle one of five.
+
+```sh
+cargo test --release -p grid4d-ui --lib -- --ignored --nocapture how_soon
+```
+
+| Scene | Camera | A colour | A light | An object moves |
+|-------|--------|----------|---------|-----------------|
+| demo | 16 ms | — | 16 ms | 18 ms |
+| studio | 48 ms | 40 ms | 41 ms | 46 ms |
+| interior | 29 ms | 30 ms | 29 ms | 31 ms |
+| pictures | 55 ms | 73 ms | 73 ms | 79 ms |
+| daylight | 27 ms | 27 ms | — | 33 ms |
+| wax (small picture first) | 22 ms | 21 ms | 22 ms | 27 ms |
+| dense (a million triangles) | 35 ms | 35 ms | 35 ms | 1 040 ms |
+
+- **The goal was 100 ms**, so there is no rasterised preview (D72).
+- **These are whole pictures** with one sample per pixel. Only wax starts with a
+  quarter of the size: a whole sample of it takes the card 85 ms and more.
+- **Moving an object** builds the hierarchy over all triangles again, on the
+  processor. With a million triangles that is nearly all of the second.
+- **The first Render View of a session** shows the processor's picture after 0.17 s.
+  The card takes over after 1 s, since the driver keeps the shaders it has seen.
+  With a shader it had never seen it took 5 s, and 7 – 8 s without the pauses the
+  processor makes for it (these two with a slower build for tests).
+- **The interface beside it**: a frame of the viewport with 10 000 objects takes
+  16 ms while the card renders in dispatches of 15 ms (20 ms at worst, 9 ms with
+  nothing rendering). The goal was 33 ms.
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

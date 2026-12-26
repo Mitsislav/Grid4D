@@ -26,7 +26,9 @@ use grid4d_raytrace::{
     render,
 };
 use grid4d_raytrace_gpu::{Choice, GpuError, GpuRenderer};
-use grid4d_scene::{Document, Material, MaterialTag, Node, NodeId, ObjectKind, Pass, Passes, Tag};
+use grid4d_scene::{
+    Channel, Document, Material, MaterialTag, Node, NodeId, ObjectKind, ObjectKindTag, Pass, Passes, Tag,
+};
 
 #[path = "../../raytrace/examples/shared/scenes.rs"]
 #[allow(dead_code, reason = "shared with the examples")]
@@ -248,6 +250,99 @@ fn pictures_stay_on_the_card_until_it_rests() {
     assert_eq!(copied(&scene), first);
     card.rest();
     assert_eq!(copied(&scene), first);
+}
+
+/// One change after another, as in a Render View: only what is not the same is
+/// copied, and the card's picture stays the processor's.
+#[test]
+#[ignore = "needs a graphics card"]
+fn changes_one_after_another() {
+    fn paint(doc: &mut Document, name: &str, edit: impl FnOnce(&mut Material)) {
+        let id = doc.scene.materials().iter().find(|(_, m)| m.name == name).unwrap().0;
+        edit(doc.scene.materials_mut().get_mut(id).unwrap());
+    }
+    fn nudge(doc: &mut Document, kind: ObjectKindTag, by: Vec3) {
+        let (id, _) = doc.scene.iter().find(|(_, node)| node.data.kind.tag() == kind).unwrap();
+        doc.scene.get_mut(id).unwrap().data.transform.position += by;
+    }
+    /// The most of the scene's tables that may be copied again (a Sky brings
+    /// its table of where it is bright), and the change.
+    type Change = (
+        &'static str,
+        f64,
+        fn(&mut Document, &mut RenderCamera, &mut RenderOptions),
+    );
+    let changes: [Change; 9] = [
+        ("the camera", 0.0, |_, camera, _| camera.world.w_axis.y += 40.0),
+        ("the size", 0.0, |_, _, options| options.width = 176),
+        ("a colour", 0.05, |doc, _, _| {
+            paint(doc, "Ball", |m| m.color = [0.8, 0.3, 0.1])
+        }),
+        ("a clear one", 0.35, |doc, _, _| {
+            paint(doc, "Ball", |m| m.transmission = 0.8)
+        }),
+        ("a light", 0.05, |doc, _, _| {
+            let (id, _) = doc.scene.iter().find(|(_, n)| n.data.name == "Sun").unwrap();
+            doc.scene.get_mut(id).unwrap().data.transform.rotation.x += 0.6;
+        }),
+        ("a glowing one", 0.35, |doc, _, _| {
+            paint(doc, "Glass", |m| m.emission = [2.0, 1.0, 0.5])
+        }),
+        ("a picture's place", 0.05, |doc, _, _| {
+            paint(doc, "Floor", |m| {
+                m.map_mut(Channel::BaseColor).as_mut().unwrap().tiling = [2.0, 2.0]
+            });
+        }),
+        ("a surround", 0.25, |doc, _, _| {
+            doc.scene.insert(Node::new("Sky", ObjectKindTag::Sky.default_kind()));
+        }),
+        ("an object's place", 1.01, |doc, _, _| {
+            nudge(doc, ObjectKindTag::Sphere, Vec3::new(0.0, 30.0, 20.0))
+        }),
+    ];
+    let (mut doc, pictures) = shared::textured_scene();
+    // The glass off the floor: where two surfaces lie in one place, rounding
+    // decides which one a ray meets.
+    let glass = doc
+        .scene
+        .iter()
+        .find(|(_, n)| n.data.transform.position.x > 200.0)
+        .unwrap()
+        .0;
+    doc.scene.get_mut(glass).unwrap().data.transform.position.y += 1.0;
+    let card = card();
+    let (mut scene, mut camera, mut options) = shared::textured_view(&doc, &pictures);
+    let mut picture = Progressive::new(&options);
+    let mut frame = card.frame(&scene, &camera, &options, &picture).unwrap();
+    frame.answer_within(Duration::from_millis(15));
+    let control = RenderControl::default();
+    // What a frame left unfinished does not show in the next one.
+    assert!(frame.add_samples(&mut picture, &options, 2, &control).unwrap());
+    for (what, share, change) in changes {
+        change(&mut doc, &mut camera, &mut options);
+        if share > 0.0 {
+            scene = shared::textured_view_after(&doc, &pictures, Some(scene.kept())).0;
+        }
+        picture = Progressive::new(&options);
+        frame = frame.next(&scene, &camera, &options, &picture).unwrap();
+        let all = card.frame(&scene, &camera, &options, &picture).unwrap().timing().tables;
+        let timing = frame.timing();
+        #[expect(clippy::cast_precision_loss, reason = "a share")]
+        let copied = timing.tables as f64 / all as f64;
+        println!("{what}: {:.1} % of {all} bytes copied", copied * 100.0);
+        assert!(copied <= share && timing.pictures == 0, "{what}: {copied} {timing:?}");
+        assert!(frame.add_samples(&mut picture, &options, u32::MAX, &control).unwrap());
+        let (kept, anew) = (
+            picture.image(),
+            card.render(&scene, &camera, &options, &control).unwrap(),
+        );
+        // As if nothing had been there. (Samples are added up in the pieces a
+        // dispatch takes, so their sum may be rounded otherwise.)
+        let pairs = kept.pixels.iter().flatten().zip(anew.image.pixels.iter().flatten());
+        let most = pairs.map(|(a, b)| (a - b).abs() / b.abs().max(1.0)).fold(0.0, f32::max);
+        assert!(most < 1e-5, "{what}: {most:e} from one made anew");
+        assert_apart(&kept, &render(&scene, &camera, &options), what);
+    }
 }
 
 /// The bytes the pictures of the trial scene take.

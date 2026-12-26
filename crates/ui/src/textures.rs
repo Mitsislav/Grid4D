@@ -529,14 +529,13 @@ fn grey_of(picture: &Picture) -> GreyPicture {
     }
 }
 
+/// Grey pictures already made, by the picture they were made from.
+pub(crate) type MadeGrey = HashMap<TextureId, (Arc<Picture>, Arc<GreyPicture>)>;
+
 /// The grey pictures `scene`'s Displace deformers read, made from the
 /// texture `pictures` (`made` keeps conversions by picture, so an unchanged
 /// picture is not converted again).
-pub(crate) fn grey_pictures(
-    scene: &Scene,
-    pictures: &Pictures,
-    made: &mut HashMap<TextureId, (Arc<Picture>, Arc<GreyPicture>)>,
-) -> grid4d_eval::Pictures {
+pub(crate) fn grey_pictures(scene: &Scene, pictures: &Pictures, made: &mut MadeGrey) -> grid4d_eval::Pictures {
     let mut used = Vec::new();
     displaced_textures(scene, &mut used);
     let mut out = grid4d_eval::Pictures::default();
@@ -563,7 +562,7 @@ pub struct GreyPictures {
     revision: Option<u64>,
     used: Vec<TextureId>,
     versions: Vec<Option<u64>>,
-    made: HashMap<TextureId, (Arc<Picture>, Arc<GreyPicture>)>,
+    made: MadeGrey,
     current: grid4d_eval::Pictures,
 }
 

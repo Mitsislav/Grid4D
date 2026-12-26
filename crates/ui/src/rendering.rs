@@ -4,7 +4,8 @@
 //! pass, so the Picture Viewer shows it sharpening while the editor stays
 //! usable; each finished frame is handed back to be saved. [`Renders`] (editor state) keeps the running job and the
 //! session's pictures; [`Renders::poll`] takes the worker's news once a frame.
-//! A movie's frames are written by the worker itself (`movies.rs`).
+//! A movie's frames are written by the worker itself (`movies.rs`). The Render
+//! View has a worker of its own (`render_view.rs`).
 //! Renders show the document's materials with the texture pictures decoded
 //! when they start (`TextureCache::pictures`; one still loading shows its
 //! channel's value).
@@ -22,12 +23,13 @@ use std::{
 use crate::{
     i18n::{key, tr, trf},
     movies::{LIMIT, Movie, MovieOrder, Outcome, Recording},
-    render_card::{Cards, Device, RenderWith, RenderedBy, Shot},
+    render_card::{CardFrame, Cards, Device, RenderWith, RenderedBy, Shot},
+    render_view::{ViewJob, ViewOrder, ViewScene},
 };
 use grid4d_eval::EvaluatedScene;
 use grid4d_raytrace::{
-    CameraProjection, Image, Pictures, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene, Texturing,
-    ThinLens,
+    CameraProjection, Image, Kept, Pictures, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene,
+    Texturing, ThinLens,
 };
 use grid4d_render::OrbitCamera;
 use grid4d_scene::{
@@ -39,10 +41,10 @@ use grid4d_sim::Replay;
 pub const HISTORY_BYTES: usize = 512 << 20;
 /// Samples per pixel a pass adds at most: later passes take longer, so the
 /// picture is still refreshed every so often.
-const MAX_PASS: u32 = 32;
+pub(crate) const MAX_PASS: u32 = 32;
 /// While the graphics card takes less than this for a pass, the next one may
 /// be twice as large: making pictures to look at must not hold it up.
-const QUICK: Duration = Duration::from_millis(250);
+pub(crate) const QUICK: Duration = Duration::from_millis(250);
 
 /// Where a render is, or how it ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +136,8 @@ pub struct Picture {
     pub number: u32,
     pub width: u32,
     pub height: u32,
-    /// sRGB with straight alpha, four bytes per pixel (empty before the first pass).
+    /// sRGB with straight alpha, four bytes per pixel (empty before the first
+    /// pass, and in the Render View).
     pub rgba: Vec<u8>,
     /// sRGB over black, three bytes per pixel (empty before the first pass).
     pub rgb: Vec<u8>,
@@ -201,7 +204,7 @@ impl Picture {
     /// Whether there is anything to show or save yet.
     #[must_use]
     pub fn has_pixels(&self) -> bool {
-        !self.rgba.is_empty()
+        !self.rgb.is_empty()
     }
 
     /// Whether it is written as a movie.
@@ -215,7 +218,7 @@ impl Picture {
 }
 
 /// What the worker tells the editor.
-enum Update {
+pub(crate) enum Update {
     /// The graphics card is looked for and tried (once in a session).
     PreparingCard,
     /// What renders the frame that starts (again).
@@ -233,7 +236,8 @@ enum Update {
     /// The Render View starts again (its time counts from now); the old
     /// picture stays until the next pass. `built`: from a scene built anew
     /// (else through a new camera only).
-    Restart { built: bool },
+    /// `orders`: how many of the editor's orders it follows.
+    Restart { built: bool, orders: u64 },
     /// Every sample of `frame` is in.
     Frame {
         frame: i32,
@@ -247,7 +251,7 @@ enum Update {
 
 /// What a render looks through.
 #[derive(Clone, Copy, Debug)]
-enum Eye {
+pub(crate) enum Eye {
     /// The view's camera as it was when the render started.
     Fixed(RenderCamera),
     /// A camera object, wherever it is at each frame (animation, Target tags);
@@ -430,7 +434,7 @@ impl Job {
     /// `finished`. Returns whether the picture changed, and whether the render
     /// ended (`Some(stopped)`).
     fn drain(&self, picture: &mut Picture, finished: &mut Vec<FinishedFrame>) -> (bool, Option<bool>) {
-        let (changed, ended) = drain(&self.updates, self.number, picture, finished, &mut false);
+        let (changed, ended) = drain(&self.updates, self.number, picture, finished, &mut None);
         picture.elapsed = self.started.elapsed();
         (changed, ended)
     }
@@ -448,13 +452,13 @@ impl Job {
 /// Takes a worker's news from `updates` into `picture` (render `number`),
 /// adding finished frames to `finished`. Returns whether the picture changed,
 /// and whether the render ended (`Some(stopped)`); `restarted` is set when
-/// the Render View started again.
+/// the Render View started again, to the orders it follows.
 fn drain(
     updates: &Receiver<Update>,
     number: u32,
     picture: &mut Picture,
     finished: &mut Vec<FinishedFrame>,
-    restarted: &mut bool,
+    restarted: &mut Option<u64>,
 ) -> (bool, Option<bool>) {
     {
         let mut changed = false;
@@ -533,8 +537,8 @@ fn drain(
                     ended = Some(stopped);
                     break;
                 }
-                Update::Restart { built } => {
-                    *restarted = true;
+                Update::Restart { built, orders } => {
+                    *restarted = Some(orders);
                     picture.builds += u32::from(built);
                 }
             }
@@ -711,7 +715,8 @@ impl Renders {
             region: settings.region.map(|region| region.pixels(key.size[0], key.size[1])),
             ..RenderOptions::from(&settings)
         };
-        let job = ViewJob::spawn(view_scene(doc, pictures, view, &key, replay));
+        let scene = view_scene(doc, pictures, view, &key, (replay, self.with));
+        let job = ViewJob::spawn(scene, self.cards.clone());
         let picture = Picture {
             number: 0,
             width: options.width,
@@ -756,7 +761,7 @@ impl Renders {
             return false;
         };
         let total = job.total;
-        if !job.send(ViewOrder::Camera(render_camera(view)), total) {
+        if !job.send(ViewOrder::Camera(render_camera(view), self.with), total) {
             return false;
         }
         render.key = key;
@@ -782,7 +787,7 @@ impl Renders {
         let Some(job) = &mut render.job else {
             return false;
         };
-        let scene = view_scene(doc, pictures, view, &key, replay);
+        let scene = view_scene(doc, pictures, view, &key, (replay, self.with));
         let options = &scene.look.options;
         let total = options.pixel_count() * u64::from(options.samples.clamp(1, RenderSettings::MAX_SAMPLES));
         let samples = options.samples;
@@ -1006,16 +1011,21 @@ impl Renders {
         if let Some(view) = &mut self.view
             && let Some(job) = &mut view.job
         {
-            let mut restarted = false;
+            let mut restarted = None;
             let (passed, ended) = drain(&job.updates, 0, &mut view.picture, &mut finished, &mut restarted);
-            if restarted {
-                job.started = Instant::now();
+            if let Some(orders) = restarted {
+                job.restarted(orders);
             }
-            view.picture.elapsed = job.started.elapsed();
+            // Until its last sample.
+            if job.busy {
+                view.picture.elapsed = job.started.elapsed();
+            }
             // The Render View is never saved.
             finished.clear();
             changed |= passed;
             match ended {
+                // Every sample of an earlier start: the next one is on its way.
+                Some(false) if job.is_behind() => {}
                 // Every sample in: the worker waits for what comes next.
                 Some(false) => {
                     job.busy = false;
@@ -1150,22 +1160,22 @@ pub fn save_target(settings: &RenderSettings, document: Option<&std::path::Path>
 
 /// How a render looks: its options, the simulation it replays and, with
 /// motion blur, how many moments of the shutter it evaluates.
-struct Look {
-    options: RenderOptions,
-    replay: Option<Replay>,
-    segments: Option<u32>,
+pub(crate) struct Look {
+    pub options: RenderOptions,
+    pub replay: Option<Replay>,
+    pub segments: Option<u32>,
     /// The render passes gathered beside the picture.
-    passes: Passes,
-    denoising: Denoising,
+    pub passes: Passes,
+    pub denoising: Denoising,
     /// The document's frame rate (fields that move with time) and start
     /// frame (where time-dependent results begin, step 18.8).
-    fps: u32,
-    start: i32,
+    pub fps: u32,
+    pub start: i32,
 }
 
 /// Which of a render's pictures are denoised, and how strongly (0…1).
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Denoising {
+pub(crate) enum Denoising {
     Off,
     /// The finished picture.
     Final(f32),
@@ -1199,12 +1209,12 @@ fn strength(settings: &RenderSettings) -> f32 {
 /// What the Render View renders for `key`: `doc` at its frame through `view`
 /// (or the camera object it looks through), at the view's size, with the
 /// Render Settings' quality and region.
-fn view_scene(
+pub(crate) fn view_scene(
     doc: &Document,
     pictures: Pictures,
     view: &OrbitCamera,
     key: &ViewKey,
-    replay: Option<Replay>,
+    (replay, with): (Option<Replay>, RenderWith),
 ) -> ViewScene {
     let settings = doc.render.clone().validated();
     let options = RenderOptions {
@@ -1230,6 +1240,7 @@ fn view_scene(
             fps: doc.time.fps(),
             start: doc.time.start(),
         },
+        with,
     }
 }
 
@@ -1299,6 +1310,10 @@ fn work(
         start,
         ..Evaluation::default()
     };
+    // What the frame before had that may be the same in the next: its triangles
+    // and what corners have for pictures, and all of it on the card.
+    let mut kept: Option<Kept> = None;
+    let mut earlier: Option<Box<dyn CardFrame>> = None;
     for &frame in frames {
         let (render_scene, camera) = build_frame(
             &mut evaluation,
@@ -1307,6 +1322,7 @@ fn work(
             eye,
             options,
             (segments, replay.as_mut()),
+            kept.take(),
         );
         let begin = || {
             let empty = Progressive::with_passes(options, passes, &render_scene);
@@ -1326,7 +1342,7 @@ fn work(
         if device.is_preparing() {
             let _ = sender.send(Update::PreparingCard);
         }
-        let (mut card, by) = device.frame(shot, &progressive);
+        let (mut card, by) = device.frame(shot, &progressive, earlier.take());
         if sender.send(Update::By(by)).is_err() {
             return;
         }
@@ -1420,6 +1436,8 @@ fn work(
         {
             return;
         }
+        kept = Some(render_scene.kept());
+        earlier = card;
     }
     // The render is done once its file is.
     let written = movie.is_none_or(Recording::finish);
@@ -1429,34 +1447,34 @@ fn work(
 /// What building render scenes keeps between frames: the evaluated scene
 /// and the simulation's placements (their buffers reused).
 #[derive(Default)]
-struct Evaluation {
+pub(crate) struct Evaluation {
     evaluated: Option<EvaluatedScene>,
     /// The document's frame rate.
-    fps: u32,
+    pub fps: u32,
     simulated: grid4d_eval::Overrides,
-    /// The grey pictures Displace deformers read, made once per render
-    /// from its texture pictures.
-    grey: Option<grid4d_eval::Pictures>,
+    /// The grey pictures Displace deformers read, each made once from its
+    /// texture picture.
+    grey: crate::textures::MadeGrey,
     /// The start frame, and the render's own history of time-dependent
     /// results (step 18.8), stepped as frames need it.
-    start: i32,
-    history: Option<(Arc<grid4d_eval::History>, EvaluatedScene)>,
+    pub start: i32,
+    pub history: Option<(Arc<grid4d_eval::History>, EvaluatedScene)>,
 }
 
 /// `scene` (with its texture `pictures`) at `frame` as the renderer sees it,
 /// and the camera through `eye` then: with motion blur (`segments`), at
-/// moments of the shutter, `replay` giving the simulation's placements.
-fn build_frame(
+/// moments of the shutter, `replay` giving the simulation's placements. What
+/// is the same as in the scene `kept` is from is taken over.
+pub(crate) fn build_frame(
     evaluation: &mut Evaluation,
     (scene, pictures): (&Scene, &Pictures),
     frame: i32,
     eye: Eye,
     options: &RenderOptions,
     (segments, mut replay): (Option<u32>, Option<&mut Replay>),
+    mut kept: Option<Kept>,
 ) -> (RenderScene, RenderCamera) {
-    let grey = evaluation
-        .grey
-        .get_or_insert_with(|| crate::textures::grey_pictures(scene, pictures, &mut std::collections::HashMap::new()));
+    let grey = &crate::textures::grey_pictures(scene, pictures, &mut evaluation.grey);
     let evaluated = evaluation.evaluated.get_or_insert_with(EvaluatedScene::for_render);
     evaluated.set_pictures(grey);
     evaluated.set_fps(evaluation.fps);
@@ -1494,9 +1512,13 @@ fn build_frame(
             cameras: &cameras,
             displacement_budget: options.displacement_budget,
         };
-        scenes.push(RenderScene::textured(evaluated, &texturing));
+        let at_moment = RenderScene::textured_after(evaluated, &texturing, kept.take());
+        kept = Some(at_moment.kept());
+        scenes.push(at_moment);
         placements.push(camera);
     }
+    // What moves is blended in place: nothing else may hold on to it.
+    drop(kept);
     let (render_scene, still) = RenderScene::moving(scenes, base);
     if still > 0 {
         log::info!("frame {frame}: {still} objects not motion blurred (their shape changes over the shutter)");
@@ -1510,266 +1532,6 @@ fn build_frame(
         ..placements[base]
     };
     (render_scene, camera)
-}
-
-/// What the Render View's worker is told while it runs.
-enum ViewOrder {
-    /// The scene (or the frame, the settings, the size) changed: build it again.
-    Scene(Box<ViewScene>),
-    /// Only the view's camera moved: render the built scene through this one.
-    Camera(RenderCamera),
-}
-
-/// Everything the Render View renders.
-struct ViewScene {
-    scene: Scene,
-    pictures: Pictures,
-    frame: i32,
-    eye: Eye,
-    look: Look,
-}
-
-/// How a run of the Render View's passes ended.
-enum RunEnd {
-    /// Every sample is in.
-    Done,
-    /// The editor sent something new (the pass was cut short).
-    Interrupted,
-    /// The editor is gone.
-    Gone,
-}
-
-/// The Render View's worker: renders `first`, then whatever the editor sends
-/// — a new camera through the scene it has built, or a scene to build anew —
-/// until the editor drops its end. Before each new start the old picture
-/// stays: nothing is sent until the first pass is in.
-fn view_worker(
-    first: ViewScene,
-    orders: &Receiver<ViewOrder>,
-    current: &std::sync::Mutex<Arc<RenderControl>>,
-    sender: &Sender<Update>,
-) {
-    let mut evaluation = Evaluation::default();
-    let mut state = first;
-    let mut rebuild = true;
-    let mut built: Option<(RenderScene, RenderCamera)> = None;
-    loop {
-        let fresh = rebuild;
-        if rebuild {
-            let ViewScene {
-                scene,
-                pictures,
-                frame,
-                eye,
-                look,
-            } = &mut state;
-            evaluation.fps = look.fps;
-            if evaluation.start != look.start {
-                evaluation.start = look.start;
-                evaluation.history = None;
-            }
-            built = Some(build_frame(
-                &mut evaluation,
-                (scene, pictures),
-                *frame,
-                *eye,
-                &look.options,
-                (look.segments, look.replay.as_mut()),
-            ));
-            rebuild = false;
-        }
-        let control = Arc::new(RenderControl::default());
-        if let Ok(mut slot) = current.lock() {
-            *slot = Arc::clone(&control);
-        }
-        let Some((render_scene, camera)) = &built else {
-            return;
-        };
-        let end = view_passes(render_scene, camera, (&state, fresh), &control, sender);
-        let first = match end {
-            RunEnd::Gone => return,
-            RunEnd::Done => {
-                if sender.send(Update::Done { stopped: false }).is_err() {
-                    return;
-                }
-                // Idle until the editor sends something.
-                match orders.recv() {
-                    Ok(order) => Some(order),
-                    Err(_) => return,
-                }
-            }
-            RunEnd::Interrupted => None,
-        };
-        // The newest of what came: a scene replaces the scene, a camera the
-        // camera (one after a scene is applied to it).
-        let mut pending = first.into_iter().collect::<Vec<_>>();
-        loop {
-            match orders.try_recv() {
-                Ok(order) => pending.push(order),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return,
-            }
-        }
-        for order in pending {
-            match order {
-                ViewOrder::Scene(scene) => {
-                    state = *scene;
-                    rebuild = true;
-                }
-                ViewOrder::Camera(camera) => {
-                    if let Eye::Fixed(_) = state.eye {
-                        state.eye = Eye::Fixed(camera);
-                        if let Some((_, through)) = &mut built
-                            && !rebuild
-                        {
-                            *through = camera;
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The Render View's passes through `camera`: first a quick picture at a
-/// quarter of the size (shown blocky, so moves keep up), then the real one
-/// sharpening, denoised as the settings say.
-fn view_passes(
-    render_scene: &RenderScene,
-    camera: &RenderCamera,
-    (state, built): (&ViewScene, bool),
-    control: &RenderControl,
-    sender: &Sender<Update>,
-) -> RunEnd {
-    let options = &state.look.options;
-    let (width, height) = options.size();
-    let send = |image: &Image, samples: u32| {
-        let update = Update::Pass {
-            rgba: image.to_rgba8(),
-            rgb: image.to_rgb8(),
-            samples,
-            frame: state.frame,
-            sampling: None,
-            size: [width, height],
-        };
-        sender.send(update).is_ok()
-    };
-    if sender.send(Update::Restart { built }).is_err() {
-        return RunEnd::Gone;
-    }
-    // The blocky first picture (not with a region: it is small already).
-    if options.region.is_none() && width >= 8 && height >= 8 {
-        let small = RenderOptions {
-            width: width.div_ceil(4),
-            height: height.div_ceil(4),
-            samples: 1,
-            adaptive: None,
-            ..*options
-        };
-        let mut quick = Progressive::new(&small);
-        if !quick.add_samples(render_scene, camera, &small, 1, control) {
-            return RunEnd::Interrupted;
-        }
-        if !send(&quick.image().scaled_nearest(width, height), 0) {
-            return RunEnd::Gone;
-        }
-    }
-    let mut progressive = Progressive::new(options);
-    if state.look.denoising != Denoising::Off {
-        progressive = progressive.with_denoising();
-    }
-    while !progressive.is_complete(options) {
-        let pass = progressive.samples().clamp(1, MAX_PASS);
-        if !progressive.add_samples(render_scene, camera, options, pass, control) {
-            return RunEnd::Interrupted;
-        }
-        let mut image = progressive.image();
-        if let Denoising::Live(strength) = state.look.denoising
-            && progressive.samples() >= 4
-        {
-            grid4d_raytrace::denoise(&mut image, strength);
-        }
-        if !send(&image, progressive.samples()) {
-            return RunEnd::Gone;
-        }
-    }
-    RunEnd::Done
-}
-
-/// The Render View's worker as the editor holds it.
-struct ViewJob {
-    orders: Sender<ViewOrder>,
-    updates: Receiver<Update>,
-    /// The current run's control: cancelled to cut a pass short.
-    current: Arc<std::sync::Mutex<Arc<RenderControl>>>,
-    /// Since the last start (the line shows the time of this run).
-    started: Instant,
-    /// Work of the current run, in pixels × samples.
-    total: u64,
-    /// Rendering (not yet every sample in).
-    busy: bool,
-}
-
-impl Drop for ViewJob {
-    /// The view going away stops the worker's pass; dropping `orders` ends it.
-    fn drop(&mut self) {
-        if let Ok(slot) = self.current.lock() {
-            slot.cancel();
-        }
-    }
-}
-
-impl ViewJob {
-    /// Starts the worker on `first`; `None` if no thread could start.
-    fn spawn(first: ViewScene) -> Option<Self> {
-        let total = first.look.options.pixel_count()
-            * u64::from(first.look.options.samples.clamp(1, RenderSettings::MAX_SAMPLES));
-        let current = Arc::new(std::sync::Mutex::new(Arc::new(RenderControl::default())));
-        let (orders, inbox) = mpsc::channel();
-        let (sender, updates) = mpsc::channel();
-        let worker_current = Arc::clone(&current);
-        let spawned = thread::Builder::new()
-            .name("grid4d render view".into())
-            .spawn(move || view_worker(first, &inbox, &worker_current, &sender));
-        if let Err(err) = spawned {
-            log::error!("could not start the Render View's thread: {err}");
-            return None;
-        }
-        Some(Self {
-            orders,
-            updates,
-            current,
-            started: Instant::now(),
-            total,
-            busy: true,
-        })
-    }
-
-    /// Sends `order`, cutting the current pass short; `false` if the worker
-    /// is gone.
-    fn send(&mut self, order: ViewOrder, total: u64) -> bool {
-        if self.orders.send(order).is_err() {
-            return false;
-        }
-        if let Ok(slot) = self.current.lock() {
-            slot.cancel();
-        }
-        self.total = total;
-        self.busy = true;
-        true
-    }
-
-    /// How far the current run is (0…1), while it renders.
-    fn fraction(&self) -> Option<f32> {
-        if !self.busy {
-            return None;
-        }
-        let done = self.current.lock().map_or(0, |slot| slot.progress()).min(self.total);
-        // Display only: the precision of f32 is plenty.
-        #[expect(clippy::cast_precision_loss, reason = "a progress bar")]
-        let fraction = done as f32 / self.total.max(1) as f32;
-        Some(fraction)
-    }
 }
 
 /// With adaptive sampling: the samples `image`'s pixels got on average, and
@@ -1867,8 +1629,18 @@ pub(crate) mod tests {
             RenderedBy::Processor(Some(GpuError::NoDevice(_)))
         ));
 
-        let (got, renders) = rendered_by(played(|_| Ok(working(1000))), Passes::NONE);
+        let kept = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = Arc::clone(&kept);
+        let cards = played(move |_| {
+            Ok(crate::render_card::tests::Played {
+                kept: Arc::clone(&counted),
+                ..working(1000)
+            })
+        });
+        let (got, renders) = rendered_by(cards, Passes::NONE);
         assert!(got == expected, "the played card renders as the processor does");
+        // A frame goes on from what the card has of the one before.
+        assert_eq!(kept.load(std::sync::atomic::Ordering::Relaxed), 2);
         assert_eq!(by(&renders), RenderedBy::Card("Played Card".to_owned()));
         assert_eq!(renders.cards().take_news(), None);
 

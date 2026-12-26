@@ -25,7 +25,7 @@ use std::{
 
 use grid4d_raytrace::{
     Image, PassSums, Picture, Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene, Texels,
-    pack::{GLOBAL_ROWS, NONE, Packed, Row},
+    pack::{GLOBAL_ROWS, NONE, Origin, Packed, Row, Same},
     proof::{self, Apart},
 };
 use grid4d_scene::{Pass, Passes};
@@ -55,8 +55,9 @@ const BATCH: u32 = 160 * GROUP;
 /// workgroups. Smaller pieces keep the dispatches more alike, larger ones are a
 /// little faster.
 const PIECE: usize = 64 * 64;
-/// How long one dispatch should keep the card busy. The desktop is drawn in
-/// between, and Windows resets a card that does not answer for 2 seconds.
+/// How long one dispatch should keep the card busy, unless a frame is told
+/// otherwise ([`Frame::answer_within`]). The desktop is drawn in between, and
+/// Windows resets a card that does not answer for 2 seconds.
 const DISPATCH: Duration = Duration::from_millis(60);
 /// The most samples per pixel in one dispatch of [`BATCH`] pixels or more.
 /// Many at once over a narrow band beat few over the whole picture: fewer
@@ -254,6 +255,9 @@ pub struct Timing {
     pub compile: Duration,
     /// Copying the scene to the card.
     pub upload: Duration,
+    /// The bytes of the scene's tables among it, beside the lights: none if
+    /// they were there already ([`Frame::next`]).
+    pub tables: u64,
     /// The bytes of pictures among it: none if they were there already.
     pub pictures: u64,
     /// Tracing, and reading the picture back.
@@ -268,6 +272,17 @@ pub struct Timing {
 /// asked for: a box without room to wait would be missing from the picture.
 fn rounded(stack: u32) -> u32 {
     stack.max(1).next_multiple_of(16)
+}
+
+/// What the scene's tables are for: the shader reads them, and the next
+/// frame's may take rows from them.
+const TABLE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
+    .union(wgpu::BufferUsages::COPY_SRC)
+    .union(wgpu::BufferUsages::COPY_DST);
+
+/// The bytes of a table.
+fn table_bytes(rows: &[Row]) -> u64 {
+    u64::try_from(size_of_val(rows)).unwrap_or(u64::MAX)
 }
 
 /// The bytes of `rows` rows.
@@ -421,27 +436,54 @@ impl GpuRenderer {
         options: &RenderOptions,
         picture: &Progressive,
     ) -> Result<Frame, GpuError> {
+        self.start(None, scene, camera, options, picture)
+    }
+
+    /// [`Self::frame`], keeping what `earlier` has on the card that is the same.
+    fn start(
+        self: &Arc<Self>,
+        earlier: Option<Frame>,
+        scene: &RenderScene,
+        camera: &RenderCamera,
+        options: &RenderOptions,
+        picture: &Progressive,
+    ) -> Result<Frame, GpuError> {
         let started = Instant::now();
-        let packed = scene.packed(camera, options);
+        let (packed, origin) = scene.packed_after(camera, options, earlier.as_ref().map(|frame| &frame.origin));
         let pack = started.elapsed();
         let started = Instant::now();
         let shader = self.shader(Kind::of(&packed, picture.pass_sums()))?;
         let compile = started.elapsed();
         let started = Instant::now();
         let loaded = self.guarded(|| {
+            // What the new frame does not need makes room first.
+            let parts = Parts::new(options, picture);
+            let mut left = earlier.map_or_else(Left::default, |frame| frame.leave(packed.same, parts));
+            self.device.poll(wgpu::PollType::Poll).map_err(failed)?;
             self.fits(&packed, options, picture)?;
-            let (texels, copied) = self.kept(&packed.pictures)?;
-            Ok((self.load(shader, &packed, &texels, options, picture)?, copied))
+            let (texels, copied) = match left.texels.take() {
+                Some(texels) => (texels, 0),
+                None => self.kept(&packed.pictures)?,
+            };
+            Ok((self.load(shader, (&packed, origin), left, texels, parts)?, copied))
         });
         if loaded.is_err() {
             // What the card had no room for is not there either.
             self.rest();
         }
         let (mut frame, pictures) = loaded?;
+        let tables = [
+            &packed.nodes,
+            &packed.triangles,
+            &packed.normals,
+            &packed.objects,
+            &packed.details,
+        ];
         frame.timing = Timing {
             pack,
             compile,
             upload: started.elapsed(),
+            tables: tables.map(|table| table_bytes(table)).iter().sum(),
             pictures,
             ..Timing::default()
         };
@@ -469,7 +511,7 @@ impl GpuRenderer {
         }
         // Make room first.
         *album = None;
-        self.wait()?;
+        self.wait(self.queue.submit([]))?;
         let texels = self.copied(pictures)?;
         *album = Some(Album {
             pictures: pictures.iter().map(Arc::downgrade).collect(),
@@ -497,8 +539,7 @@ impl GpuRenderer {
                 self.queue.write_buffer(&buffer, offset, parcel);
                 offset += u64::try_from(parcel.len()).unwrap_or(u64::MAX);
                 // Each waits in memory of its own until it is there.
-                self.queue.submit([]);
-                self.wait()?;
+                self.wait(self.queue.submit([]))?;
             }
         }
         Ok(buffer)
@@ -517,7 +558,7 @@ impl GpuRenderer {
             packed.normals.len(),
             packed.objects.len(),
             lamps,
-            packed.details.len(),
+            packed.details.len() + if packed.same.corners { packed.corner_rows } else { 0 },
         ];
         let needed = tables
             .into_iter()
@@ -580,7 +621,8 @@ impl GpuRenderer {
         let packed = &trial.packed;
         let mut frame = self.guarded(|| {
             let texels = self.copied(&packed.pictures)?;
-            self.load(shader, packed, &texels, options, &picture)
+            let parts = Parts::new(options, &picture);
+            self.load(shader, (packed, Origin::default()), Left::default(), texels, parts)
         })?;
         frame.add_samples(&mut picture, options, u32::MAX, &RenderControl::default())?;
         Ok(trial.apart(&picture.image()))
@@ -608,26 +650,32 @@ impl GpuRenderer {
     }
 
     /// The scene's tables and room for every pixel's sums on the card, beside
-    /// its pictures.
+    /// its pictures; what is `left` there of the frame before is not made again.
     fn load(
         self: &Arc<Self>,
         shader: wgpu::ComputePipeline,
-        packed: &Packed,
-        texels: &wgpu::Buffer,
-        options: &RenderOptions,
-        picture: &Progressive,
+        (packed, origin): (&Packed, Origin),
+        left: Left,
+        texels: wgpu::Buffer,
+        parts: Parts,
     ) -> Result<Frame, GpuError> {
         // The lights' tables are read seldom: they share a buffer.
         let lamps = [&packed.lights[..], &packed.areas, &packed.entries].concat();
-        let tables = [
-            &packed.nodes,
-            &packed.triangles,
-            &packed.normals,
-            &packed.objects,
-            &lamps,
-            &packed.details,
-        ];
-        let parts = Parts::new(options, picture);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let tables = Tables {
+            nodes: left.nodes.unwrap_or_else(|| self.table(&packed.nodes)),
+            triangles: left.triangles.unwrap_or_else(|| self.table(&packed.triangles)),
+            normals: left.normals.unwrap_or_else(|| self.table(&packed.normals)),
+            objects: left.objects.unwrap_or_else(|| self.table(&packed.objects)),
+            lamps: self.table(&lamps),
+            details: match left.details {
+                Some(details) if packed.same.looks => details,
+                earlier => self.details(packed, earlier.as_ref(), &mut encoder),
+            },
+            texels,
+        };
         let buffer = |label, size, usage| {
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -641,18 +689,23 @@ impl GpuRenderer {
             u64::try_from(size_of::<[Row; GLOBAL_ROWS + OWN_ROWS]>()).unwrap_or(0),
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        let tables = tables.map(|table| self.table(table));
-        let pixels = buffer(
-            "pixels",
-            row_bytes(parts.rows),
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-        );
-        let copy = buffer(
-            "picture",
-            row_bytes(parts.list),
-            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        );
-        let buffers = std::iter::once(&globals).chain(&tables).chain([texels, &pixels]);
+        let (pixels, copy) = if let Some((pixels, copy)) = left.sums {
+            encoder.clear_buffer(&pixels, 0, Some(row_bytes(parts.list)));
+            (pixels, copy)
+        } else {
+            let pixels = buffer(
+                "pixels",
+                row_bytes(parts.rows),
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            );
+            let copy = buffer(
+                "picture",
+                row_bytes(parts.list),
+                wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            );
+            (pixels, copy)
+        };
+        let buffers = std::iter::once(&globals).chain(tables.in_order()).chain([&pixels]);
         let entries: Vec<wgpu::BindGroupEntry<'_>> = (0u32..)
             .zip(buffers)
             .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -665,19 +718,20 @@ impl GpuRenderer {
             layout: &self.layout,
             entries: &entries,
         });
-        self.queue.submit([]);
-        self.wait()?;
+        self.wait(self.queue.submit([encoder.finish()]))?;
         Ok(Frame {
             card: Arc::clone(self),
             shader,
             bind_group,
             globals,
             rows: packed.globals,
+            origin,
+            tables,
             pixels,
             copy,
             parts,
             listed: None,
-            pace: Pace::default(),
+            pace: left.pace,
             timing: Timing::default(),
         })
     }
@@ -690,17 +744,85 @@ impl GpuRenderer {
         self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(rows),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: TABLE,
         })
     }
 
-    /// Waits until the card has done everything asked of it.
-    fn wait(&self) -> Result<(), GpuError> {
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map(|_| ())
-            .map_err(failed)
+    /// The table of the details, its last rows copied from the `earlier` one if
+    /// they were left out.
+    fn details(
+        &self,
+        packed: &Packed,
+        earlier: Option<&wgpu::Buffer>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> wgpu::Buffer {
+        let behind = row_bytes(u64::try_from(packed.corner_rows).unwrap_or(u64::MAX));
+        let Some(earlier) = earlier.filter(|_| packed.same.corners && behind > 0) else {
+            return self.table(&packed.details);
+        };
+        let before = table_bytes(&packed.details);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: before + behind,
+            usage: TABLE,
+            mapped_at_creation: false,
+        });
+        self.queue
+            .write_buffer(&buffer, 0, bytemuck::cast_slice(&packed.details));
+        let start = earlier.size().saturating_sub(behind);
+        encoder.copy_buffer_to_buffer(earlier, start, &buffer, before, behind);
+        buffer
     }
+
+    /// Waits until the card has done `work` (what other renders ask of it
+    /// after that may still be to do).
+    fn wait(&self, work: wgpu::SubmissionIndex) -> Result<(), GpuError> {
+        let until = wgpu::PollType::Wait {
+            submission_index: Some(work),
+            timeout: None,
+        };
+        self.device.poll(until).map(|_| ()).map_err(failed)
+    }
+}
+
+/// A scene on the card.
+struct Tables {
+    nodes: wgpu::Buffer,
+    triangles: wgpu::Buffer,
+    normals: wgpu::Buffer,
+    objects: wgpu::Buffer,
+    lamps: wgpu::Buffer,
+    details: wgpu::Buffer,
+    texels: wgpu::Buffer,
+}
+
+impl Tables {
+    /// As the shader binds them.
+    fn in_order(&self) -> [&wgpu::Buffer; 7] {
+        [
+            &self.nodes,
+            &self.triangles,
+            &self.normals,
+            &self.objects,
+            &self.lamps,
+            &self.details,
+            &self.texels,
+        ]
+    }
+}
+
+/// What a frame leaves on the card for the next one.
+#[derive(Default)]
+struct Left {
+    nodes: Option<wgpu::Buffer>,
+    triangles: Option<wgpu::Buffer>,
+    normals: Option<wgpu::Buffer>,
+    objects: Option<wgpu::Buffer>,
+    details: Option<wgpu::Buffer>,
+    texels: Option<wgpu::Buffer>,
+    /// The pixels' sums and the way back.
+    sums: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    pace: Pace,
 }
 
 /// Where the parts of the pixels' buffer start, in rows (see `path.wgsl`);
@@ -766,6 +888,9 @@ pub struct Frame {
     globals: wgpu::Buffer,
     /// What every dispatch shares of them.
     rows: [Row; GLOBAL_ROWS],
+    /// What the tables were made from.
+    origin: Origin,
+    tables: Tables,
     pixels: wgpu::Buffer,
     /// The sums on their way back.
     copy: wgpu::Buffer,
@@ -785,6 +910,57 @@ impl std::fmt::Debug for Frame {
 }
 
 impl Frame {
+    /// The next frame on the same card, to add samples of `scene` to `picture`:
+    /// like [`GpuRenderer::frame`], but what is on the card already and would be
+    /// the same stays there. (A scene keeps its shape's tables only if it was
+    /// made with [`RenderScene::textured_after`] from this one's.)
+    ///
+    /// # Errors
+    ///
+    /// Those of [`GpuRenderer::frame`]; nothing of this frame is left then.
+    pub fn next(
+        self,
+        scene: &RenderScene,
+        camera: &RenderCamera,
+        options: &RenderOptions,
+        picture: &Progressive,
+    ) -> Result<Self, GpuError> {
+        let card = Arc::clone(&self.card);
+        card.start(Some(self), scene, camera, options, picture)
+    }
+
+    /// Hands over the tables that are the `same` in the next frame, and the room
+    /// for the sums if its `parts` take as much; the rest leaves the card.
+    fn leave(self, same: Same, parts: Parts) -> Left {
+        let Tables {
+            nodes,
+            triangles,
+            normals,
+            objects,
+            details,
+            texels,
+            ..
+        } = self.tables;
+        let as_large = (self.parts.rows, self.parts.list) == (parts.rows, parts.list);
+        Left {
+            nodes: same.nodes.then_some(nodes),
+            triangles: same.triangles.then_some(triangles),
+            normals: same.normals.then_some(normals),
+            objects: same.looks.then_some(objects),
+            details: (same.looks || same.corners).then_some(details),
+            texels: same.looks.then_some(texels),
+            sums: as_large.then_some((self.pixels, self.copy)),
+            pace: self.pace,
+        }
+    }
+
+    /// Makes dispatches that keep the card busy for about `time` (60 ms unless
+    /// told otherwise), here and in the frames made from this one with
+    /// [`Self::next`]: that is how soon a cancelled render stops.
+    pub fn answer_within(&mut self, time: Duration) {
+        self.pace.wanted = time;
+    }
+
     /// Adds up to `count` samples per pixel to `picture`, the one the frame
     /// was made for, as [`Progressive::add_samples`] does on the processor:
     /// `false` if `control` was cancelled first, and the picture must be
@@ -851,8 +1027,7 @@ impl Frame {
                     pass.dispatch_workgroups(count.div_ceil(GROUP), 1, 1);
                 }
                 let begun = Instant::now();
-                card.queue.submit([encoder.finish()]);
-                card.wait()?;
+                card.wait(card.queue.submit([encoder.finish()]))?;
                 let took = begun.elapsed();
                 let work = u64::from(count) * u64::from(take);
                 self.pace.learn(work, took);
@@ -873,13 +1048,13 @@ impl Frame {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         encoder.copy_buffer_to_buffer(&self.pixels, 0, &self.copy, 0, self.copy.size());
-        card.queue.submit([encoder.finish()]);
+        let copied = card.queue.submit([encoder.finish()]);
         let (sender, receiver) = mpsc::channel();
         self.copy.map_async(wgpu::MapMode::Read, .., move |result| {
             // Nobody listens only if this render is over.
             let _ = sender.send(result);
         });
-        card.wait()?;
+        card.wait(copied)?;
         receiver.recv().map_err(failed)?.map_err(failed)?;
         {
             let view = self.copy.get_mapped_range(..).map_err(failed)?;
@@ -933,16 +1108,20 @@ fn common_divisor(a: usize, b: usize) -> usize {
 }
 
 /// How much one dispatch does, found as a render goes: samples of pixels that
-/// take about [`DISPATCH`].
+/// take about as long as `wanted`.
 #[derive(Clone, Copy, Debug)]
 struct Pace {
     work: u64,
+    wanted: Duration,
 }
 
 impl Default for Pace {
     /// Little at first: even a slow card has it done in time.
     fn default() -> Self {
-        Self { work: 1 << 18 }
+        Self {
+            work: 1 << 18,
+            wanted: DISPATCH,
+        }
     }
 }
 
@@ -967,7 +1146,7 @@ impl Pace {
     /// as takes the time wanted, at most four times more or less at once (a
     /// card that was idle starts slowly).
     fn learn(&mut self, work: u64, took: Duration) {
-        let wanted = u64::try_from(DISPATCH.as_micros()).unwrap_or(1);
+        let wanted = u64::try_from(self.wanted.as_micros()).unwrap_or(1);
         let took = u64::try_from(took.as_micros()).unwrap_or(u64::MAX).max(1);
         let fits = work.saturating_mul(wanted) / took;
         self.work = fits.clamp(self.work / 4, self.work.saturating_mul(4)).max(1);
@@ -1067,6 +1246,16 @@ mod tests {
         assert_eq!(pace.samples(all), MOST_SAMPLES);
         let took = time(u64::from(pace.pixels(MOST_SAMPLES)) * u64::from(MOST_SAMPLES));
         assert!(took <= DISPATCH && took * 2 > DISPATCH, "{took:?}");
+        // Asked to answer sooner, they shrink at once.
+        let mut soon = pace;
+        soon.wanted = DISPATCH / 4;
+        for _ in 0..2 {
+            let samples = soon.samples(all);
+            let work = u64::from(soon.pixels(samples)) * u64::from(samples);
+            soon.learn(work, time(work));
+        }
+        let took = time(u64::from(soon.pixels(soon.samples(all))) * u64::from(soon.samples(all)));
+        assert!(took <= DISPATCH / 4 && took * 2 > DISPATCH / 4, "{took:?}");
         // The last few noisy pixels get more samples at once.
         assert_eq!(pace.samples(BATCH / 4), MOST_SAMPLES * 4);
         assert_eq!(pace.samples(1), MOST_SAMPLES * 16);

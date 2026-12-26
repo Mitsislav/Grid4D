@@ -1,10 +1,13 @@
-//! What final renders render with: the graphics card while it can, else the
+//! What renders render with: the graphics card while it can, else the
 //! processor (see `docs/reference/render-gpu.md`). [`Cards`] is shared by the
 //! editor and the render workers: a card is looked for by the first render
 //! that wants one, on its own thread, and kept for the session. [`Device`]
 //! is one render's choice, frame after frame.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
 
 use egui_wgpu::wgpu;
 use grid4d_raytrace::{Progressive, RenderCamera, RenderControl, RenderOptions, RenderScene};
@@ -86,7 +89,7 @@ pub trait Card: Send + Sync {
 }
 
 /// A frame a card renders.
-pub trait CardFrame {
+pub trait CardFrame: Send {
     /// Adds up to `count` samples per pixel of `shot`, the one the frame was
     /// made for; `false` if `control` was cancelled first.
     ///
@@ -100,6 +103,16 @@ pub trait CardFrame {
         count: u32,
         control: &RenderControl,
     ) -> Result<bool, GpuError>;
+    /// The next frame on the same card, like [`Card::frame`]: what is there
+    /// already and would be the same stays.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Card::frame`].
+    fn next(self: Box<Self>, shot: Shot<'_>, picture: &Progressive) -> Result<Box<dyn CardFrame>, GpuError>;
+    /// Asks this frame and those after it to stop within about `time` of being
+    /// cancelled.
+    fn answer_within(&mut self, time: Duration);
 }
 
 impl Card for GpuRenderer {
@@ -133,6 +146,15 @@ impl CardFrame for Frame {
         control: &RenderControl,
     ) -> Result<bool, GpuError> {
         Self::add_samples(self, picture, shot.options, count, control)
+    }
+
+    fn next(self: Box<Self>, shot: Shot<'_>, picture: &Progressive) -> Result<Box<dyn CardFrame>, GpuError> {
+        let frame = Self::next(*self, shot.scene, shot.camera, shot.options, picture)?;
+        Ok(Box::new(frame))
+    }
+
+    fn answer_within(&mut self, time: Duration) {
+        Self::answer_within(self, time);
     }
 }
 
@@ -183,7 +205,7 @@ impl Cards {
         Self::opened_by(Arc::new(|way| {
             let backends = WAYS.get(way).copied().unwrap_or(wgpu::Backends::empty());
             let card = GpuRenderer::new(Choice::Fastest, backends)?;
-            log::info!("Final renders: {} ({})", card.name(), card.backend());
+            log::info!("Renders with {} ({})", card.name(), card.backend());
             Ok(card as Arc<dyn Card>)
         }))
     }
@@ -249,7 +271,7 @@ impl Cards {
                 Ok((card, false))
             }
             Err(error) => {
-                log::info!("Final renders: {error}");
+                log::info!("Rendering on the graphics card: {error}");
                 state.ways[way] = Way::Unusable(error.clone());
                 Err(error)
             }
@@ -265,7 +287,7 @@ impl Cards {
     /// Notes that the card reached `way` cannot be used: not again in this
     /// session, or, if it failed during a render, not before the next one.
     fn refuse(&self, way: usize, error: &GpuError) {
-        log::warn!("Final renders: {error}");
+        log::warn!("Rendering on the graphics card: {error}");
         let mut state = self.state();
         let mut again = false;
         if !matches!(error, GpuError::Wrong(_)) {
@@ -294,13 +316,13 @@ pub(crate) struct Device {
     way: usize,
     /// The card that rendered the last frame a card did.
     card: Option<Arc<dyn Card>>,
+    /// How soon frames stop when they are cancelled (`None`: as the card likes).
+    answer: Option<Duration>,
 }
 
 impl Drop for Device {
     fn drop(&mut self) {
-        if let Some(card) = &self.card {
-            card.rest();
-        }
+        self.rest();
     }
 }
 
@@ -312,6 +334,35 @@ impl Device {
             failed: None,
             way: 0,
             card: None,
+            answer: None,
+        }
+    }
+
+    /// Its frames stop within about `time` of being cancelled.
+    pub fn answering_within(mut self, time: Duration) -> Self {
+        self.answer = Some(time);
+        self
+    }
+
+    /// Another render begins: it may try a card again that failed in the one
+    /// before.
+    pub fn again(&mut self, with: RenderWith) {
+        self.with = with;
+        self.failed = None;
+    }
+
+    /// Whether the next frame asks a card, which may take a while.
+    pub fn asks_a_card(&self) -> bool {
+        let state = self.cards.state();
+        let usable = |&way: &usize| !matches!(state.ways[way], Way::Unusable(_));
+        self.failed.is_none() && state.open.is_some() && self.with.ways().iter().any(usable)
+    }
+
+    /// Nothing is rendered for a while: gives back the memory kept for the next
+    /// frame.
+    pub fn rest(&mut self) {
+        if let Some(card) = self.card.take() {
+            card.rest();
         }
     }
 
@@ -330,8 +381,13 @@ impl Device {
     }
 
     /// The card's frame of `shot` for `picture` if a card can render it, and
-    /// what renders it.
-    pub fn frame(&mut self, shot: Shot<'_>, picture: &Progressive) -> (Option<Box<dyn CardFrame>>, RenderedBy) {
+    /// what renders it. `earlier`: the frame before, to keep what is the same.
+    pub fn frame(
+        &mut self,
+        shot: Shot<'_>,
+        picture: &Progressive,
+        mut earlier: Option<Box<dyn CardFrame>>,
+    ) -> (Option<Box<dyn CardFrame>>, RenderedBy) {
         if let Some(error) = &self.failed {
             return (None, RenderedBy::Processor(Some(error.clone())));
         }
@@ -340,8 +396,17 @@ impl Device {
             let error = match self.cards.card(way) {
                 Ok((card, _)) => {
                     let name = card.name();
-                    match Arc::clone(&card).frame(shot, picture) {
-                        Ok(frame) => {
+                    // One of another card is of no use, and makes room.
+                    let same = self.card.as_ref().is_some_and(|own| Arc::ptr_eq(own, &card));
+                    let made = match earlier.take().filter(|_| same) {
+                        Some(earlier) => earlier.next(shot, picture),
+                        None => Arc::clone(&card).frame(shot, picture),
+                    };
+                    match made {
+                        Ok(mut frame) => {
+                            if let Some(time) = self.answer {
+                                frame.answer_within(time);
+                            }
                             self.cards.proven(way);
                             self.way = way;
                             self.card = Some(card);
@@ -422,9 +487,11 @@ pub(crate) mod tests {
         pub trial: Result<(), GpuError>,
         /// Renders that ended.
         pub rests: Arc<AtomicU32>,
+        /// Frames made from the one before.
+        pub kept: Arc<AtomicU32>,
     }
 
-    struct PlayedFrame(Arc<Mutex<u32>>);
+    struct PlayedFrame(Arc<Played>);
 
     impl Card for Played {
         fn name(&self) -> String {
@@ -437,7 +504,7 @@ pub(crate) mod tests {
 
         fn frame(self: Arc<Self>, _: Shot<'_>, _: &Progressive) -> Result<Box<dyn CardFrame>, GpuError> {
             self.trial.clone()?;
-            Ok(Box::new(PlayedFrame(Arc::clone(&self.left))))
+            Ok(Box::new(PlayedFrame(self)))
         }
 
         fn rest(&self) {
@@ -454,13 +521,20 @@ pub(crate) mod tests {
             control: &RenderControl,
         ) -> Result<bool, GpuError> {
             let added = picture.add_samples(shot.scene, shot.camera, shot.options, count, control);
-            let mut left = self.0.lock().unwrap();
+            let mut left = self.0.left.lock().unwrap();
             if *left < count {
                 return Err(GpuError::Failed("unplugged".to_owned()));
             }
             *left -= count;
             Ok(added)
         }
+
+        fn next(self: Box<Self>, shot: Shot<'_>, picture: &Progressive) -> Result<Box<dyn CardFrame>, GpuError> {
+            self.0.kept.fetch_add(1, Ordering::Relaxed);
+            Arc::clone(&self.0).frame(shot, picture)
+        }
+
+        fn answer_within(&mut self, _: Duration) {}
     }
 
     /// Cards that are opened as `open` says for each way.
@@ -474,6 +548,7 @@ pub(crate) mod tests {
             left: Arc::new(Mutex::new(samples)),
             trial: Ok(()),
             rests: Arc::default(),
+            kept: Arc::default(),
         }
     }
 
@@ -484,7 +559,7 @@ pub(crate) mod tests {
             camera: &camera,
             options: &options,
         };
-        device.frame(shot, &Progressive::new(&options)).1
+        device.frame(shot, &Progressive::new(&options), None).1
     }
 
     #[test]

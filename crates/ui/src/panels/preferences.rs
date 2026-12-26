@@ -49,7 +49,7 @@ pub fn show(ctx: &egui::Context, editor: &mut EditorState) {
 }
 
 /// The settings; returns whether Apply to Views was clicked. `card`: the
-/// graphics card final renders use, or why none, once one was looked for.
+/// graphics card renders use, or why none, once one was looked for.
 fn contents(ui: &mut Ui, prefs: &mut Preferences, card: Option<Result<(String, String), GpuError>>) -> bool {
     section_heading(ui, "Interface");
     Grid::new("grid4d.preferences.interface").num_columns(2).show(ui, |ui| {
@@ -138,7 +138,7 @@ fn contents(ui: &mut Ui, prefs: &mut Preferences, card: Option<Result<(String, S
         ui.ctx()
             .accesskit_node_builder(combo.id, |node| node.set_label(tr("Render With")));
         combo.on_hover_text(tr(
-                "What final renders use. Automatic: the graphics card when it can render the scene, else the processor. The picture is the same",
+                "What renders the final pictures and the Render View. Automatic: the graphics card when it can render the scene, else the processor. The picture is the same",
             ));
         ui.end_row();
     });

@@ -15,7 +15,7 @@ use grid4d_scene::{AreaShape, Falloff, LightShadow, LightType};
 
 use crate::{
     CameraProjection, Picture, RenderCamera, RenderOptions, RenderScene,
-    details::{Details, Look},
+    details::{CornerData, Details, Look},
     lights::Entry,
     scene::{Light, Object, Surface},
     trace::automatic_light,
@@ -31,9 +31,46 @@ pub type Row = [u32; 4];
 /// "None" where an index or a light's link is expected.
 pub const NONE: u32 = u32::MAX;
 
+/// Which tables are those packed before, and left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Same {
+    pub nodes: bool,
+    pub triangles: bool,
+    pub normals: bool,
+    /// The objects, the details and the pictures.
+    pub looks: bool,
+    /// Of the details only the last [`Packed::corner_rows`].
+    pub corners: bool,
+}
+
+/// What the tables of a [`Packed`] were made from: enough to tell which of them
+/// the next one would make again, but none of them.
+#[derive(Clone, Debug, Default)]
+pub struct Origin {
+    /// The numbers of the scene and of its shape.
+    scene: u64,
+    shape: u64,
+    /// A flag per object, as its triangles have them.
+    flags: Vec<u32>,
+    /// The chance of each triangle to be chosen as a light (none are: empty).
+    chances: Vec<f32>,
+    /// The details hold the way of a moving camera.
+    way: bool,
+    /// The row of `details` with what surrounds the scene.
+    around: u32,
+    /// What corners have for layers: its number, and which of it is packed.
+    corners: u64,
+    corner_data: Vec<CornerData>,
+    moving: bool,
+    scattering: bool,
+    stack: u32,
+}
+
 /// A scene, a camera and a render's settings as plain numbers.
 #[derive(Clone, Debug, Default)]
 pub struct Packed {
+    /// The tables that are left out.
+    pub same: Same,
     /// What every path reads: [`GLOBAL_ROWS`] rows.
     pub globals: [Row; GLOBAL_ROWS],
     /// Pairs of the hierarchy's boxes, 4 rows each: per child its lowest
@@ -62,6 +99,8 @@ pub struct Packed {
     /// Layers, their materials and what corners have for them; what surrounds
     /// the scene; where a moving camera goes: found by row numbers.
     pub details: Vec<Row>,
+    /// How many of its last rows are what corners have.
+    pub corner_rows: usize,
     /// The pictures the materials and the surround read. Their texels follow
     /// each other in one table of 32-bit words.
     pub pictures: Vec<Arc<Picture>>,
@@ -126,51 +165,119 @@ impl RenderScene {
     /// The scene seen through `camera` with `options`, as plain numbers.
     #[must_use]
     pub fn packed(&self, camera: &RenderCamera, options: &RenderOptions) -> Packed {
-        let mut packed = Packed::default();
-        let mut flags = Vec::new();
-        let mut details = Details::default();
-        for (object, triangles) in self.objects() {
-            let look = details.look(self, object, &triangles);
-            packed.objects.extend(pack_object(&look, object, triangles.start));
-            flags.push(look.flags);
-        }
-        let around = self.environment().map_or(NONE, |around| around.pack(&mut details));
-        let way = pack_way(camera, &mut details);
-        packed.scattering = details.scattering;
-        packed.details = details.rows;
-        packed.pictures = details.pictures;
-        self.pack_triangles(&mut packed, &flags, options);
-        self.pack_lights(&mut packed, camera, options);
-        packed.globals = self.pack_globals(&packed, camera, options, around, way);
-        packed
+        self.packed_after(camera, options, None).0
     }
 
-    fn pack_triangles(&self, packed: &mut Packed, flags: &[u32], options: &RenderOptions) {
+    /// Like [`Self::packed`], leaving out the tables that would be the same as
+    /// those made from `earlier` ([`Packed::same`] says which), and what the
+    /// tables are made from now.
+    #[must_use]
+    pub fn packed_after(
+        &self,
+        camera: &RenderCamera,
+        options: &RenderOptions,
+        earlier: Option<&Origin>,
+    ) -> (Packed, Origin) {
+        let mut packed = Packed::default();
         let table = self.light_table(options.emissive_lights);
-        let bvh = self.bvh();
-        let mut place_of = vec![NONE; self.triangle_count()];
-        for (place, &face) in bvh.leaf_faces().iter().enumerate() {
-            let Some((corners, normals, object)) = usize::try_from(face).ok().and_then(|f| self.still_triangle(f))
+        let mut origin = Origin {
+            scene: self.id(),
+            shape: self.shape_id(),
+            corners: self.corners_id(),
+            chances: table.triangle_chances().to_vec(),
+            way: camera.end.is_some(),
+            ..Origin::default()
+        };
+        // Where what surrounds the scene and the camera's way are found: the
+        // first is as before if the details are.
+        let same_scene = earlier.filter(|e| e.scene == origin.scene && !e.way && !origin.way);
+        let (around, way) = if let Some(earlier) = same_scene {
+            packed.same.looks = true;
+            origin.flags.clone_from(&earlier.flags);
+            origin.corner_data.clone_from(&earlier.corner_data);
+            packed.scattering = earlier.scattering;
+            (earlier.around, NONE)
+        } else {
+            let mut details = Details::default();
+            for (object, triangles) in self.objects() {
+                let look = details.look(self, object, &triangles);
+                packed.objects.extend(pack_object(&look, object, triangles.start));
+                origin.flags.push(look.flags);
+            }
+            let around = self.environment().map_or(NONE, |around| around.pack(&mut details));
+            let way = pack_way(camera, &mut details);
+            let same_corners = earlier.filter(|earlier| earlier.corners == origin.corners);
+            origin.corner_data = details.finish(self, same_corners.map(|e| &e.corner_data[..]), &mut packed);
+            (around, way)
+        };
+        (origin.around, origin.scattering) = (around, packed.scattering);
+        let same_shape = earlier.filter(|earlier| earlier.shape == origin.shape);
+        if let Some(earlier) = same_shape {
+            packed.same.nodes = true;
+            packed.same.triangles = earlier.flags == origin.flags;
+            // Which triangles have moments depends on the flags too.
+            packed.same.normals = earlier.chances == origin.chances && (packed.same.triangles || self.moments() == 0);
+            (origin.stack, origin.moving) = (earlier.stack, earlier.moving);
+        } else {
+            (packed.nodes, origin.stack) = pack_nodes(self.bvh().nodes());
+        }
+        self.pack_triangles(&mut packed, &mut origin);
+        (packed.stack, packed.moving) = (origin.stack, origin.moving);
+        self.pack_lights(&mut packed, camera, options);
+        packed.globals = self.pack_globals(&packed, camera, options, around, way);
+        (packed, origin)
+    }
+
+    /// The triangles and their normals, each unless they are as before.
+    fn pack_triangles(&self, packed: &mut Packed, origin: &mut Origin) {
+        let Same { triangles, normals, .. } = packed.same;
+        if triangles && normals {
+            return;
+        }
+        let faces = self.bvh().leaf_faces();
+        if !triangles {
+            packed.triangles.reserve(faces.len() * 3);
+        }
+        if !normals {
+            packed.normals.reserve(faces.len() * 3);
+        }
+        for &face in faces {
+            let Some((corners, turned, object)) = usize::try_from(face).ok().and_then(|f| self.still_triangle(f))
             else {
                 continue;
             };
-            let index = usize::try_from(face).unwrap_or(usize::MAX);
-            if let Some(slot) = place_of.get_mut(index) {
-                *slot = count(place);
+            if !triangles {
+                let flag = usize::try_from(object).ok().and_then(|o| origin.flags.get(o));
+                let words = [face, object, flag.copied().unwrap_or(0)];
+                let rows = corners.iter().zip(words).map(|(&corner, word)| row(corner, word));
+                packed.triangles.extend(rows);
             }
-            let flag = usize::try_from(object)
-                .ok()
-                .and_then(|o| flags.get(o))
-                .copied()
-                .unwrap_or(0);
-            packed.triangles.push(row(corners[0], face));
-            packed.triangles.push(row(corners[1], object));
-            packed.triangles.push(row(corners[2], flag));
-            packed.normals.push(row_f(normals[0], table.triangle_chance(index)));
-            packed.normals.push(row(normals[1], 0));
-            packed.normals.push(row(normals[2], 0));
+            if !normals {
+                let index = usize::try_from(face).unwrap_or(usize::MAX);
+                let chance = origin.chances.get(index).copied().unwrap_or(0.0);
+                let words = [chance.to_bits(), 0, 0];
+                let rows = turned.iter().zip(words).map(|(&normal, word)| row(normal, word));
+                packed.normals.extend(rows);
+            }
         }
-        self.pack_moments(packed);
+        if self.moments() > 0 {
+            origin.moving = self.pack_moments(packed, &origin.flags);
+        }
+    }
+
+    /// Where each triangle that is chosen as a light lies among the packed ones,
+    /// by its number in the scene.
+    fn pack_entries(&self, packed: &mut Packed, options: &RenderOptions) {
+        let table = self.light_table(options.emissive_lights);
+        let mut place_of = Vec::new();
+        if !table.triangle_chances().is_empty() {
+            place_of = vec![NONE; self.triangle_count()];
+            for (place, &face) in self.bvh().leaf_faces().iter().enumerate() {
+                if let Some(slot) = usize::try_from(face).ok().and_then(|face| place_of.get_mut(face)) {
+                    *slot = count(place);
+                }
+            }
+        }
         for (entry, cumulative) in table.entries() {
             let (kind, index) = match entry {
                 Entry::Triangle(t) => (
@@ -185,37 +292,46 @@ impl RenderScene {
             };
             packed.entries.push([cumulative.to_bits(), kind, index, 0]);
         }
-        (packed.nodes, packed.stack) = pack_nodes(bvh.nodes());
     }
 
-    /// Adds where the triangles that move are at each moment. One that is
-    /// nowhere there stays out.
-    fn pack_moments(&self, packed: &mut Packed) {
-        if !self.is_moving() {
-            return;
-        }
-        for place in 0..packed.triangles.len() / 3 {
-            let [first, _, last] = [0, 1, 2].map(|i| packed.triangles[place * 3 + i][3]);
-            if last == 0 {
+    /// Adds where the triangles that move are at each moment, and says whether
+    /// any does. One that is nowhere there stays out.
+    fn pack_moments(&self, packed: &mut Packed, flags: &[u32]) -> bool {
+        let Same { triangles, normals, .. } = packed.same;
+        let faces = self.bvh().leaf_faces();
+        let mut next = faces.len();
+        for (place, &face) in faces.iter().enumerate() {
+            let face = usize::try_from(face).unwrap_or(usize::MAX);
+            let object = self.object_of(face);
+            let flag = object.and_then(|object| flags.get(object)).copied().unwrap_or(0);
+            if flag == 0 {
                 continue;
             }
-            let moments = self.moving_triangle(usize::try_from(first).unwrap_or(usize::MAX));
+            let moments = self.moving_triangle(face);
             if moments.is_empty() {
                 continue;
             }
             // Beyond what the bits can count, the table is too large for any
             // card, and the renderer says so.
-            let start = count(packed.triangles.len() / 3).min(u32::MAX >> MOMENTS);
-            packed.triangles[place * 3 + 2][3] = last | (start << MOMENTS);
-            for [corners, normals] in moments {
-                packed.triangles.extend(corners.map(|p| row(p, 0)));
-                packed.normals.extend(normals.map(|n| row(n, 0)));
+            let start = count(next).min(u32::MAX >> MOMENTS);
+            next += moments.len();
+            if !triangles && let Some(last) = packed.triangles.get_mut(place * 3 + 2) {
+                last[3] = flag | (start << MOMENTS);
             }
-            packed.moving = true;
+            for [corners, turned] in moments {
+                if !triangles {
+                    packed.triangles.extend(corners.map(|p| row(p, 0)));
+                }
+                if !normals {
+                    packed.normals.extend(turned.map(|n| row(n, 0)));
+                }
+            }
         }
+        next > faces.len()
     }
 
     fn pack_lights(&self, packed: &mut Packed, camera: &RenderCamera, options: &RenderOptions) {
+        self.pack_entries(packed, options);
         let automatic = [automatic_light(camera)];
         let lights = if self.lights().is_empty() && options.auto_light && self.environment().is_none() {
             &automatic[..]

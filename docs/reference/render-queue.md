@@ -124,6 +124,11 @@ change.
 - Adaptive sampling and the denoiser (Final and Render View) apply as their
   settings say; the view's progress line shows samples and time since the
   last restart.
+- **Since 21.6** the graphics card renders it, what a change left as it was is
+  kept, and the quarter-size picture comes only where a whole sample would take
+  longer than 100 ms ([`render-gpu.md`](render-gpu.md#the-render-view-216)). A
+  change no longer cancels the first picture of a start: it is finished, so a
+  drag shows pictures all the way.
 
 ## Grid4D mapping
 
@@ -135,7 +140,7 @@ change.
 | `RenderSettings::{region, region_final}` (`RenderRegion`) | `grid4d-scene` (`render.rs`) |
 | Rendering a pixel rectangle | `grid4d-raytrace` (`RenderOptions::region`; `Progressive` samples only inside; inside pixels are exactly those of a whole render) |
 | Region drawing and handles | `ui/panels/viewport/render_region.rs` (`EditorState::drawing_region`; `EditorCommand::{DrawRenderRegion, ClearRenderRegion}`) |
-| Interactive restarts, the kept picture, the scene rebuilt on the worker, camera-only restarts | `grid4d-ui` (`rendering.rs`: the view job keeps its `RenderScene`), `ViewKey` split into camera and scene parts |
+| Interactive restarts, the kept picture, the scene rebuilt on the worker, camera-only restarts | `grid4d-ui` (`render_view.rs`: the worker keeps its `RenderScene`), `ViewKey` split into camera and scene parts |
 
 As built (16.8b), our choices: jobs are reordered with Up and Down
 buttons (no dragging) and files are added with Add Files… (not dropped on

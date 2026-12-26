@@ -11,7 +11,7 @@
 > [WGSL](https://www.w3.org/TR/WGSL/) specifications. Written in our own
 > words.
 >
-> Covers Phase **21** ([plan](../IMPLEMENTATION_PLAN.md), D28, D66 – D71).
+> Covers Phase **21** ([plan](../IMPLEMENTATION_PLAN.md), D28, D66 – D72).
 > Builds on [`render-engine.md`](render-engine.md) and
 > [`render-sampling.md`](render-sampling.md).
 
@@ -31,8 +31,9 @@ picture everywhere, so it stores nothing about it. A change counts from the
 next render on. Under it the preferences name the card once one was looked
 for, or say why there is none.
 
-It holds for final renders: Render to Picture Viewer and the Render Queue.
-The Render View stays with the processor until 21.6.
+It holds for Render to Picture Viewer, the Render Queue and, since 21.6, the
+Render View. A Render View that shows follows a changed setting with the next
+change of the scene or the view.
 
 ## What the user sees
 
@@ -43,6 +44,8 @@ The Render View stays with the processor until 21.6.
   card is looked for and tried, the first time in a session.
 - A card that is not used because it failed its trial, or that failed during a
   render, is told once in a message. The render goes on.
+- The Render View says nothing while a card gets ready: the processor renders
+  until then (see *The Render View* below).
 
 ## The same picture
 
@@ -203,11 +206,63 @@ exactly what the processor adds up, for all of them:
 - **Without passes nothing changes**: a shader of its own gathers them, so
   renders without passes do not pay for the question.
 
+## The Render View (21.6)
+
+[`render-view.md`](render-view.md) and
+[`render-queue.md`](render-queue.md#the-interactive-render-view-169) say what it
+does: it renders the active view in its place and starts again with every
+change. On the card it is meant for looking at materials and lights while they
+are changed, so what counts is the time from a change to the first picture.
+Wanted: 100 ms at 1280 × 720.
+
+- **A change costs what changed.** What is made from the objects' shapes and
+  places (their triangles in the world, the hierarchy over them) is kept from
+  one start to the next, in memory and on the card:
+
+  | What changed | What is made again |
+  |--------------|--------------------|
+  | The view's camera | nothing: a few numbers are copied |
+  | A material's values, a light, the Sky, the colour of an object | materials, lights and what surrounds the scene |
+  | A material's picture, its projection, vertex colours | the same, and the corners' coordinates |
+  | An object's shape or place, a clone, displacement | everything |
+
+  Whether something is the same is asked of what it is made from (which mesh,
+  where, with which smoothing and displacement), never guessed from what the
+  user did.
+- **The processor gains too:** it keeps the same things. So do the frames of an
+  animation in which only the camera, the lights or the materials change.
+- **The first picture** of a start is the whole view at one sample if that is
+  known to take less than 100 ms, else a quarter of its size, shown blocky as
+  before. How long a sample takes is learnt from every start, from small
+  pictures too. The first picture is always finished, even if the next change is
+  already there, so the picture follows a drag instead of waiting for its end.
+- **Short dispatches** of about 15 ms: a change does not wait long for the work
+  before it. Final renders keep their 60 ms.
+- **While the card is not ready** (looked for and tried the first time in a
+  session, or a shader for something new is being built, 1 – 3 seconds) the
+  processor renders, and the card takes over when it is. Its pictures are the
+  same, so nobody sees more than the noise going away faster. It shows its
+  first picture once it has as many samples as the one already there. The
+  processor pauses between its passes meanwhile: at full tilt it would hold up
+  the building of the shader.
+- **Giving the memory back:** ten seconds after the last sample the scene leaves
+  the card. The next change copies it again.
+- **Together with a final render** both use the card in turns. A final render
+  that finds too little room goes to the processor as always.
+- **Failing on the way:** as in a final render, the processor takes over, here
+  with the next start of the Render View on the card again, twice at most.
+
+**No rasterised preview** (D72). The outline of version 1.7 had one: the
+surroundings mirrored in the viewport's own drawing. It was to be built only if
+the Render View stayed too slow for looking at materials. Measured: a whole
+picture comes 16 – 79 ms after a change
+([measurements](../performance.md#the-render-view-step-216)), so it is not built.
+
 ## Behaviour of a render
 
-- Work is handed over in short dispatches of about 60 ms, so the desktop
-  stays responsive and Windows does not reset the card (its limit is 2
-  seconds). How much fits is learnt as the render goes: up to 16 samples per
+- Work is handed over in short dispatches of about 60 ms (15 in the Render
+  View), so the desktop stays responsive and Windows does not reset the card
+  (its limit is 2 seconds). How much fits is learnt as the render goes: up to 16 samples per
   pixel at once, over as many pixels as there is time for.
 - **Every dispatch gets pixels from all over the picture** (21.4), in pieces of
   4 096 neighbours. From top to bottom, a dispatch over empty sky would be
@@ -260,6 +315,15 @@ makes the `Image`, its passes and the denoiser's data.
 - **One shader** follows a path from the camera to its end. Beginning the
   next sample inside the same loop was measured and is no faster. Splitting
   the work into queues by kind (a wavefront) is not done: see D68.
+- **From one start to the next** (21.6): the built scene shares its triangles,
+  their hierarchy and the corners' data with the one before when they are made
+  from the same (`shape.rs`). Packing says which tables the card already has, and
+  the next frame takes over those buffers. The corners' rows lie at the end of
+  `details`, so new materials are copied in front of them and the corners' rows
+  move on the card itself.
+- **The Render View's worker** (`ui/src/render_view.rs`) owns the device. While a
+  frame is got ready, a thread of its own has it, so a shader being built holds up
+  nothing.
 - **Hardware ray tracing** is not used: wgpu marks it experimental and asks
   for `unsafe`, which this project does not allow (D67).
 
@@ -319,6 +383,14 @@ makes the `Image`, its passes and the denoiser's data.
   processor: one that fails its trial, one that fails on the way (the pictures
   are the processor's, the progress adds up), a scene too large for the card,
   every pass from the card, a machine without a card.
+- `crates/raytrace/src/shape.rs`: only what a change touches is made again.
+  `same_picture.rs` makes nine changes one after another on the card, each
+  against a frame made from nothing, and counts the bytes copied.
+- `crates/ui/src/render_view.rs`, with a played card: the processor renders until
+  the card is ready, a card that comes late or fails, every start shows a
+  picture and the newest change wins, a change during a start, the card's memory
+  given back, a new picture for a Displace deformer. Ignored: the same changes on a
+  real card, and how soon they are seen.
 - `crates/ui/tests/interface.rs`: Render With in the preferences, and the
   Picture Viewer's line.
 - `cargo run --release -p grid4d-raytrace-gpu --example compare` times both

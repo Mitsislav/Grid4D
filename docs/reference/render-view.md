@@ -46,7 +46,10 @@ window or writing a file: render the active view, look, carry on editing.
 | `EditorCommand::RenderView`, Ctrl+R, Esc, Render menu, toolbar | `grid4d-ui` |
 
 Deliberate differences: no Render Region (Alt+R) and no interactive
-re-rendering while editing (the picture goes away instead).
+re-rendering while editing (the picture goes away instead). Both came later:
+[`render-queue.md`](render-queue.md) (16.8, 16.9). Since 21.6 the graphics card
+renders the Render View too
+([`render-gpu.md`](render-gpu.md#the-render-view-216)).
 
 ## Acceptance criteria
 

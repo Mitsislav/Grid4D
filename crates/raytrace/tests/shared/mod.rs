@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::Vec3;
 use grid4d_eval::EvaluatedScene;
-use grid4d_raytrace::{Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels, Texturing};
+use grid4d_raytrace::{Kept, Picture, Pictures, RenderCamera, RenderOptions, RenderScene, Texels, Texturing};
 use grid4d_scene::{
     Channel, Document, LightDetails, LightShadow, LightType, Material, MaterialTag, Node, ObjectKind, Projection, Sky,
     Tag, Texture, TextureId, TextureSlot, Transform,
@@ -162,6 +162,15 @@ pub fn textured_scene() -> (Document, Pictures) {
 
 /// [`textured_scene`] as its reference picture shows it.
 pub fn textured_view(doc: &Document, pictures: &Pictures) -> (RenderScene, RenderCamera, RenderOptions) {
+    textured_view_after(doc, pictures, None)
+}
+
+/// The same, taking over what it can from an earlier scene.
+pub fn textured_view_after(
+    doc: &Document,
+    pictures: &Pictures,
+    kept: Option<Kept>,
+) -> (RenderScene, RenderCamera, RenderOptions) {
     let mut evaluated = EvaluatedScene::for_render();
     evaluated.update(&doc.scene);
     let camera = RenderCamera::framing(Vec3::new(-180.0, 0.0, -60.0), Vec3::new(200.0, 120.0, 60.0), 0.7);
@@ -186,7 +195,8 @@ pub fn textured_view(doc: &Document, pictures: &Pictures) -> (RenderScene, Rende
         cameras: &[],
         displacement_budget: 20_000_000,
     };
-    (RenderScene::textured(&evaluated, &texturing), camera, options)
+    let scene = RenderScene::textured_after(&evaluated, &texturing, kept);
+    (scene, camera, options)
 }
 
 /// A brick pavement whose height picture displaces it (bricks up, mortar

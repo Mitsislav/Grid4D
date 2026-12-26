@@ -3284,8 +3284,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Συγκόλληση: επιλέξτε σημεία, μετά κλικ σε ένα από αυτά (ή οπουδήποτε αλλού για το κέντρο τους)",
     ),
     (
-        "What final renders use. Automatic: the graphics card when it can render the scene, else the processor. The picture is the same",
-        "Με τι γίνονται οι τελικές αποδόσεις. Αυτόματη: με την κάρτα γραφικών όταν μπορεί να αποδώσει τη σκηνή, αλλιώς με τον επεξεργαστή. Η εικόνα είναι η ίδια",
+        "What renders the final pictures and the Render View. Automatic: the graphics card when it can render the scene, else the processor. The picture is the same",
+        "Με τι αποδίδονται οι τελικές εικόνες και η Προβολή απόδοσης. Αυτόματη: με την κάρτα γραφικών όταν μπορεί να αποδώσει τη σκηνή, αλλιώς με τον επεξεργαστή. Η εικόνα είναι η ίδια",
     ),
     (
         "Where it works: its Fields tab (empty: everywhere)",

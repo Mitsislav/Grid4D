@@ -152,4 +152,4 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 20.4 | [Along Path tag](tag-along-path.md) | implemented 2026-12-22 |
 | 20.5 | [Sound](animation-sound.md) | implemented 2026-12-22 |
 | 20.7 | [Starter scenes and render presets](app-starter-scenes.md) | implemented 2026-12-23 |
-| 21.1 – 21.6 | [Rendering on the graphics card](render-gpu.md) | prototype 2026-12-24 (21.1); in the program 2026-12-25 (21.2); materials 2026-12-25 (21.3); surroundings, lens and shutter 2026-12-25 (21.4); subsurface scattering and all passes 2026-12-25 (21.5) |
+| 21.1 – 21.6 | [Rendering on the graphics card](render-gpu.md) | prototype 2026-12-24 (21.1); in the program 2026-12-25 (21.2); materials 2026-12-25 (21.3); surroundings, lens and shutter 2026-12-25 (21.4); subsurface scattering and all passes 2026-12-25 (21.5); the Render View 2026-12-26 (21.6) |

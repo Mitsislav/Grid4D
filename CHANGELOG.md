@@ -9,12 +9,15 @@ may grow in a minor version and change only in a major one.
 
 ### Added
 
-- Final renders use the graphics card when there is one that can, often
-  several times sooner than the processor, with the same picture. Every scene
-  renders there, with all materials, lights and render passes, unless it is too
-  large for the card's memory. Preferences ▸ Render ▸ Render With chooses:
-  Automatic, Graphics Card or Processor. The Picture Viewer names what rendered
-  each picture.
+- Final renders and the Render View use the graphics card when there is one
+  that can, often several times sooner than the processor, with the same
+  picture. Every scene renders there, with all materials, lights and render
+  passes, unless it is too large for the card's memory. Preferences ▸ Render ▸
+  Render With chooses: Automatic, Graphics Card or Processor. The Picture Viewer
+  names what rendered each picture.
+- The Render View prepares only what a change touches, on the card and on the
+  processor alike, and shows a picture for every step while you drag, instead
+  of when you pause.
 
 ### Fixed
 
@@ -27,6 +30,12 @@ may grow in a minor version and change only in a major one.
   its size at the frame.
 - The Picture Viewer's window no longer grows by itself when the line at its
   bottom needs a second row, as with a long file name.
+- The Render View follows a new or changed picture of a Displace deformer, a
+  Picture field or a Picture effector. It kept showing the one it had started
+  with.
+- A change made while the Render View was still preparing a scene is followed
+  at once, no longer after the last sample of the old one.
+- The time shown in the Render View stops with its last sample.
 
 ## [1.6.0] - 2026-12-23
 

@@ -28,6 +28,7 @@ pub mod proof;
 mod sample;
 mod scene;
 mod shade;
+mod shape;
 mod subsurface;
 mod trace;
 
@@ -37,4 +38,5 @@ pub use image::Image;
 pub use passes::{PassLayer, PassSums};
 pub use picture::{Picture, Pictures, Texels};
 pub use scene::{RenderScene, Texturing};
+pub use shape::Kept;
 pub use trace::{Adaptive, Progressive, RenderControl, RenderOptions, render};

@@ -2299,7 +2299,8 @@ processor does, and the picture is the same.
 * **Looking at materials** while working: the interactive Render View on the
   card. The outline's rasterised preview (reflections of the surroundings in
   the viewport) is built only if the Render View stays too slow for it: its
-  first picture should come within 100 ms of a change at 1280 × 720.
+  first picture should come within 100 ms of a change at 1280 × 720. It does
+  (D72), so there is none.
 * **Rules kept**: specs first; no `unsafe`; Greek for every text; the
   viewport's frame stays allocation-free, and the window never waits for a
   render.
@@ -2504,6 +2505,7 @@ parser (`cargo fuzz`, nightly: short on push, long weekly), `cargo bench
 | D69 | Which interface | Vulkan or Metal first, DirectX 12 only without them (its shader compiler takes 15 – 50 s), never a card played by software | Phase 21 |
 | D70 | The card proves itself | A small scene rendered by both devices before the first use with a driver; one that differs is not used | Phase 21 |
 | D71 | Render With | A preference of the machine (Automatic, Graphics Card, Processor), not document data | Phase 21 |
+| D72 | No rasterised preview | Looking at materials while working is the Render View's task. Measured in 21.6: a whole picture 16 – 79 ms after a change at 1280 × 720, against the 100 ms wanted. Mirroring the surroundings in the viewport would be a second look to keep in step with the first | Phase 21 |
 | R5 | Scope against capacity | The suites Grid4D is compared with have large teams. Ship one phase per minor release in the order above; a phase may be cut, never the rules (undo, tests, docs, the frame budget) | ongoing |
 | R6 | Robust mesh booleans | Coplanar and degenerate cases break naive booleans; Phase 17 starts with a spike on exact predicates and a fuzzed test corpus before any interface. 17.2: the plane-based method passes the corpus, property tests and a fuzz target; its speed is 17.3's work (the product shell 29 – 38 ms against a target of 8 ms) | Phase 17 |
 | R7 | GPU compute portability | Shader behaviour differs between Vulkan, Metal and DX12; CI renders the reference scenes on every backend it has and compares with the CPU tracer | Phase 21 |
@@ -2596,5 +2598,8 @@ rendered a trial scene right, and go on with the processor if it fails. Step
 vertex colours. Step 21.4 (2026-12-25) added the surroundings and the camera:
 Sky, Environment, depth of field and motion blur. Step 21.5 (2026-12-25) added
 the rest: subsurface scattering, all render passes, light groups and IDs, so
-every scene that fits renders on the card. **Next action:** 21.6, the Render
-View on the card.
+every scene that fits renders on the card. Step 21.6 (2026-12-26) brought the
+Render View there: a change costs only what it touches, and the first picture
+comes well within the 100 ms wanted, so the rasterised preview is not built
+(D72). **Next action:** 21.7, the chapter in the manual, an acceptance test, the
+budget measured again and release 1.7.

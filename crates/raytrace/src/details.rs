@@ -12,17 +12,18 @@
 //! | Per triangle | 2, 3, 3 | the corners' coordinates (two to a row), tangents, colours |
 //!
 //! What surrounds the scene ([`crate::environment`]) and the way of a camera
-//! that moves ([`crate::pack`]) lie in the same table.
+//! that moves ([`crate::pack`]) lie in the same table. What the corners have
+//! lies behind all of it: a changed material leaves it as it was.
 
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
-use glam::{Affine2, Vec2};
+use glam::{Affine2, Vec2, Vec4};
 use grid4d_scene::Channel;
 
 use crate::{
     CameraProjection, Picture, RenderCamera, RenderScene, Texels,
     channels::Channels,
-    pack::{NONE, OPAQUE, PARTLY, Row, SOLID, count, row, row_f, surface_rows},
+    pack::{NONE, OPAQUE, PARTLY, Packed, Row, SOLID, count, row, row_f, surface_rows},
     scene::{Coords, Layer, Object, Surface},
 };
 
@@ -53,10 +54,52 @@ pub(crate) struct Look {
     pub layers: (u32, u32),
 }
 
+/// Something triangles' corners have for a layer: where it starts among the
+/// scene's of its kind, and for how many triangles it goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CornerData {
+    Coordinates(usize, usize),
+    Tangents(usize, usize),
+    Colours(usize, usize),
+}
+
+impl CornerData {
+    /// How many rows it takes.
+    const fn rows(self) -> usize {
+        match self {
+            Self::Coordinates(_, triangles) => triangles * 2,
+            Self::Tangents(_, triangles) | Self::Colours(_, triangles) => triangles * 3,
+        }
+    }
+
+    fn pack(self, scene: &RenderScene, rows: &mut Vec<Row>) {
+        let (uvs, tangents, colours) = scene.corner_tables();
+        let (Self::Coordinates(start, triangles) | Self::Tangents(start, triangles) | Self::Colours(start, triangles)) =
+            self;
+        let corners = start..start + triangles * 3;
+        let words = |v: &Vec4| v.to_array().map(f32::to_bits);
+        match self {
+            Self::Coordinates(..) => {
+                let triples = uvs.get(corners).unwrap_or(&[]).as_chunks::<3>().0;
+                rows.extend(triples.iter().flat_map(|&[a, b, c]| [pair(a, b), pair(c, Vec2::ZERO)]));
+            }
+            Self::Tangents(..) => rows.extend(tangents.get(corners).unwrap_or(&[]).iter().map(words)),
+            Self::Colours(..) => rows.extend(colours.get(corners).unwrap_or(&[]).iter().map(words)),
+        }
+    }
+}
+
 /// The table, as it grows object by object.
 #[derive(Default)]
 pub(crate) struct Details {
     pub rows: Vec<Row>,
+    /// What lies behind the rows in the end, in order.
+    corners: Vec<CornerData>,
+    /// How many rows that is.
+    corner_rows: usize,
+    /// The rows of layers: until the end their first corners are counted from
+    /// where those start.
+    layers: Vec<usize>,
     /// Light is scattered inside some material.
     pub scattering: bool,
     /// The pictures read, each once, in the order they lie in their table.
@@ -146,16 +189,11 @@ impl Details {
             let mut coordinates = NONE;
             let mut camera = NONE;
             let mut tangents = NONE;
-            let (uvs, turns, colours) = scene.corner_tables();
-            let corners = |start: usize| start..start + triangles.len() * 3;
             if bits != 0 {
                 match layer.coords {
                     Coords::None => {}
                     Coords::Corners(start) => {
-                        coordinates = count(self.rows.len());
-                        let triples = uvs.get(corners(start)).unwrap_or(&[]).as_chunks::<3>().0;
-                        self.rows
-                            .extend(triples.iter().flat_map(|&[a, b, c]| [pair(a, b), pair(c, Vec2::ZERO)]));
+                        coordinates = self.corner_data(CornerData::Coordinates(start, triangles.len()));
                     }
                     Coords::Camera(from, transform) => camera = self.camera(&from, transform, scene.aspect()),
                 }
@@ -163,27 +201,63 @@ impl Details {
             if bits & bit(Channel::Normal) != 0
                 && let Some(start) = layer.tangents
             {
-                tangents = count(self.rows.len());
-                let corners = turns.get(corners(start)).unwrap_or(&[]);
-                self.rows.extend(corners.iter().map(|t| t.to_array().map(f32::to_bits)));
+                tangents = self.corner_data(CornerData::Tangents(start, triangles.len()));
             }
-            let tint = layer.colours.map(|start| {
-                let first = count(self.rows.len());
-                let corners = colours.get(corners(start)).unwrap_or(&[]);
-                self.rows.extend(corners.iter().map(|c| c.to_array().map(f32::to_bits)));
-                first
-            });
+            let tint = layer
+                .colours
+                .map(|start| self.corner_data(CornerData::Colours(start, triangles.len())));
             let everywhere = if last { EVERYWHERE } else { 0 };
             rows.push([material, bits | everywhere, coordinates, camera]);
             rows.push([tangents, tint.unwrap_or(NONE), 0, 0]);
         }
         let first = count(self.rows.len());
+        self.layers
+            .extend((0..seen.len()).map(|place| self.rows.len() + place * 2));
         self.rows.extend(rows);
         Look {
             surface: None,
             flags,
             layers: (first, count(seen.len())),
         }
+    }
+
+    /// Makes room for `data` behind the rows; returns its first row there.
+    fn corner_data(&mut self, data: CornerData) -> u32 {
+        let first = count(self.corner_rows);
+        self.corner_rows += data.rows();
+        self.corners.push(data);
+        first
+    }
+
+    /// The whole table is there but for what corners have: `packed` gets it,
+    /// with that behind it unless it would be the same as `earlier`. Returns
+    /// what it is.
+    pub fn finish(self, scene: &RenderScene, earlier: Option<&[CornerData]>, packed: &mut Packed) -> Vec<CornerData> {
+        let mut rows = self.rows;
+        let behind = count(rows.len());
+        for layer in self.layers {
+            for (row, word) in [(layer, 2), (layer + 1, 0), (layer + 1, 1)] {
+                if let Some(first) = rows
+                    .get_mut(row)
+                    .map(|row| &mut row[word])
+                    .filter(|first| **first != NONE)
+                {
+                    *first = first.saturating_add(behind);
+                }
+            }
+        }
+        packed.same.corners = earlier.is_some_and(|earlier| earlier == self.corners);
+        if !packed.same.corners {
+            rows.reserve(self.corner_rows);
+            for data in &self.corners {
+                data.pack(scene, &mut rows);
+            }
+        }
+        packed.details = rows;
+        packed.corner_rows = self.corner_rows;
+        packed.pictures = self.pictures;
+        packed.scattering = self.scattering;
+        self.corners
     }
 
     /// The row of the material at `place` in the scene, reading the pictures
@@ -447,7 +521,10 @@ mod tests {
         // A word for each of the first one's 6 texels.
         assert_eq!(slot(Channel::Metallic)[0], 6);
         // 12 triangles' coordinates, two rows each.
-        assert_eq!(usize::try_from(packed.details[first][2]).unwrap() + 24, first);
+        assert_eq!(
+            usize::try_from(packed.details[first][2]).unwrap() + 24,
+            packed.details.len()
+        );
     }
 
     #[test]

@@ -370,6 +370,11 @@ impl LightTable {
         self.triangle_chance.get(triangle).copied().unwrap_or(0.0)
     }
 
+    /// [`Self::triangle_chance`] of every triangle; empty when none is in it.
+    pub(crate) fn triangle_chances(&self) -> &[f32] {
+        &self.triangle_chance
+    }
+
     pub(crate) fn area_chance(&self, area: usize) -> f32 {
         self.area_chance.get(area).copied().unwrap_or(0.0)
     }

@@ -3983,12 +3983,17 @@ mod tests {
         h.render_view();
         let builds = |h: &Harness| h.editor.renders.view_render().unwrap().picture.builds;
         assert_eq!(builds(&h), 1);
-        // Idle frames and selecting change nothing: no new run.
+        // Idle frames and selecting change nothing: no new run, and the time it
+        // took stands still.
+        let took = h.editor.renders.view_render().unwrap().picture.elapsed;
+        std::thread::sleep(std::time::Duration::from_millis(5));
         h.editor.selection.clear();
         for _ in 0..3 {
             h.frame(Vec::new());
         }
-        assert!(!h.editor.renders.view_render().unwrap().is_rendering());
+        let view = h.editor.renders.view_render().unwrap();
+        assert!(!view.is_rendering());
+        assert_eq!(view.picture.elapsed, took);
 
         // Moving the camera: the same scene through the new camera, the old
         // picture shown until the first pass is in.
