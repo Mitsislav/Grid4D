@@ -81,6 +81,17 @@ impl Fresh {
 /// hidden flags carried across, the new parts selected as `fresh` says. `None` if
 /// the mesh did not change.
 pub(crate) fn rebuilt_data(data: &NodeData, rebuilt: Rebuilt, fresh: Fresh) -> Option<NodeData> {
+    rebuilt_across(data, rebuilt, fresh, None)
+}
+
+/// [`rebuilt_data`] of a mesh mirrored across a plane (a point of it, its
+/// normal): what was copied is moved by the joints of the other side.
+fn rebuilt_across(
+    data: &NodeData,
+    rebuilt: Rebuilt,
+    fresh: Fresh,
+    across: Option<(glam::Vec3, glam::Vec3)>,
+) -> Option<NodeData> {
     let ObjectKind::Polygon { mesh, components } = &data.kind else {
         return None;
     };
@@ -122,10 +133,15 @@ pub(crate) fn rebuilt_data(data: &NodeData, rebuilt: Rebuilt, fresh: Fresh) -> O
         }
         Fresh::EdgesSelected | Fresh::Unselected => {}
     }
+    let before = data;
     let mut data = data.clone();
     crate::binding::carry(&mut data.tags, &rebuilt.mesh, |p| {
         crate::binding::origin_in(&rebuilt.point_origin, p)
     });
+    if !rebuilt.copies.is_empty() {
+        let size = grid4d_geom::skin_paint::size_of(mesh.mesh().points());
+        crate::joint_weights::copied(&mut data.tags, &before.tags, &rebuilt, across, size);
+    }
     // Stored Vertex Maps follow their points (a new point: 0).
     for tag in &mut data.tags {
         if let grid4d_scene::Tag::VertexColour(layer) = tag {
@@ -400,7 +416,7 @@ pub(crate) fn apply(
             } else {
                 Fresh::Unselected
             };
-            return rebuilt_data(data, rebuilt, fresh);
+            return rebuilt_across(data, rebuilt, fresh, Some((origin, normal)));
         }
         (Tool::Array, _) => {
             let faces = polygons_in_scope(state, component);

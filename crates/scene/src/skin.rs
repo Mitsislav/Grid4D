@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use glam::Mat4;
-use grid4d_geom::{chunked::Chunked, skin::Table};
+use glam::{Mat4, Vec3};
+use grid4d_geom::{chunked::Chunked, skin::Table, skin_paint::Shares};
 
 use crate::NodeId;
 
@@ -18,6 +18,8 @@ pub struct Influence {
     pub bind: Mat4,
     /// Its weight by point (0 – 1; missing ones are 0).
     pub weights: Chunked<f32>,
+    /// Painting and the commands for weights leave its own alone.
+    pub locked: bool,
 }
 
 impl Influence {
@@ -35,6 +37,15 @@ impl Influence {
             bind.w_axis.truncate().extend(1.0),
         );
         straight.is_finite().then_some(straight)
+    }
+
+    /// Where the object was when the mesh was bound, in the mesh's space;
+    /// `None`: it is missing.
+    #[must_use]
+    pub fn place(&self) -> Option<Vec3> {
+        self.object?;
+        let place = self.bind.inverse().w_axis.truncate();
+        place.is_finite().then_some(place)
     }
 }
 
@@ -67,6 +78,40 @@ impl Weights {
         }
     }
 
+    /// The same joints with the weights of `shares`, whose table is known
+    /// already.
+    #[must_use]
+    pub fn with_shares(&self, shares: &Shares) -> Self {
+        let influences = self.influences.iter().zip(shares.columns());
+        let influences = influences.map(|(i, weights)| Influence {
+            weights: weights.clone(),
+            ..*i
+        });
+        Self {
+            influences: influences.collect(),
+            table: Arc::clone(shares.table()).into(),
+            counts: OnceLock::new(),
+        }
+    }
+
+    /// The same weights with those joints locked that `locked` names.
+    #[must_use]
+    pub fn with_locks(&self, locked: impl Fn(usize) -> bool) -> Self {
+        let mut out = self.clone();
+        for (i, influence) in out.influences.iter_mut().enumerate() {
+            influence.locked = locked(i);
+        }
+        out
+    }
+
+    /// The weights ready to be changed, for a mesh of `points` points.
+    #[must_use]
+    pub fn shares(&self, points: usize) -> Shares {
+        let locked = self.influences.iter().enumerate().filter(|(_, i)| i.locked);
+        let columns = self.influences.iter().map(|i| i.weights.clone()).collect();
+        Shares::new(points, columns, self.table(), locked.map(|(i, _)| i).collect())
+    }
+
     #[must_use]
     pub fn influences(&self) -> &[Influence] {
         &self.influences
@@ -92,8 +137,15 @@ impl Weights {
     /// How many points `influence` carries at all.
     #[must_use]
     pub fn points_of(&self, influence: usize) -> usize {
-        let count = |i: &Influence| i.weights.iter().filter(|w| **w > 0.0).count();
-        let counts = self.counts.get_or_init(|| self.influences.iter().map(count).collect());
+        let counts = self.counts.get_or_init(|| {
+            let mut counts = vec![0; self.influences.len()];
+            for share in self.table().shares() {
+                if let Some(count) = counts.get_mut(usize::try_from(share.joint).unwrap_or(usize::MAX)) {
+                    *count += 1;
+                }
+            }
+            counts.into()
+        });
         counts.get(influence).copied().unwrap_or(0)
     }
 
@@ -138,6 +190,7 @@ mod tests {
             object: None,
             bind: Mat4::IDENTITY,
             weights: weights.into(),
+            locked: false,
         };
         let mut weights = Weights::new(vec![influence(&[1.0, 0.5, 0.0]), influence(&[0.0, 0.5])]);
         assert_eq!(weights.table().point_count(), 3);

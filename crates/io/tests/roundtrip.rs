@@ -541,6 +541,7 @@ proptest! {
                 }
                 .matrix(),
                 weights: weights[..points].into(),
+                locked: shift.x > 0.0,
             })
             .collect();
         let weights = grid4d_scene::Weights::new(influences);

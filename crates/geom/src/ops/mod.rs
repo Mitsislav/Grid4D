@@ -48,6 +48,18 @@ pub struct Rebuilt {
     pub face_origin: Vec<u32>,
     /// Edges the operation cut (point pairs of `mesh`): what "Select Cuts" selects.
     pub new_edges: Vec<[u32; 2]>,
+    /// Points that are copies or images of others (Array, Mirror).
+    pub copies: Vec<Copied>,
+}
+
+/// A point of a rebuilt mesh that stands for one of the source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Copied {
+    pub point: u32,
+    /// The point of the source mesh it is a copy of.
+    pub of: u32,
+    /// It lies on the mirror's plane: the original and its image in one.
+    pub on_plane: bool,
 }
 
 impl Rebuilt {
@@ -113,6 +125,14 @@ impl Rebuilt {
             point_origin: back(&then.point_origin, &self.point_origin),
             face_origin: back(&then.face_origin, &self.face_origin),
             new_edges: then.new_edges,
+            copies: then
+                .copies
+                .iter()
+                .filter_map(|c| {
+                    let of = self.point_origin[us(c.of)];
+                    (of != NEW).then_some(Copied { of, ..*c })
+                })
+                .collect(),
             mesh: then.mesh,
         }
     }
@@ -136,6 +156,7 @@ struct Builder<'a> {
     starts: Vec<usize>,
     origins: Vec<u32>,
     new_edges: Vec<[u32; 2]>,
+    copies: Vec<Copied>,
     /// Source points to drop even if a face still used them before.
     removed: BitSet,
 }
@@ -150,6 +171,7 @@ impl<'a> Builder<'a> {
             starts: vec![0],
             origins: Vec::with_capacity(source.face_count()),
             new_edges: Vec::new(),
+            copies: Vec::new(),
             removed: BitSet::new(),
         }
     }
@@ -157,6 +179,11 @@ impl<'a> Builder<'a> {
     fn add_point(&mut self, point: Vec3) -> u32 {
         self.points.push(point);
         u32_index(self.points.len() - 1)
+    }
+
+    /// `point` stands for the source's point `of`.
+    fn copied(&mut self, point: u32, of: u32, on_plane: bool) {
+        self.copies.push(Copied { point, of, on_plane });
     }
 
     fn position(&self, point: u32) -> Vec3 {
@@ -252,11 +279,16 @@ impl<'a> Builder<'a> {
             mesh.set_uvs(Some(self.uvs))?;
         }
         let new_edges = self.new_edges.iter().map(|&[a, b]| [map[us(a)], map[us(b)]]).collect();
+        let copies = self.copies.iter().map(|c| Copied {
+            point: map[us(c.point)],
+            ..*c
+        });
         Ok(Rebuilt {
             mesh,
             point_origin,
             face_origin: self.origins,
             new_edges,
+            copies: copies.filter(|c| c.point != NEW).collect(),
         })
     }
 }

@@ -41,6 +41,7 @@ fn tube() -> Document {
             object: Some(id),
             bind: glam::Mat4::from_translation(Vec3::Y * -along),
             weights: mesh.points().iter().map(weight).collect::<Vec<_>>().as_slice().into(),
+            locked: false,
         });
     }
     let mut bound = Node::new("Bound", ObjectKind::polygon(MeshHandle::new(mesh)));

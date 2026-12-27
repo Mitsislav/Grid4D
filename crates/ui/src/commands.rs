@@ -18,7 +18,7 @@ use grid4d_scene::{
 
 use crate::i18n::{key, tr, trf};
 use crate::{
-    EditMode, EditorState, Selection, ViewportPanel,
+    EditMode, EditorState, PaintKind, Selection, ViewportPanel,
     file::{self, FileAction, UnsavedChoice},
     theme::palette,
 };
@@ -351,6 +351,28 @@ pub enum EditorCommand {
     BakeSculpt(NodeId),
     FillVertexColours,
     FillVertexWeights,
+    /// The Paint tool's mode once at full strength for the joint it paints, on
+    /// the selected points or all. One undo step.
+    FillJointWeights,
+    /// Takes up the Paint tool for the Weights tag of this object.
+    PaintWeights(NodeId),
+    /// The joint whose weights the Paint tool paints.
+    ChooseJoint(NodeId),
+    /// Locks or frees the weights of one joint (by its place in the tag) of
+    /// this object, or of all its others. One undo step.
+    LockJoint {
+        node: NodeId,
+        joint: usize,
+        others: bool,
+    },
+    /// Opens the dialog of one of the next two.
+    OpenWeights(crate::joint_weights::Dialog),
+    /// One side of the selected meshes' weights like the other, with the
+    /// dialog's options. One undo step.
+    MirrorWeights,
+    /// Drops what is next to nothing of the selected meshes' weights, with the
+    /// dialog's options. One undo step.
+    ClearSmallWeights,
     FinishSculptBake,
     /// A Sculpt tag command on polygon object `node` (one undo step; an alert
     /// says why when it cannot be done). Bake Level to Object inserts the
@@ -1300,11 +1322,24 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 );
             }
         }
-        EditorCommand::FillVertexColours | EditorCommand::FillVertexWeights => {
-            if editor.paints_weights(doc) == matches!(command, EditorCommand::FillVertexWeights) {
+        EditorCommand::FillVertexColours | EditorCommand::FillVertexWeights | EditorCommand::FillJointWeights => {
+            let kind = match command {
+                EditorCommand::FillVertexColours => PaintKind::Colour,
+                EditorCommand::FillVertexWeights => PaintKind::Map,
+                _ => PaintKind::Joints,
+            };
+            if editor.paints(doc) == kind {
                 crate::painting::fill(doc, editor);
             }
         }
+        EditorCommand::PaintWeights(node) => crate::joint_weights::paint(doc, editor, node),
+        EditorCommand::ChooseJoint(joint) => editor.joint_paint.joint = Some(joint),
+        EditorCommand::LockJoint { node, joint, others } => {
+            crate::joint_weights::lock(doc, editor, node, joint, others);
+        }
+        EditorCommand::OpenWeights(dialog) => editor.joint_paint.dialog = Some(dialog),
+        EditorCommand::MirrorWeights => crate::joint_weights::mirror(doc, editor),
+        EditorCommand::ClearSmallWeights => crate::joint_weights::clear_small(doc, editor),
         EditorCommand::BakeSculpt(node) => editor.bake.open(doc, node),
         EditorCommand::FinishSculptBake => crate::baking::finish(doc, editor),
         EditorCommand::SculptCommand { node, op } => sculpt_command(doc, editor, node, op),

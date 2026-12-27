@@ -49,6 +49,7 @@ pub mod reduce;
 pub mod sculpt;
 pub mod selection;
 pub mod skin;
+pub mod skin_paint;
 pub mod skin_weights;
 pub mod soft;
 pub mod spacing;

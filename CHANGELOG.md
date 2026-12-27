@@ -18,6 +18,10 @@ may grow in a minor version and change only in a major one.
   side do not pull on each other. The new Skin deformer bends the mesh in one of
   two ways: Linear, as games and glTF do, or Volume, which keeps a twisted arm
   round. A bound mesh can still be modelled.
+- Weights are painted with the brush on the bent mesh, which follows while you paint:
+  Character ▸ Paint Weights. Every point keeps a total of 100 %, joints can be locked,
+  Mirror X paints both sides, and Mirror Weights and Clear Small Weights do a whole mesh
+  at once.
 - Documents are saved as version 10 of `.g4d`. Files of every earlier version
   still open; Grid4D 1.7 and older cannot open the new ones.
 

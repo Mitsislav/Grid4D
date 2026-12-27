@@ -981,6 +981,26 @@ Automatic weights for the 60 joints, found once when a mesh is bound: 0.06 – 0
 for 10 000 polygons, 0.4 s for 50 000, 2.0 – 2.3 s for 200 000. Meshes of more than
 5 000 points are done beside the window, with a bar and *Cancel*.
 
+### Painting weights (step 22.4)
+
+The same mesh of 50 000 polygons and 60 joints, bent, with the brush going round over it
+and a new stroke every second. A frame is the whole viewport: input, the dab, the weights
+put into the document, the mesh bent and drawn, waited for on the card. Measured on
+2026-12-27, twice, with another 3D program keeping the card over 80 % busy.
+
+| Painting | Mean | Slowest | Pressing | Letting go |
+|----------|------|---------|----------|------------|
+| One joint shown | 10.0 / 10.1 ms | 14.4 / 14.7 ms | 13.8 / 13.1 ms | 12.9 / 13.1 ms |
+| All joints shown | 11.4 / 11.6 ms | 17.0 / 19.6 ms | 13.9 / 13.4 ms | 14.9 / 14.7 ms |
+| Both sides (Mirror X) | 10.1 / 10.2 ms | 43.6 / 43.9 ms | 43.6 / 43.9 ms | 12.6 / 12.0 ms |
+
+The target was 16.7 ms. The slowest frame of *Both sides* is the first press, which finds
+the partner of every point once. It is kept until the mesh changes.
+
+```text
+cargo test --release -p grid4d-ui --test budget -- --ignored --nocapture painting_the_weights
+```
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

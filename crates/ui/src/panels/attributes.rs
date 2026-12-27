@@ -40,7 +40,7 @@ use grid4d_scene::{
 
 use crate::i18n::{key, tr, trf};
 use crate::{
-    CommandQueue, EditorCommand, EditorState, Tool,
+    CommandQueue, EditorCommand, EditorState, PaintKind, Tool,
     commands::tag_color,
     icons::{self, Icon},
     keys::Keying,
@@ -174,6 +174,7 @@ impl AttributesPanel {
                                     .find(|(node, _)| *node == id)
                                     .map(|&(_, note)| note),
                                 preview: editor.field_preview,
+                                joint: editor.joint_paint.joint,
                             };
                             self.node_ui(ui, doc, id, shown, &mut editor.commands);
                         }
@@ -397,6 +398,7 @@ impl AttributesPanel {
             keying,
             note,
             preview,
+            joint,
         } = shown;
         // Widgets edit a copy; the scene is only written (and its revision only
         // bumped) when a value actually changed, so idle frames stay idle.
@@ -453,7 +455,7 @@ impl AttributesPanel {
             }
             // A Weights tag's joints and the pose of binding.
             if let Some(Tag::Weights(weights)) = data.tags.get(index) {
-                weights_page(ui, id, weights, &doc.scene, commands);
+                weights_page(ui, id, weights, &doc.scene, joint, commands);
             }
             self.finish_node_edit(ui, doc, id, &data, label, commands);
             return;
@@ -782,6 +784,8 @@ struct Shown {
     note: Option<GeneratorNote>,
     /// The effector whose field values the viewport shows.
     preview: Option<NodeId>,
+    /// The joint the Paint tool paints.
+    joint: Option<NodeId>,
 }
 
 /// The Object tab at the current frame (`keying`): the parameters as they are
@@ -1301,21 +1305,33 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
             .color(p().text_strong),
     );
     section_heading(ui, "Options");
-    let mut weights = editor.paints_weights(doc);
+    let mut paints = editor.paints(doc);
     let target = if tool == Tool::Paint {
-        let was_weights = weights;
+        let before = paints;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut weights, false, tr("Vertex Colour"));
-            ui.selectable_value(&mut weights, true, tr("Vertex Map"));
+            for kind in PaintKind::ALL {
+                ui.selectable_value(&mut paints, kind, tr(kind.label()));
+            }
         });
-        if weights != was_weights {
+        if paints != before {
             editor.tag_selection = None;
-            editor.paint_weights = weights;
+            editor.paint_kind = paints;
         }
         crate::painting::Target::find(doc, editor)
     } else {
         None
     };
+    if tool == Tool::Paint && paints == PaintKind::Joints {
+        ui.add_space(4.0);
+        if let (Some(owner), Some((weights, chosen))) =
+            (editor.selection.active(), target.as_ref().and_then(|t| t.joints()))
+        {
+            joint_list(ui, owner, weights, &doc.scene, Some(chosen), &mut editor.commands);
+        } else {
+            ui.label(RichText::new(tr("Select a mesh that is bound to joints")).color(p().text_dim));
+        }
+        ui.add_space(4.0);
+    }
     let s = &mut editor.selection_settings;
     Grid::new("grid4d.attr.tool")
         .num_columns(2)
@@ -1536,8 +1552,14 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
                 use grid4d_geom::{sculpt::Brush, soft::Falloff};
                 let mut selected = editor.sculpt.brush;
                 if editor.tool == Tool::Paint {
-                    if weights {
-                        use grid4d_geom::sculpt::WeightMode;
+                    use grid4d_geom::sculpt::WeightMode;
+                    if paints == PaintKind::Joints {
+                        choice_row(ui, "Show", &mut editor.joint_paint.show_all, &[false, true], |all| {
+                            if all { tr("All Joints") } else { tr("This Joint") }
+                        });
+                        choice_row(ui, "Mode", &mut editor.weight.mode, &WeightMode::ALL, |v| tr(v.label()));
+                        fraction_row(ui, "Weight", &mut editor.weight.weight);
+                    } else if paints == PaintKind::Map {
                         attr_label(ui, "Vertex Map", LABEL_WIDTH);
                         ui.label(target.as_ref().map_or_else(
                             || tr("Field maps are read only. Select a stored map or add one."),
@@ -1582,11 +1604,15 @@ fn tool_ui(ui: &mut Ui, doc: &Document, editor: &mut EditorState) {
                         fraction_row(ui, "Alpha", &mut editor.paint.rgba[3]);
                     }
                     ui.label("");
-                    if ui.add_enabled(target.is_some(), Button::new(tr("Fill"))).clicked() {
-                        editor.commands.push(if weights {
-                            EditorCommand::FillVertexWeights
-                        } else {
-                            EditorCommand::FillVertexColours
+                    if ui
+                        .add_enabled(target.is_some(), Button::new(tr("Fill")))
+                        .on_hover_text(tr("The selected points at once, or all when none is selected"))
+                        .clicked()
+                    {
+                        editor.commands.push(match paints {
+                            PaintKind::Colour => EditorCommand::FillVertexColours,
+                            PaintKind::Map => EditorCommand::FillVertexWeights,
+                            PaintKind::Joints => EditorCommand::FillJointWeights,
                         });
                     }
                     ui.end_row();
@@ -2063,35 +2089,109 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
     ui.label(RichText::new(tr(hint)).color(p().text_dim));
 }
 
-/// A Weights tag's joints — each with its colour and how many points it moves —
-/// and what can be done with them.
-fn weights_page(ui: &mut Ui, owner: NodeId, weights: &Weights, scene: &Scene, commands: &mut CommandQueue) {
-    ui.add_space(4.0);
-    section_heading(ui, "Joints");
+/// The joints of a Weights tag — each with its colour, how many points it moves
+/// and its lock. A click chooses the one to paint.
+fn joint_list(
+    ui: &mut Ui,
+    owner: NodeId,
+    weights: &Weights,
+    scene: &Scene,
+    chosen: Option<usize>,
+    commands: &mut CommandQueue,
+) {
     let influences = weights.influences();
     ScrollArea::vertical()
         .id_salt(("grid4d.attr.weights", owner))
         .max_height(220.0)
         .show_rows(ui, 18.0, influences.len(), |ui, rows| {
             for i in rows {
+                let influence = &influences[i];
                 ui.horizontal(|ui| {
                     ui.set_height(18.0);
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(16.0, 12.0), Sense::hover());
                     ui.painter().rect_filled(rect, 2.0, crate::theme::joint_color(i));
-                    let node = influences[i].object.and_then(|id| scene.get(id));
-                    let name = match node {
-                        Some(node) => RichText::new(&node.data.name),
-                        None => RichText::new(tr("(missing)")).color(p().warning),
-                    };
-                    ui.add(egui::Label::new(name).truncate());
+                    let joint = influence.object.and_then(|id| Some((id, scene.get(id)?)));
+                    let name = joint.map_or_else(|| tr("(missing)"), |(_, node)| node.data.name.as_str());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (rect, lock) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+                        lock.widget_info(|| {
+                            let text = trf("Lock {0}", &[&name]);
+                            egui::WidgetInfo::selected(egui::Role::CheckBox, true, influence.locked, text)
+                        });
+                        let color = if influence.locked || lock.hovered() {
+                            p().text_strong
+                        } else {
+                            p().text_dim.gamma_multiply(0.4)
+                        };
+                        icons::paint(ui.painter(), rect.shrink(1.0), Icon::Tag(TagKind::Protection), color);
+                        let lock = lock.on_hover_text(tr(
+                            "Locked: painting and the commands leave its weights alone. Ctrl+click: all the others",
+                        ));
+                        if lock.clicked() {
+                            commands.push(EditorCommand::LockJoint {
+                                node: owner,
+                                joint: i,
+                                others: ui.input(|i| i.modifiers.command),
+                            });
+                        }
                         ui.label(RichText::new(trf("{0} points", &[&weights.points_of(i)])).color(p().text_dim));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| match joint {
+                            Some((id, _)) => {
+                                let row = Button::new(name).truncate().frame_when_inactive(false);
+                                if ui.add(row.selected(chosen == Some(i))).clicked() {
+                                    commands.push(EditorCommand::ChooseJoint(id));
+                                }
+                            }
+                            None => {
+                                ui.add(egui::Label::new(RichText::new(name).color(p().warning)).truncate());
+                            }
+                        });
                     });
                 });
             }
         });
+}
+
+/// A Weights tag's joints and what can be done with them.
+fn weights_page(
+    ui: &mut Ui,
+    owner: NodeId,
+    weights: &Weights,
+    scene: &Scene,
+    joint: Option<NodeId>,
+    commands: &mut CommandQueue,
+) {
     ui.add_space(4.0);
-    let there = crate::binding::missing(scene, weights) < influences.len();
+    section_heading(ui, "Joints");
+    let chosen = crate::joint_weights::chosen(scene, weights, joint);
+    joint_list(ui, owner, weights, scene, chosen, commands);
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        use crate::joint_weights::Dialog;
+        for (label, hint, command) in [
+            (
+                key("Paint Weights"),
+                key("The Paint tool on how much each joint moves the points of the selected mesh"),
+                EditorCommand::PaintWeights(owner),
+            ),
+            (
+                key("Mirror Weights…"),
+                key("Makes one side of the selected mesh's weights like the other"),
+                EditorCommand::OpenWeights(Dialog::Mirror),
+            ),
+            (
+                key("Clear Small Weights…"),
+                key("Drops the weights that hardly move anything"),
+                EditorCommand::OpenWeights(Dialog::ClearSmall),
+            ),
+        ] {
+            if ui.button(tr(label)).on_hover_text(tr(hint)).clicked() {
+                commands.push(command);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    let there = crate::binding::missing(scene, weights) < weights.influences().len();
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(there, Button::new(tr("Set Bind Pose")))

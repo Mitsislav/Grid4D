@@ -1969,6 +1969,34 @@ fn skin_picture() {
         h.hover_at(egui::pos2(5.0, 895.0));
         h.run_steps(4);
         save(&mut h, &dir, &format!("skin-{tag}"));
+
+        // The brush over the bent knee, whose weights are shown.
+        let shell = h.state_mut();
+        shell.editor.commands.push(grid4d_ui::EditorCommand::PaintWeights(leg));
+        shell
+            .editor
+            .commands
+            .push(grid4d_ui::EditorCommand::ChooseJoint(joints[1]));
+        shell.editor.sculpt.radius = 40.0;
+        h.run_steps(3);
+        let mut eval = grid4d_eval::EvaluatedScene::new();
+        eval.update(&h.state().doc.scene);
+        let knee = eval.joints()[1].place;
+        let at = h.state().panels.viewport.screen_position(knee).unwrap();
+        h.hover_at(at);
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("joint-weights-{tag}"));
+        h.state_mut().editor.joint_paint.show_all = true;
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("all-joints-{tag}"));
+        for (dialog, name) in [
+            (grid4d_ui::joint_weights::Dialog::Mirror, "mirror-weights"),
+            (grid4d_ui::joint_weights::Dialog::ClearSmall, "clear-weights"),
+        ] {
+            h.state_mut().editor.joint_paint.dialog = Some(dialog);
+            h.run_steps(4);
+            save(&mut h, &dir, &format!("{name}-{tag}"));
+        }
     }
 }
 
@@ -2911,7 +2939,11 @@ fn sculpt_and_paint_pictures() {
     for (weights, name, y) in [(false, "paint-colours", 58.), (true, "paint-weights", -42.)] {
         let editor = &mut h.state_mut().editor;
         editor.tool = Tool::Paint;
-        editor.paint_weights = weights;
+        editor.paint_kind = if weights {
+            grid4d_ui::PaintKind::Map
+        } else {
+            grid4d_ui::PaintKind::Colour
+        };
         editor.paint.rgba = [0.03, 0.63, 0.56, 1.];
         editor.sculpt.strength = 0.75;
         editor.brushes.show_options = true;

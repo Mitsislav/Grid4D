@@ -4651,18 +4651,71 @@ and undo brings it back.
 | Calculate… | Finds the weights again, for example after the mesh has changed much |
 
 **If something stays behind** when a joint turns, it probably moves with another joint or
-with none. Look at the numbers of points. *Nearest Bone* and more rows of polygons help
-until weights can be painted.
+with none. Look at the numbers of points, or [paint its weights](#247-painting-weights).
 
 *Current State to Object*, *Make Editable* on the generator above, and exports write the
 mesh as it is bent at the current frame, without the tag.
+
+### 24.7 Painting weights
+
+![The knee's weights on the bent leg, all joints in their colours, and the tool's options](images/manual/joint-weights.png)
+
+The automatic weights are a start. Correct them with the brush, best with the joint bent,
+because the mesh follows while you paint.
+
+1. Bend the joint, so that you see what is wrong.
+2. Double-click the **Weights** tag in the Object Manager, or select the mesh and choose
+   **Character ▸ Paint Weights**.
+3. In the Attribute Manager's **Tool** view, click the joint to paint. You can also
+   **right-click** the mesh: the menu lists the joints that move the point under the
+   cursor.
+4. Drag over the mesh. Blue means that the joint does not move a point, yellow that it
+   alone does.
+
+Every point keeps a total of 100 %. What the chosen joint gains, the other joints of the
+point lose, and the other way round.
+
+| Option | What it does |
+|--------|--------------|
+| Joints | The joint to paint. The padlock beside a name locks its weights: nothing changes them. **Ctrl+click** on a padlock locks all the others, or frees them |
+| Show | *This Joint*: its weights from blue to yellow. *All Joints*: each joint in its own colour |
+| Mode | *Add*, *Subtract*, *Replace* (towards the Weight) or *Smooth*. **Ctrl** swaps Add and Subtract, **Shift** smooths |
+| Weight | How much a dab adds or takes, or where Replace leads |
+| Fill | The mode once on the selected points, or on all points when none is selected |
+
+Radius, Strength, Falloff, pressure and stamps work as for the other brushes
+([11.15](#1115-paint-vertex-colours)). A stroke is one step to undo, and **Esc** takes it
+back while you paint.
+
+**Both sides at once.** Switch on **Mirror X** and paint one arm: the other arm gets the
+same weights for its own joints, whatever pose it is in. Partners are found by where the
+joints were at binding, not by their names.
+
+**Tips**
+
+- To move weight from one joint to another, lock all the others first.
+- *Subtract* leaves a point that only this joint moves as it is, because nothing else could
+  take its place. Choose the other joint and use *Add*.
+- *Smooth* over a joint that folds too sharply.
+- A mesh under a Subdivision Surface cannot be painted while it is rounded. Select it and
+  press **Q** to switch the generator off, and **Q** again afterwards.
+
+Two commands of the **Character** menu work on the whole mesh. They are on the tag's page
+too:
+
+| Command | What it does |
+|---------|--------------|
+| Mirror Weights… | Makes one side like the other. *Plane* is the axis that turns over, *From* the side that stays. The window tells how many joints have a partner on the other side |
+| Clear Small Weights… | Drops the weights *Below* a value, and all but the largest few of a point (*Joints per Point*). Games often want four at most |
+
+If you model half a figure, bind it and then use the modelling tool **Mirror**: the new
+half follows the joints of the other side.
 
 ## 25. Limitations and what is planned
 
 The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there yet:
 
-- **Characters**: weights are found, not painted yet; IK, constraints and
-  morphs come next. glTF files keep the joints as plain objects and leave the
+- **Characters**: IK, constraints and morphs come next. glTF files keep the joints as plain objects and leave the
   skin out.
 - **Snapping**: Quantize (stepped moves, Shift+Q), per-tool settings, the workplane,
   guides and snapping for tools other than Move.

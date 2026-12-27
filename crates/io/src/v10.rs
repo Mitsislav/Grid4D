@@ -2307,6 +2307,9 @@ struct InfluenceDto {
     bind: [[f32; 3]; 4],
     /// How many points it carries: 8 bytes each in the tag's entry.
     points: u32,
+    /// Painting leaves its weights alone (step 22.4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    locked: bool,
 }
 
 impl InfluenceDto {
@@ -2315,6 +2318,7 @@ impl InfluenceDto {
             object,
             bind: influence.bind.to_cols_array_2d().map(|[x, y, z, _]| [x, y, z]),
             points: u32::try_from(carried(influence).count()).unwrap_or(u32::MAX),
+            locked: influence.locked,
         }
     }
 
@@ -2366,6 +2370,7 @@ fn read_weights(
                 object: joint.object.and_then(|i| ids.get(i).copied()),
                 bind: joint.bind(),
                 weights,
+                locked: joint.locked,
             })
         })
         .collect::<Result<_, _>>()?;
@@ -9306,6 +9311,7 @@ mod tests {
             object,
             bind: Mat4::from_rotation_translation(glam::Quat::from_rotation_y(0.4), Vec3::new(1.0, -2.0, 0.1)),
             weights: weights.as_slice().into(),
+            locked: object.is_some(),
         };
         let share = |p: usize| if p == 2 { 0.0 } else { 0.3 };
         let weights = std::sync::Arc::new(Weights::new(vec![

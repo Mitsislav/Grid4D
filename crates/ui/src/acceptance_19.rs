@@ -306,7 +306,7 @@ fn phase_19_creature_bust() {
             .zip(low.chunks(3))
             .any(|(a, b)| a[0].saturating_add(12) < b[0] && a[1] > a[0])
     );
-    s.editor.paint_weights = true;
+    s.editor.paint_kind = crate::PaintKind::Map;
     s.stroke(Brush::Draw, 48., [12., -44.], [43., -41.]);
     let map = s.data().tags.vertex_map(VertexMap::DEFAULT_NAME).unwrap();
     let weights: Vec<_> = (0..1502).map(|p| map.weight(p)).collect();

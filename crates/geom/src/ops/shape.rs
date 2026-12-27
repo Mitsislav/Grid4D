@@ -72,6 +72,7 @@ pub fn mirror(mesh: &PolyMesh, faces: Option<&BitSet>, options: &Mirror) -> Resu
             builder.points[us(p)] = reflect(at);
             p
         };
+        builder.copied(q, p, on_plane(at));
         image.insert(p, q);
     }
     let uvs = mesh.uvs();
@@ -159,7 +160,11 @@ pub fn array(mesh: &PolyMesh, faces: Option<&BitSet>, options: &Array) -> Result
             let at = matrix.transform_point3(mesh.points()[us(p)]);
             let q = match near.get(&cell(at)) {
                 Some(&q) if builder.position(q).distance(at) <= WELD => q,
-                _ => builder.add_point(at),
+                _ => {
+                    let q = builder.add_point(at);
+                    builder.copied(q, p, false);
+                    q
+                }
             };
             current.insert(p, q);
         }

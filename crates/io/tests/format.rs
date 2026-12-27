@@ -209,6 +209,8 @@ fn full_document() -> (Document, SimulationCache) {
         object,
         bind: glam::Mat4::from_translation(Vec3::Y * shift),
         weights: weights.as_slice().into(),
+        // 22.4: the lowest one's weights are locked.
+        locked: shift == 20.0,
     };
     let above = height(0.0);
     let below: Vec<f32> = above.iter().map(|w| (1.0 - w) * 0.75).collect();

@@ -12,7 +12,10 @@ pub fn show(ui: &mut Ui, doc: &Document, editor: &EditorState) {
             .chord
             .map(crate::shortcuts::Chord::hint)
             .or(editor.status_hint)
-            .unwrap_or_else(|| editor.tool.hint());
+            .unwrap_or_else(|| match editor.tool {
+                crate::Tool::Paint => editor.paints(doc).hint(),
+                tool => tool.hint(),
+            });
         let hint = tr(hint);
         match editor.simulation.baking() {
             Some((done, target)) => ui.label(

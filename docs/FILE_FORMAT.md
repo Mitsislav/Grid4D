@@ -209,7 +209,7 @@ Each tag has a `type`:
 | `phong` | `angle_limit` (bool), `angle` |
 | `protection` | `position`, `scale`, `rotation` (bools) |
 | `target` | `target`, `up` (object indices; none), `pitch` (bool) |
-| `weights` | Version 10: `joints` (the objects that carry the mesh's points: `object` (index; absent: gone), `bind` (the X, Y and Z axes and the shift of the matrix from the mesh's space into the joint's when it was bound, [x, y, z] each), `points` (how many it carries)), `entry`: the number of its file `weights/<n>.bin`. On a polygon object |
+| `weights` | Version 10: `joints` (the objects that carry the mesh's points: `object` (index; absent: gone), `bind` (the X, Y and Z axes and the shift of the matrix from the mesh's space into the joint's when it was bound, [x, y, z] each), `points` (how many it carries), `locked` (painting leaves its weights alone; false)), `entry`: the number of its file `weights/<n>.bin`. On a polygon object |
 | `along_path` | Version 9: `spline` (object index; none), `position`, `offset` (shares of the path's length, 1 = 100 %; 0), `tangential` (true), `axis` (`plus_x`, `minus_x`, `plus_y`, `minus_y`, `plus_z`, `minus_z`), `up` (the same; `plus_y`) |
 | `material` | `material` (index into `materials`; none); version 4 adds, each left out at its default: `projection` (`uv` (default), `box`, `spherical`, `cylindrical`, `flat`, `camera`), `offset` ([u, v]; [0, 0]), `tiling` ([u, v]; [1, 1], a 0 reads as 1), `rotation` (radians; 0), `placement` (`position`, `rotation` (heading, pitch, bank in radians), `size` (full size, cm); none: fitted to the object's bounding box), `camera` (object index; none: the view's camera). An object may carry several Material tags, in order (each over the ones before) |
 | `vertex_map` | Version 7: `name`; `weights` (one per point, 0 – 1; absent: none yet, every weight 0) or, made by fields, `fields` (a field list). An object may carry several |
@@ -371,6 +371,7 @@ step by step, and this table lists it as it comes.
 | `version` | `10` | step 22.1 |
 | objects | the kind `joint` (*new*) | step 22.2 |
 | objects, tags | the kind `skin` and the tag `weights` with its entry `weights/<n>.bin` (both *new*) | step 22.3 |
+| tag `weights` | `joints[].locked` | step 22.4 |
 
 See the [version 10 specification](reference/app-format-v10.md).
 

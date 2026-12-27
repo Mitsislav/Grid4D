@@ -290,6 +290,17 @@ pub fn joint_color(index: usize) -> Color32 {
     egui::ecolor::Hsva::new(hue.fract(), 0.68, shade, 1.0).into()
 }
 
+/// The colours of [`joint_color`] in linear light, for the 3D view: as many as
+/// it tells apart.
+#[must_use]
+pub fn joint_colors_linear() -> &'static [[f32; 3]] {
+    static COLOURS: std::sync::LazyLock<Vec<[f32; 3]>> = std::sync::LazyLock::new(|| {
+        let linear = |i| egui::Rgba::from(joint_color(i)).to_array();
+        (0..4096).map(linear).map(|[r, g, b, _]| [r, g, b]).collect()
+    });
+    &COLOURS
+}
+
 /// Standard heights (points) shared by panels so rows line up across managers.
 pub mod metrics {
     pub const MENU_BAR_HEIGHT: f32 = 22.0;

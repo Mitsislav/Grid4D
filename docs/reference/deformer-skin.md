@@ -12,8 +12,8 @@
 > heat); L. Kavan and others, *Geometric Skinning with Approximate Dual Quaternion
 > Blending*, 2008. Written in our own words, implemented from the mathematics.
 >
-> Covers implementation-plan step **22.3** (decisions D75, D76, D84). Painting weights
-> follows with 22.4.
+> Covers implementation-plan step **22.3** (decisions D75, D76, D84). Painting weights:
+> [paint-joint-weights.md](paint-joint-weights.md).
 
 ## Purpose
 
@@ -32,7 +32,7 @@ Make one mesh bend with a skeleton: choose the mesh and its joints, bind, and po
 
 | Name | Type / range | Default | Effect |
 |------|--------------|---------|--------|
-| Joints | list of objects | the bound ones | What moves the mesh: name, how many points each moves, a colour. Selecting a row is choosing the joint to paint (22.4) |
+| Joints | list of objects | the bound ones | What moves the mesh: name, how many points each moves, a colour, a lock. Selecting a row is choosing the joint to paint |
 | Set Bind Pose | button | | The present places of the joints become the ones the mesh was bound in. The mesh shows its own shape again |
 | Go to Bind Pose | button | | Puts the joints back where they were at binding (at the present frame, like any edit) |
 | Calculate… | button | | Finds the weights again, with the choices above |
@@ -113,8 +113,8 @@ A field list limits the Skin like every deformer
 
 - Weights follow the points through every modelling tool as Vertex Maps do: a new point
   takes its neighbours' weights, mixed.
-- Mirroring polygons copies the weights as they are; mirroring them to the other side's
-  joints comes with 22.4.
+- Mirrored and arrayed copies take their originals' weights, mirrored ones for the joints
+  of the other side ([paint-joint-weights.md](paint-joint-weights.md)).
 
 ### Speed
 

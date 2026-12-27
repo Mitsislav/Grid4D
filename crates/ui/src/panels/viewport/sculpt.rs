@@ -7,15 +7,18 @@ use grid4d_eval::{PickShape, Shading};
 use grid4d_geom::{
     deformers::GreyPicture,
     sculpt::{Brush, Facing, Settings, Stamp, Stroke, Surface},
+    skin_paint::OtherSides,
 };
 use grid4d_render::OrbitCamera;
-use grid4d_scene::{Document, MeshHandle, NodeId, ObjectKind, SceneEdit, Sculpt, SculptLevel, Tag, Tags};
+use grid4d_scene::{Document, MeshHandle, MeshId, NodeId, ObjectKind, SceneEdit, Sculpt, SculptLevel, Tag, Tags};
 
 use super::{ViewportPanel, overlay, p, to_ndc};
-use crate::{EditorCommand, EditorState, Tool};
+use crate::{EditorCommand, EditorState, PaintKind, Tool, painting::Layer};
 
 struct Target {
     id: NodeId,
+    /// The object's own mesh, as the document holds it.
+    own: MeshHandle,
     base: MeshHandle,
     shown: MeshHandle,
     /// The level `shown` is (its Sculpt tag's Edit level; 0 without a tag).
@@ -59,26 +62,65 @@ impl View<'_> {
         })
     }
 
+    /// The ray under `pos` in the mesh's space: from where and which way.
+    fn ray(&self, pos: Pos2) -> (Vec3, Vec3) {
+        let ray = self
+            .camera
+            .ray_from_ndc(to_ndc(pos, self.rect), self.rect.aspect_ratio());
+        (
+            self.inverse.transform_point3(ray.origin),
+            self.inverse.transform_vector3(ray.dir),
+        )
+    }
+
+    /// What a dab does to weights while `modifiers` are held.
+    fn weight(&self, modifiers: Modifiers) -> grid4d_geom::sculpt::WeightPaint {
+        use grid4d_geom::sculpt::WeightMode;
+        let mut weight = self.weight;
+        if modifiers.shift {
+            weight.mode = WeightMode::Smooth;
+        } else if modifiers.ctrl {
+            weight.mode = match weight.mode {
+                WeightMode::Add => WeightMode::Subtract,
+                WeightMode::Subtract => WeightMode::Add,
+                other => other,
+            };
+        }
+        weight
+    }
+
     fn hit(&self, surface: &Surface, pos: Pos2) -> Option<(Vec3, f32)> {
         if !self.rect.contains(pos) {
             return None;
         }
-        let ray = self
-            .camera
-            .ray_from_ndc(to_ndc(pos, self.rect), self.rect.aspect_ratio());
-        let hit = surface.hit(
-            self.inverse.transform_point3(ray.origin),
-            self.inverse.transform_vector3(ray.dir),
-        )?;
+        let (origin, dir) = self.ray(pos);
+        let hit = surface.hit(origin, dir)?;
         let depth = (self.world.transform_point3(hit) - self.camera.eye()).dot(self.camera.forward());
         let pixel = self.camera.world_units_per_pixel(depth, self.rect.height());
         (pixel.is_finite() && pixel > 0.0).then_some((hit, pixel))
     }
 }
 
+/// The same polygons, in the same pose or another.
+fn same_faces(a: &MeshHandle, b: &MeshHandle) -> bool {
+    let rest = |m: &MeshHandle| m.rest().map_or(m.id(), MeshHandle::id);
+    rest(a) == rest(b)
+}
+
+/// The brush's mirrors for joint weights: made for this mesh, these axes and
+/// these places of its joints.
+#[derive(Debug)]
+struct Others {
+    mesh: MeshId,
+    axes: [bool; 3],
+    joints: Vec<Option<Vec3>>,
+    sides: OtherSides,
+}
+
 #[derive(Debug)]
 pub(super) struct Session {
     paint: Option<crate::painting::Stroke>,
+    others: Option<Others>,
     painting: bool,
     source: MeshHandle,
     shading: Shading,
@@ -103,6 +145,7 @@ impl Session {
         Self {
             source: target.shown.clone(),
             paint: None,
+            others: None,
             painting,
             shading: target.shading,
             surface,
@@ -111,6 +154,29 @@ impl Session {
             grab: None,
             pressure: None,
             cursor: None,
+        }
+    }
+
+    /// Joint weights are mirrored to the points and joints that lie on the other
+    /// sides of the unbent mesh: which those are is found once.
+    fn find_others(&mut self, own: &MeshHandle, axes: [bool; 3]) {
+        let Some(Layer::Joints(joints)) = self.paint.as_ref().map(|p| &p.layer) else {
+            return;
+        };
+        if axes == [false; 3] {
+            self.others = None;
+            return;
+        }
+        let joints = crate::joint_weights::places(&joints.weights);
+        let known = |o: &Others| o.mesh == own.id() && o.axes == axes && o.joints == joints;
+        if !self.others.as_ref().is_some_and(known) {
+            let nearest = |place: Vec3| own.nearest(place);
+            self.others = Some(Others {
+                mesh: own.id(),
+                axes,
+                sides: OtherSides::new(own.mesh(), &nearest, axes, &joints),
+                joints,
+            });
         }
     }
 
@@ -169,23 +235,13 @@ impl Session {
                         paint.mode = grid4d_geom::sculpt::PaintMode::Erase;
                     }
                     if let Some(stroke) = &mut self.paint {
-                        use grid4d_geom::sculpt::WeightMode;
+                        let weight = view.weight(modifiers);
                         stroke.sampled |= match &mut stroke.layer {
-                            grid4d_render::PaintPreview::Colour(c) => {
-                                surface.paint(at, dab, stamp, paint, &mut c.values)
-                            }
-                            grid4d_render::PaintPreview::Weights(values) => {
-                                let mut weight = view.weight;
-                                if modifiers.shift {
-                                    weight.mode = WeightMode::Smooth;
-                                } else if modifiers.ctrl {
-                                    weight.mode = match weight.mode {
-                                        WeightMode::Add => WeightMode::Subtract,
-                                        WeightMode::Subtract => WeightMode::Add,
-                                        other => other,
-                                    };
-                                }
-                                surface.paint_weights(at, dab, stamp, weight, values)
+                            Layer::Colour(c) => surface.paint(at, dab, stamp, paint, &mut c.values),
+                            Layer::Map(values) => surface.paint_weights(at, dab, stamp, weight, values),
+                            Layer::Joints(j) => {
+                                let others = self.others.as_ref().map(|o| &o.sides);
+                                surface.paint_shares(at, dab, stamp, (j.joint, weight), others, &mut j.shares)
                             }
                         };
                     }
@@ -323,7 +379,8 @@ impl ViewportPanel {
         if !painting && tag.is_some_and(|t| t.level(SculptLevel::Edit) != level) {
             return None;
         }
-        let weights = painting && editor.paints_weights(doc);
+        // Weights are painted on the mesh as it is bent.
+        let weights = painting && editor.paints(doc) != PaintKind::Colour;
         let deformed = self.evaluated.deformed(id);
         if doc.scene.is_locked(id)
             || (!weights && (original.id() != base.id() || mesh == base.id() || deformed.is_some()))
@@ -345,6 +402,7 @@ impl ViewportPanel {
         }
         Some(Target {
             id,
+            own: original.clone(),
             base: base.clone(),
             level,
             shown: shown.clone(),
@@ -393,6 +451,9 @@ impl ViewportPanel {
             return false;
         }
         editor.brushes.masked = 0;
+        if response.secondary_clicked() {
+            editor.joint_paint.here.clear();
+        }
         let stroke = if painting {
             crate::painting::Target::find(doc, editor)
         } else {
@@ -405,6 +466,17 @@ impl ViewportPanel {
             self.end_sculpt(doc);
             return true;
         };
+        let joints = stroke.as_ref().and_then(|t| t.joints()).map(|(w, _)| Arc::clone(w));
+        // Between strokes only the pose may have changed: the surface goes
+        // along as soon as the brush is over it.
+        let posed = |s: &Session| painting && s.painting && !s.active && same_faces(&s.source, &target.shown);
+        if let Some(session) = self.sculpt.as_mut().filter(|s| posed(s))
+            && session.source.id() != target.shown.id()
+            && (response.contains_pointer() || response.is_pointer_button_down_on())
+            && session.surface.follow(target.shown.mesh().points())
+        {
+            session.source = target.shown.clone();
+        }
         // Keep the hit surface and peak influence history stable while a
         // live deformer moves the painted points. Refresh on the next press.
         if self.sculpt.as_ref().is_some_and(|s| {
@@ -412,7 +484,7 @@ impl ViewportPanel {
                 .paint
                 .as_ref()
                 .is_some_and(|p| stroke.as_ref().is_some_and(|t| p.matches(t)));
-            (s.source.id() != target.shown.id() && !same_stroke)
+            (s.source.id() != target.shown.id() && !same_stroke && !posed(s))
                 || (s.paint.is_some() && !same_stroke)
                 || s.shading != target.shading
                 || s.painting != painting
@@ -503,6 +575,7 @@ impl ViewportPanel {
                     session.active = view.hit(&session.surface, pos).is_some();
                     if session.active && painting {
                         session.paint = crate::painting::Target::find(doc, editor).map(|target| target.start());
+                        session.find_others(&target.own, session.surface.mirror);
                     }
                 }
                 if session.active {
@@ -517,6 +590,23 @@ impl ViewportPanel {
                 cancel = true;
             }
         });
+        // The joints under a right click, for the menu it opens.
+        if response.secondary_clicked()
+            && let Some(weights) = joints
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let (origin, dir) = view.ray(pos);
+            let point = session.surface.point_at(origin, dir);
+            let table = weights.table();
+            let shares = point.map_or(&[][..], |p| table.of(usize::try_from(p).unwrap_or(usize::MAX)));
+            let here = &mut editor.joint_paint.here;
+            here.extend(shares.iter().filter_map(|share| {
+                let influence = weights.influences().get(usize::try_from(share.joint).ok()?)?;
+                let id = influence.object.filter(|&id| doc.scene.contains(id))?;
+                Some((id, share.weight))
+            }));
+            here.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
         session.cursor = response.hover_pos().and_then(|pos| {
             let (_, pixel) = view.hit(&session.surface, pos)?;
             let radius = settings

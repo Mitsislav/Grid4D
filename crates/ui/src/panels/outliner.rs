@@ -50,6 +50,8 @@ enum RowAction {
     AssignMaterial(NodeId, grid4d_scene::MaterialId, bool),
     /// A double-click on a Material tag: show its material.
     ShowMaterial(grid4d_scene::MaterialId),
+    /// A double-click on a Weights tag: paint them.
+    PaintWeights(NodeId),
     /// A double-click on a camera's icon: look through it (again: stop).
     LookThrough(NodeId),
 }
@@ -334,6 +336,7 @@ impl OutlinerPanel {
             }
             let tip = match material {
                 Some((_, mat)) => trf("Material Tag: {0} · double-click shows the material", &[&mat.name]),
+                None if kind == TagKind::Weights => tr("Weights Tag · double-click paints the weights").to_owned(),
                 None => trf("{0} Tag", &[&tr(kind.label())]),
             };
             let hit = hit.on_hover_text(tip);
@@ -341,6 +344,8 @@ impl OutlinerPanel {
                 && let Some((m, _)) = material
             {
                 self.actions.push(RowAction::ShowMaterial(m));
+            } else if hit.double_clicked() && kind == TagKind::Weights {
+                self.actions.push(RowAction::PaintWeights(id));
             } else if hit.clicked() {
                 self.actions.push(RowAction::SelectTag(this));
             }
@@ -555,6 +560,7 @@ impl OutlinerPanel {
                     }
                     editor.tag_selection = Some(tag);
                 }
+                RowAction::PaintWeights(id) => editor.commands.push(EditorCommand::PaintWeights(id)),
                 RowAction::DeleteTag(tag) => editor.commands.push(EditorCommand::DeleteTag(tag)),
                 RowAction::SetTagMaterial(tag, material) => {
                     if let Some(node) = doc.scene.get(tag.node)

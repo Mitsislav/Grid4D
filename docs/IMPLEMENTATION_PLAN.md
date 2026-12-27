@@ -2749,4 +2749,6 @@ specs and opened version 10 of the file format. Step 22.2 (2026-12-26) brought
 joints: the object, the Joint tool, Align and Mirror, the Character menu.
 Step 22.3 (2026-12-27) binds meshes to them: automatic weights, the Weights
 tag, the Skin deformer, and moved meshes updated on the card in place.
-**Next action:** 22.4, painting weights.
+Step 22.4 (2026-12-27) paints them: the brush on the bent mesh with the total kept
+at 100 %, locked joints, both sides at once, Mirror Weights and Clear Small Weights.
+**Next action:** 22.5, IK, constraints and the new Target.

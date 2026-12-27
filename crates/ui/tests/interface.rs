@@ -762,3 +762,86 @@ fn a_mesh_is_bound_from_the_character_menu_and_posed_on_its_tags_page() {
     undo(&mut harness);
     assert_eq!(data(harness.state(), limb).tags, before.tags);
 }
+
+#[test]
+fn the_weights_of_joints_are_chosen_locked_filled_and_mirrored() {
+    use grid4d_scene::{Joint, MeshHandle, Node, Tags};
+    let mut harness = harness();
+    let shell = harness.state_mut();
+    let mesh = grid4d_geom::primitives::cube(Vec3::new(200.0, 20.0, 20.0), [8, 1, 1]);
+    let arms = shell
+        .doc
+        .scene
+        .insert(Node::new("Arms", ObjectKind::polygon(MeshHandle::new(mesh))));
+    let joint = |name: &str, x: f32| {
+        let mut joint = Node::new(name, ObjectKind::Joint(Joint::default()));
+        joint.data.transform.position.x = x;
+        joint
+    };
+    let chest = shell.doc.scene.insert(joint("Chest", 0.0));
+    for (name, x) in [("Front Hand", 80.0), ("Back Hand", -80.0)] {
+        shell.doc.scene.insert_child(chest, joint(name, x)).unwrap();
+    }
+    let menu = |harness: &mut Harness<'static, Shell>, item: &str| {
+        harness.get_by_label("Character").click();
+        harness.run_steps(2);
+        let item = harness.get_by_role_and_label(Role::Button, item);
+        let enabled = !item.accesskit_node().is_disabled();
+        item.click();
+        harness.run_steps(3);
+        enabled
+    };
+    harness.state_mut().editor.selection.set_single(arms);
+    harness.run_steps(2);
+    assert!(!menu(&mut harness, "Paint Weights"), "not bound yet");
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    let shell = harness.state_mut();
+    shell.editor.selection.set_all([arms, chest]);
+    shell.editor.commands.push(EditorCommand::BindToJoints);
+    harness.run_steps(3);
+    harness.state_mut().editor.selection.set_single(arms);
+    harness.run_steps(2);
+
+    assert!(menu(&mut harness, "Paint Weights"));
+    assert_eq!(harness.state().editor.tool, grid4d_ui::Tool::Paint);
+    harness.get_by_label_contains("Paint the joint's weights");
+    let weights = |harness: &Harness<'static, Shell>| {
+        let data = &harness.state().doc.scene.get(arms).unwrap().data;
+        data.tags.weights().unwrap().clone()
+    };
+    // The joints are listed in the tool's options: one is chosen, one locked.
+    harness.get_by_role_and_label(Role::Button, "Front Hand").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::CheckBox, "Lock Back Hand").click();
+    harness.run_steps(2);
+    let locks: Vec<bool> = weights(&harness).influences().iter().map(|i| i.locked).collect();
+    assert_eq!(locks, [false, false, true]);
+    let before = weights(&harness);
+    harness.get_by_role_and_label(Role::Button, "Fill").click();
+    harness.run_steps(3);
+    let filled = weights(&harness);
+    assert!(filled.influences()[2] == before.influences()[2]);
+    assert_eq!(filled.points_of(0), 0, "the chest gave all it had");
+    undo(&mut harness);
+    undo(&mut harness);
+    assert!(weights(&harness).influences().iter().all(|i| !i.locked));
+
+    // One side for the other: the dialog says which joints have a partner.
+    harness.get_by_role_and_label(Role::Button, "Fill").click();
+    harness.run_steps(3);
+    assert!(menu(&mut harness, "Mirror Weights…"));
+    harness.get_by_label("Joints with a partner on the other side: 2 · on the plane: 1 · without a partner: 0");
+    harness.get_by_role_and_label(Role::Button, "OK").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().editor.history.undo_label(), Some("Mirror Weights"));
+    let mirrored = weights(&harness);
+    assert!(mirrored.points_of(2) > 0 && mirrored.points_of(1) == mirrored.points_of(2));
+
+    assert!(menu(&mut harness, "Clear Small Weights…"));
+    harness.get_by_role_and_label(Role::SpinButton, "Below");
+    harness.get_by_role_and_label(Role::SpinButton, "Joints per Point");
+    harness.get_by_role_and_label(Role::Button, "Cancel").click();
+    harness.run_steps(2);
+    assert!(harness.state().editor.joint_paint.dialog.is_none());
+}

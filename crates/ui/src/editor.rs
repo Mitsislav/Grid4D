@@ -9,7 +9,7 @@ use grid4d_geom::{
 use grid4d_scene::{NodeId, Scene};
 use slotmap::SecondaryMap;
 
-use crate::{CommandQueue, History, file::DocumentFile};
+use crate::{CommandQueue, History, file::DocumentFile, i18n::key};
 
 /// The active manipulation tool (top toolbar).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -962,6 +962,43 @@ impl TagRef {
     }
 }
 
+/// What the Paint tool paints on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PaintKind {
+    /// A Vertex Colour tag.
+    #[default]
+    Colour,
+    /// A stored Vertex Map.
+    Map,
+    /// The joints of a Weights tag.
+    Joints,
+}
+
+impl PaintKind {
+    pub const ALL: [Self; 3] = [Self::Colour, Self::Map, Self::Joints];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Colour => key("Vertex Colour"),
+            Self::Map => key("Vertex Map"),
+            Self::Joints => key("Joint Weights"),
+        }
+    }
+
+    /// What the brush does, for the status bar.
+    #[must_use]
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::Colour => Tool::Paint.hint(),
+            Self::Map => key("Paint weights · Shift smooths · Ctrl swaps Add and Subtract · Esc cancels"),
+            Self::Joints => key(
+                "Paint the joint's weights · Shift smooths · Ctrl swaps Add and Subtract · right click: the joints here · Esc cancels",
+            ),
+        }
+    }
+}
+
 /// Everything the editor needs besides the document itself.
 #[derive(Debug)]
 pub struct EditorState {
@@ -970,7 +1007,10 @@ pub struct EditorState {
     pub mode: EditMode,
     pub sculpt: grid4d_geom::sculpt::Settings,
     pub paint: grid4d_geom::sculpt::Paint,
-    pub paint_weights: bool,
+    /// What the Paint tool paints while no tag that says so is selected.
+    pub paint_kind: PaintKind,
+    /// Joint weights: the joint to paint, how they are shown.
+    pub joint_paint: crate::joint_weights::JointPaint,
     pub weight: grid4d_geom::sculpt::WeightPaint,
     pub brushes: crate::brushes::BrushBank,
     pub bake: crate::baking::Bake,
@@ -1096,12 +1136,15 @@ pub struct EditorState {
 }
 
 impl EditorState {
-    pub(crate) fn paints_weights(&self, doc: &grid4d_scene::Document) -> bool {
+    /// What the Paint tool paints: what the selected tag holds, else the
+    /// choice in its options.
+    pub(crate) fn paints(&self, doc: &grid4d_scene::Document) -> PaintKind {
         use grid4d_scene::TagKind;
         match self.selected_tag(doc).map(|(tag, _)| tag.kind) {
-            Some(TagKind::VertexMap) => true,
-            Some(TagKind::VertexColour) => false,
-            _ => self.paint_weights,
+            Some(TagKind::VertexColour) => PaintKind::Colour,
+            Some(TagKind::VertexMap) => PaintKind::Map,
+            Some(TagKind::Weights) => PaintKind::Joints,
+            _ => self.paint_kind,
         }
     }
 
@@ -1127,7 +1170,8 @@ impl Default for EditorState {
             mode: EditMode::Model,
             sculpt: Default::default(),
             paint: Default::default(),
-            paint_weights: false,
+            paint_kind: PaintKind::default(),
+            joint_paint: crate::joint_weights::JointPaint::default(),
             weight: Default::default(),
             bake: Default::default(),
             binding: Default::default(),

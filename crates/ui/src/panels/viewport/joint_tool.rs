@@ -247,7 +247,16 @@ impl ViewportPanel {
 
     /// Every joint the view shows and the bones between them, seen through
     /// the meshes they lie in; selected ones in the highlight colour.
-    pub(super) fn paint_joints(&self, painter: &Painter, rect: Rect, editor: &EditorState, interactive: bool) {
+    /// While weights are painted the chosen joint, or each in the colour it has
+    /// in the list.
+    pub(super) fn paint_joints(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        doc: &Document,
+        editor: &EditorState,
+        interactive: bool,
+    ) {
         let joints = self.evaluated.joints();
         if joints.is_empty() && editor.tool != Tool::Joint || !self.filter.shows(FilterItem::Joint) {
             return;
@@ -258,8 +267,24 @@ impl ViewportPanel {
             .joint_tool
             .hover
             .filter(|_| interactive && editor.tool == Tool::Joint);
+        let target = if editor.tool == Tool::Paint {
+            crate::painting::Target::find(doc, editor)
+        } else {
+            None
+        };
+        let painted = target.and_then(|t| t.joints());
+        let place = |id: NodeId| {
+            let (weights, chosen) = painted?;
+            let place = weights.influences().iter().position(|i| i.object == Some(id))?;
+            Some((place, place == chosen))
+        };
+        let is_painted = |id: NodeId| place(id).is_some_and(|(_, chosen)| chosen);
         let colour = |id: NodeId, own: [f32; 3]| {
-            if editor.selection.contains(id) {
+            if editor.joint_paint.show_all
+                && let Some((place, _)) = place(id)
+            {
+                crate::theme::joint_color(place)
+            } else if editor.selection.contains(id) || is_painted(id) {
                 p().highlight
             } else if hover.is_some_and(|h| h.joint() == id) {
                 crate::icons::linear(own).lerp_to_gamma(Color32::WHITE, 0.5)
@@ -321,7 +346,11 @@ impl ViewportPanel {
         }
         for joint in joints {
             let Some(at) = screen(joint.place) else { continue };
-            let colour = colour(joint.id, joint.color);
+            let colour = if is_painted(joint.id) {
+                p().highlight
+            } else {
+                colour(joint.id, joint.color)
+            };
             painter.circle(at, BALL, colour.gamma_multiply(0.35), Stroke::new(1.5, colour));
         }
         if interactive && editor.tool == Tool::Joint {

@@ -42,6 +42,7 @@ pub mod toolbar;
 pub mod unsaved_changes;
 pub mod uv_editor;
 pub mod viewport;
+pub mod weights;
 
 pub use attributes::AttributesPanel;
 pub use coordinates::CoordinatesPanel;

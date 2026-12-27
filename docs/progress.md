@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 22 — Characters (v1.8), started 2026-12-26 |
 | Last release | 1.7.0, tag `v1.7.0` (2026-12-26): all checks passed, packages built for Windows, macOS and Linux and sent to itch.io |
-| Current step | 22.3 — Bind to Joints, automatic weights, the Skin deformer; meshes that move are drawn three times as fast. R12 and R13 remain open |
-| Next implementation | 22.4, painting weights ([plan](IMPLEMENTATION_PLAN.md#phase-22--characters-v18)) |
-| Tests | 1440 workspace tests passed, 79 ignored. Of the ignored checks, the manual's picture of the skin, the measurement of a changing mesh, reused buffers and a bound mesh on both graphics cards ran for 22.3; the others with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
+| Current step | 22.4 — painting the weights of joints on the bent mesh, locked joints, both sides at once. R12 and R13 remain open |
+| Next implementation | 22.5, poses: IK, constraints and more for the Target tag ([plan](IMPLEMENTATION_PLAN.md#phase-22--characters-v18)) |
+| Tests | 1465 workspace tests passed, 80 ignored. Of the ignored checks, the manual's pictures of the skin and its weights and the measurement of painting them ran for 22.4, those of a changing mesh, reused buffers and a bound mesh on both graphics cards for 22.3; the others with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
 
 ---
 
@@ -4785,6 +4785,44 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   All tests of the workspace, Clippy, rustfmt and the documents' links.
 - **Not checked:** the skeleton and skin of a real character, made by an artist; macOS and
   Linux.
+
+**22.4 — Painting the weights of joints (2026-12-27)**
+
+- **Built:** the Paint tool has a third target, *Joint Weights*. The brush gives points to
+  the chosen joint on the mesh as it is bent, and the mesh follows during the stroke. Joints
+  are chosen from a list or by a right click on the mesh, and locked with a padlock. *All
+  Joints* shows each in its own colour. *Mirror Weights…* and *Clear Small Weights…* work
+  on the whole mesh. Manual: [24.7](manual.md#247-painting-weights).
+- **The total of a point stays at 100 %.** What one joint gains the others lose, in
+  proportion to what they have, and locked ones never change. Where nobody could take what
+  a joint loses, it stays: otherwise the point would be left behind by the whole figure.
+- **Both sides in any pose.** *Mirror X* paints the other arm for the other arm's joints.
+  The partners are looked up on the unbent mesh and by the joints' places at binding, so
+  one arm may be raised while the other hangs, and names do not matter. The modelling tool
+  *Mirror* does the same for a half that is bound before it is doubled.
+- **Problem: a bag on one hip.** The point nearest to a mirrored place is not always its
+  partner: a part that is on one side only would have taken weights from whatever is
+  nearest on the other. A partner must now be no further away than the edges there are long.
+- **Problem: the surface under the brush.** The brush must not chase a point that its own
+  stroke moves, so it keeps the surface of the moment of pressing. Between strokes that
+  surface has to follow a new pose; it now moves the points of the one it has instead of
+  being made anew, and only when the pointer is over the view.
+- **Measured:** 50 000 polygons and 60 joints, painted while the mesh bends with them: 10 ms a
+  frame, 11.5 ms with all joints shown (the target was 16.7), with another 3D program
+  keeping the card over 80 % busy. The first press with a mirror takes 44 ms, once
+  ([numbers](performance.md#painting-weights-step-224)).
+- **Checked:** random runs of strokes, fills, mirrors and clearings leave every total at
+  100 % and locked joints exactly as they were. A figure painted with *Mirror X* stays
+  symmetric with one arm raised. A side copied onto one with other polygons gets mixed weights
+  without gaps, and copying twice changes nothing more. A bent mesh follows the brush,
+  *Esc* restores weights and shape, and undo and redo give the same file. A lock survives
+  saving. Long random runs of commands with undo and redo.
+  In the real window: a limb bound from the menu, bent, painted with two strokes, and the
+  joints listed by a right click. That showed that the status bar still spoke of colours when
+  the pointer was beside the view; it now names what is painted. All tests of the workspace,
+  Clippy, rustfmt and the documents' links.
+- **Not checked:** a pen on a real tablet; the weights of a real character, made by an
+  artist; macOS and Linux.
 
 ---
 

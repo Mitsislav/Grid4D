@@ -244,6 +244,11 @@ mesh share (`geom::Chunked`). The Skin deformer turns the tag into a table once
 (`grid4d_geom::skin::Table`) and moves the points with it in every frame.
 Automatic weights (`skin_weights.rs`) spread from the bones over the surface: a
 sparse system per joint, solved on background threads (`ui/src/binding.rs`).
+Painting them is the brush of vertex colours and maps with another target
+(`PaintKind::Joints` in `ui/src/painting.rs`): a dab gives a point's share to one
+joint and takes it from the others (`grid4d_geom::skin_paint`), on the mesh as it is
+bent; the other side is found on the unbent one. `ui/src/joint_weights.rs` holds
+what works on a whole tag: locks, mirroring, clearing small weights.
 Modelling tools carry the weights as they carry selections. A mesh a deformer
 moved remembers the one it was made from (`MeshHandle::rest`), so the viewport
 keeps its triangles and buffers and sends only the vertices again

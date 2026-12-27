@@ -226,6 +226,7 @@ mod tests {
                 object: Some(self.joints[usize::from(high)]),
                 bind: self.world(self.joints[usize::from(high)]).inverse() * world,
                 weights: shares(high).into(),
+                locked: false,
             });
             let data = &mut self.doc.scene.get_mut(self.mesh).unwrap().data;
             data.tags.retain(|t| t.kind() != TagKind::Weights);

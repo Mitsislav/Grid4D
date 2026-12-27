@@ -154,7 +154,28 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                 .find(|&id| doc.scene.get(id).is_some_and(|n| n.data.tags.weights().is_some()));
             editor.binding.settings.weights = crate::binding::WeightsFrom::ALL[rng.below(3)];
             editor.binding.settings.joints_per_point = 1 + rng.below(8);
-            match (bound, rng.below(6)) {
+            editor.weight.mode = grid4d_geom::sculpt::WeightMode::ALL[rng.below(4)];
+            editor.weight.weight = rng.below(101) as f32 / 100.;
+            editor.joint_paint.mirror.from_front = rng.below(2) == 0;
+            editor.joint_paint.clear.below = rng.below(51) as f32 / 100.;
+            editor.joint_paint.clear.joints_per_point = 1 + rng.below(8);
+            match (bound, rng.below(10)) {
+                (Some(node), what @ 6..) => {
+                    editor.selection.set_single(node);
+                    editor.tag_selection = None;
+                    editor.paint_kind = crate::PaintKind::Joints;
+                    editor.joint_paint.joint = rng.pick(&ids);
+                    match what {
+                        6 => EditorCommand::FillJointWeights,
+                        7 => EditorCommand::MirrorWeights,
+                        8 => EditorCommand::ClearSmallWeights,
+                        _ => EditorCommand::LockJoint {
+                            node,
+                            joint: rng.below(5),
+                            others: rng.below(3) == 0,
+                        },
+                    }
+                }
                 (Some(node), 0) => EditorCommand::SetBindPose(node),
                 (Some(node), 1) => EditorCommand::GoToBindPose(node),
                 (Some(node), 2) => EditorCommand::CalculateWeights(node),
@@ -223,8 +244,12 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
         68 => EditorCommand::AddTag(TagKind::VertexColour.default_tag()),
         v @ (66 | 67) => {
             editor.tag_selection = None;
-            editor.paint_weights = v == 67;
-            if editor.paint_weights {
+            editor.paint_kind = if v == 67 {
+                crate::PaintKind::Map
+            } else {
+                crate::PaintKind::Colour
+            };
+            if v == 67 {
                 editor.weight.weight = rng.below(101) as f32 / 100.;
                 EditorCommand::FillVertexWeights
             } else {

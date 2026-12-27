@@ -138,6 +138,8 @@ struct Part {
     /// From its own space into the world.
     world: Mat4,
     joints: Vec<(Option<NodeId>, Mat4)>,
+    /// Those whose locks stay (new weights are found for them too).
+    locked: Vec<bool>,
     bones: Vec<Bone>,
 }
 
@@ -279,6 +281,7 @@ fn parts(doc: &Document, selection: &[NodeId], purpose: Purpose) -> Result<Vec<P
                         data,
                         mesh,
                         world,
+                        locked: vec![false; joints.len()],
                         joints,
                         bones,
                     })
@@ -295,6 +298,7 @@ fn parts(doc: &Document, selection: &[NodeId], purpose: Purpose) -> Result<Vec<P
             let there: Vec<_> = joints.iter().map(|j| j.0.filter(|&id| scene.contains(id))).collect();
             // Where they were when the mesh was bound, around its own shape.
             let at = |i: usize| (world * joints[i].1.inverse()).w_axis.truncate();
+            let locked = weights.influences().iter().map(|i| i.locked).collect();
             let bones = bones(scene, &there, at);
             if bones.is_empty() {
                 return Err(UNBOUND);
@@ -306,6 +310,7 @@ fn parts(doc: &Document, selection: &[NodeId], purpose: Purpose) -> Result<Vec<P
                 mesh,
                 world,
                 joints,
+                locked,
                 bones,
             }])
         }
@@ -335,8 +340,13 @@ impl Part {
 
     /// The object with its Weights tag (in the place of an old one).
     fn bound(mut self, found: Vec<Chunked<f32>>) -> NodeData {
-        let influences = self.joints.iter().zip(found);
-        let influences = influences.map(|(&(object, bind), weights)| Influence { object, bind, weights });
+        let influences = self.joints.iter().zip(&self.locked).zip(found);
+        let influences = influences.map(|((&(object, bind), &locked), weights)| Influence {
+            object,
+            bind,
+            weights,
+            locked,
+        });
         let tag = Tag::Weights(Weights::new(influences.collect()).into());
         match self.data.tags.tag_index(TagKind::Weights) {
             Some(index) => self.data.tags[index] = tag,
@@ -623,21 +633,21 @@ pub(crate) fn summary(scene: &Scene, weights: &Weights) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use grid4d_eval::EvaluatedScene;
     use grid4d_scene::{Joint, Node, Param};
 
     use super::*;
     use crate::{EditorCommand, ViewportPanel, commands};
 
-    struct Bench {
-        doc: Document,
-        editor: EditorState,
-        viewport: ViewportPanel,
+    pub(crate) struct Bench {
+        pub doc: Document,
+        pub editor: EditorState,
+        pub viewport: ViewportPanel,
     }
 
     impl Bench {
-        fn new() -> Self {
+        pub fn new() -> Self {
             Self {
                 doc: Document::new("bound"),
                 editor: EditorState::default(),
@@ -645,12 +655,12 @@ mod tests {
             }
         }
 
-        fn run(&mut self, command: EditorCommand) {
+        pub fn run(&mut self, command: EditorCommand) {
             self.editor.commands.push(command);
             commands::apply_pending(&mut self.doc, &mut self.editor, &mut self.viewport);
         }
 
-        fn add(&mut self, node: Node, parent: Option<NodeId>) -> NodeId {
+        pub fn add(&mut self, node: Node, parent: Option<NodeId>) -> NodeId {
             match parent {
                 Some(parent) => self.doc.scene.insert_child(parent, node).unwrap(),
                 None => self.doc.scene.insert(node),
@@ -658,7 +668,7 @@ mod tests {
         }
 
         /// Joints one below the other, each at a place in its parent's space.
-        fn joints(&mut self, places: &[Vec3], mut parent: Option<NodeId>) -> Vec<NodeId> {
+        pub fn joints(&mut self, places: &[Vec3], mut parent: Option<NodeId>) -> Vec<NodeId> {
             let mut ids = Vec::new();
             for &place in places {
                 let mut joint = Node::new("Joint", ObjectKind::Joint(Joint::default()));
@@ -669,13 +679,13 @@ mod tests {
             ids
         }
 
-        fn bind(&mut self, objects: &[NodeId]) {
+        pub fn bind(&mut self, objects: &[NodeId]) {
             self.editor.selection.set_all(objects.iter().copied());
             self.run(EditorCommand::BindToJoints);
             self.wait();
         }
 
-        fn wait(&mut self) {
+        pub fn wait(&mut self) {
             while let Some((_, done)) = self.editor.binding.progress() {
                 if done {
                     self.run(EditorCommand::FinishBinding);
@@ -685,16 +695,16 @@ mod tests {
             }
         }
 
-        fn data(&self, id: NodeId) -> &NodeData {
+        pub fn data(&self, id: NodeId) -> &NodeData {
             &self.doc.scene.get(id).unwrap().data
         }
 
-        fn weights(&self, id: NodeId) -> &Weights {
+        pub fn weights(&self, id: NodeId) -> &Weights {
             self.data(id).tags.weights().unwrap()
         }
 
         /// The points `id` shows, in the world.
-        fn shown(&self, id: NodeId) -> Vec<Vec3> {
+        pub fn shown(&self, id: NodeId) -> Vec<Vec3> {
             let mut eval = EvaluatedScene::new();
             eval.set_frame(f64::from(self.doc.time.frame()));
             eval.update(&self.doc.scene);
@@ -711,12 +721,12 @@ mod tests {
             self.editor.file.alert.take().map(|a| a.message)
         }
 
-        fn turn(&mut self, id: NodeId, by: f32) {
+        pub fn turn(&mut self, id: NodeId, by: f32) {
             self.doc.scene.get_mut(id).unwrap().data.transform.rotation.z += by;
         }
     }
 
-    fn close(a: &[Vec3], b: &[Vec3], within: f32) {
+    pub(crate) fn close(a: &[Vec3], b: &[Vec3], within: f32) {
         assert_eq!(a.len(), b.len());
         for (i, (a, b)) in a.iter().zip(b).enumerate() {
             assert!(a.abs_diff_eq(*b, within), "point {i}: {a} is not {b}");
@@ -724,7 +734,7 @@ mod tests {
     }
 
     /// Every point's weights add up to 1.
-    fn all_bound(weights: &Weights, points: usize) {
+    pub(crate) fn all_bound(weights: &Weights, points: usize) {
         for p in 0..points {
             let sum: f32 = weights.influences().iter().map(|i| i.weights.get(p).unwrap()).sum();
             assert!((sum - 1.0).abs() < 1e-3, "point {p}: {sum}");

@@ -55,6 +55,7 @@ pub fn bent_scene() -> (Document, NodeId) {
             object: id,
             bind: glam::Mat4::from_translation(Vec3::Y * -along),
             weights: mesh.points().iter().map(weight).collect::<Vec<_>>().as_slice().into(),
+            locked: false,
         });
     }
     let mut tube = Node::new("Tube", ObjectKind::polygon(MeshHandle::new(mesh)));

@@ -1,17 +1,81 @@
 //! Colours stay private until release. A weight stroke publishes its changed
-//! chunks once per frame so dependent fields and deformers see them.
-use crate::{EditorState, i18n::key};
-use grid4d_geom::chunked::Chunked;
+//! chunks once per frame so dependent fields and deformers see them; so does
+//! a stroke of joint weights, for the skin.
+use std::sync::Arc;
+
+use crate::{EditorState, PaintKind, i18n::key};
+use grid4d_geom::{
+    chunked::Chunked,
+    sculpt::WeightPaint,
+    skin_paint::{Shares, Touch},
+};
 use grid4d_render::PaintPreview;
-use grid4d_scene::{Document, NodeData, NodeId, ObjectKind, SceneEdit, Tag, TagKind, VertexColour};
+use grid4d_scene::{Document, NodeData, NodeId, ObjectKind, SceneEdit, Tag, TagKind, VertexColour, Weights};
 use grid4d_scene::{MapSource, VertexMap};
+
+/// What is painted, private to the stroke.
+#[derive(Clone, Debug)]
+pub(crate) enum Layer {
+    Colour(VertexColour),
+    Map(Chunked<f32>),
+    Joints(Joints),
+}
+
+/// The weights of a skin's joints.
+#[derive(Clone, Debug)]
+pub(crate) struct Joints {
+    pub weights: Arc<Weights>,
+    pub shares: Shares,
+    /// The one painted.
+    pub joint: u32,
+    /// All of them are shown, each in its colour.
+    all: bool,
+}
+
+impl Layer {
+    const fn kind(&self) -> PaintKind {
+        match self {
+            Self::Colour(_) => PaintKind::Colour,
+            Self::Map(_) => PaintKind::Map,
+            Self::Joints(_) => PaintKind::Joints,
+        }
+    }
+
+    /// The name of the undo step.
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Colour(_) => key("Paint Vertex Colours"),
+            Self::Map(_) => key("Paint Vertex Weights"),
+            Self::Joints(_) => key("Paint Joint Weights"),
+        }
+    }
+
+    fn preview(&self) -> PaintPreview {
+        match self {
+            Self::Colour(c) => PaintPreview::Colour(c.clone()),
+            Self::Map(w) => PaintPreview::Weights(w.clone()),
+            Self::Joints(j) if j.all => all_joints(j.shares.table()),
+            Self::Joints(j) => {
+                let column = usize::try_from(j.joint).ok().and_then(|i| j.shares.columns().get(i));
+                PaintPreview::Weights(column.cloned().unwrap_or_default())
+            }
+        }
+    }
+}
+
+fn all_joints(table: &Arc<grid4d_geom::skin::Table>) -> PaintPreview {
+    PaintPreview::Shares {
+        table: Arc::clone(table),
+        colours: crate::theme::joint_colors_linear(),
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Stroke {
     id: NodeId,
     before: NodeData,
     index: usize,
-    pub layer: PaintPreview,
+    pub layer: Layer,
     name: String,
     live: Option<NodeData>,
     pub sampled: bool,
@@ -23,7 +87,10 @@ pub(crate) struct Target<'a> {
     data: &'a NodeData,
     index: usize,
     count: usize,
-    weights: bool,
+    kind: PaintKind,
+    /// Joint weights: the joint painted, and whether all are shown.
+    joint: usize,
+    all: bool,
 }
 
 impl<'a> Target<'a> {
@@ -36,11 +103,11 @@ impl<'a> Target<'a> {
         if doc.scene.is_locked(id) {
             return None;
         }
-        let weights = editor.paints_weights(doc);
-        let kind = if weights {
-            TagKind::VertexMap
-        } else {
-            TagKind::VertexColour
+        let paints = editor.paints(doc);
+        let kind = match paints {
+            PaintKind::Colour => TagKind::VertexColour,
+            PaintKind::Map => TagKind::VertexMap,
+            PaintKind::Joints => TagKind::Weights,
         };
         let selected = editor
             .tag_selection
@@ -70,8 +137,18 @@ impl<'a> Target<'a> {
         ) {
             return None;
         }
+        let mut joint = 0;
+        if paints == PaintKind::Joints {
+            // Only a mesh that is bound has joints to paint.
+            let Some(Tag::Weights(weights)) = data.tags.get(index) else {
+                return None;
+            };
+            joint = crate::joint_weights::chosen(&doc.scene, weights, editor.joint_paint.joint)?;
+        }
         Some(Self {
-            weights,
+            kind: paints,
+            joint,
+            all: editor.joint_paint.show_all,
             id,
             data,
             index,
@@ -83,8 +160,19 @@ impl<'a> Target<'a> {
         match self.data.tags.get(self.index) {
             Some(Tag::VertexColour(c)) => &c.name,
             Some(Tag::VertexMap(m)) => &m.name,
-            _ if self.weights => VertexMap::DEFAULT_NAME,
-            _ => VertexColour::DEFAULT_NAME,
+            _ => match self.kind {
+                PaintKind::Map => VertexMap::DEFAULT_NAME,
+                PaintKind::Colour => VertexColour::DEFAULT_NAME,
+                PaintKind::Joints => "",
+            },
+        }
+    }
+
+    /// The Weights tag to paint and the place of the joint in it.
+    pub fn joints(&self) -> Option<(&'a Arc<Weights>, usize)> {
+        match self.data.tags.get(self.index) {
+            Some(Tag::Weights(weights)) if self.kind == PaintKind::Joints => Some((weights, self.joint)),
+            _ => None,
         }
     }
 
@@ -95,7 +183,12 @@ impl<'a> Target<'a> {
                 source: MapSource::Stored(Some(w)),
                 ..
             })) => PaintPreview::Weights(w.clone()),
-            _ if self.weights => PaintPreview::Weights(Default::default()),
+            Some(Tag::Weights(weights)) if self.all => all_joints(weights.table()),
+            Some(Tag::Weights(weights)) => {
+                let influence = weights.influences().get(self.joint);
+                PaintPreview::Weights(influence.map(|i| i.weights.clone()).unwrap_or_default())
+            }
+            _ if self.kind == PaintKind::Map => PaintPreview::Weights(Default::default()),
             _ => PaintPreview::Colour(Default::default()),
         };
         (self.id, layer)
@@ -103,15 +196,21 @@ impl<'a> Target<'a> {
 
     pub fn start(&self) -> Stroke {
         let layer = match self.data.tags.get(self.index) {
-            Some(Tag::VertexMap(map)) => PaintPreview::Weights(map.stored(self.count).unwrap_or_default()),
+            Some(Tag::VertexMap(map)) => Layer::Map(map.stored(self.count).unwrap_or_default()),
+            Some(Tag::Weights(weights)) => Layer::Joints(Joints {
+                shares: weights.shares(self.count),
+                weights: Arc::clone(weights),
+                joint: u32::try_from(self.joint).unwrap_or(u32::MAX),
+                all: self.all,
+            }),
             // A take's colours can be older than the mesh it shares with Main.
             Some(Tag::VertexColour(c)) => {
                 let mut c = c.clone();
                 c.fit(self.count);
-                PaintPreview::Colour(c)
+                Layer::Colour(c)
             }
-            _ if self.weights => PaintPreview::Weights(Chunked::filled(self.count, 0.)),
-            _ => PaintPreview::Colour(VertexColour::white(self.count)),
+            _ if self.kind == PaintKind::Map => Layer::Map(Chunked::filled(self.count, 0.)),
+            _ => Layer::Colour(VertexColour::white(self.count)),
         };
         Stroke {
             id: self.id,
@@ -127,24 +226,25 @@ impl<'a> Target<'a> {
 
 impl Stroke {
     pub fn preview(&self) -> (NodeId, PaintPreview) {
-        (self.id, self.layer.clone())
+        (self.id, self.layer.preview())
     }
 
     pub fn matches(&self, target: &Target<'_>) -> bool {
         self.id == target.id
             && self.index == target.index
-            && matches!(self.layer, PaintPreview::Weights(_)) == target.weights
+            && self.layer.kind() == target.kind
             && target.data == self.live.as_ref().unwrap_or(&self.before)
     }
 
     fn data(&self) -> NodeData {
         let mut data = self.before.clone();
         let tag = match &self.layer {
-            PaintPreview::Colour(c) => Tag::VertexColour(c.clone()),
-            PaintPreview::Weights(w) => Tag::VertexMap(VertexMap {
+            Layer::Colour(c) => Tag::VertexColour(c.clone()),
+            Layer::Map(w) => Tag::VertexMap(VertexMap {
                 name: self.name.clone(),
                 source: MapSource::Stored(Some(w.clone())),
             }),
+            Layer::Joints(j) => Tag::Weights(j.weights.with_shares(&j.shares).into()),
         };
         if let Some(slot) = data.tags.get_mut(self.index) {
             *slot = tag;
@@ -155,7 +255,7 @@ impl Stroke {
     }
 
     pub fn publish(&mut self, doc: &mut Document) {
-        if self.sampled && matches!(self.layer, PaintPreview::Weights(_)) {
+        if self.sampled && self.layer.kind() != PaintKind::Colour {
             let data = self.data();
             if doc
                 .apply(SceneEdit::SetData {
@@ -189,7 +289,7 @@ impl Stroke {
                         id: self.id,
                         data: self.before,
                     },
-                    label: key("Paint Vertex Weights"),
+                    label: self.layer.label(),
                 });
             }
             return;
@@ -204,10 +304,7 @@ impl Stroke {
         if data == self.before {
             return;
         }
-        let label = match self.layer {
-            PaintPreview::Colour(_) => key("Paint Vertex Colours"),
-            PaintPreview::Weights(_) => key("Paint Vertex Weights"),
-        };
+        let label = self.layer.label();
         crate::commands::commit(
             doc,
             editor,
@@ -222,15 +319,41 @@ pub(crate) fn fill(doc: &mut Document, editor: &mut EditorState) {
     let Some(mut stroke) = Target::find(doc, editor).map(|t| t.start()) else {
         return;
     };
-    let ObjectKind::Polygon { components, .. } = &stroke.before.kind else {
+    let ObjectKind::Polygon { mesh, components } = &stroke.before.kind else {
         return;
     };
     let selected = &components.selected().points;
     stroke.sampled = match &mut stroke.layer {
-        PaintPreview::Colour(c) => fill_values(&mut c.values, selected, editor.paint.rgba),
-        PaintPreview::Weights(w) => fill_values(w, selected, editor.weight.weight.clamp(0., 1.)),
+        Layer::Colour(c) => fill_values(&mut c.values, selected, editor.paint.rgba),
+        Layer::Map(w) => fill_values(w, selected, editor.weight.weight.clamp(0., 1.)),
+        Layer::Joints(j) => fill_joint(j, mesh, selected, editor.weight),
     };
     stroke.commit(doc, editor);
+}
+
+/// The brush's mode once at full strength on the selected points (none: all).
+fn fill_joint(
+    joints: &mut Joints,
+    mesh: &grid4d_scene::MeshHandle,
+    selected: &grid4d_geom::BitSet,
+    paint: WeightPaint,
+) -> bool {
+    let joint = joints.joint;
+    let touch = |point: usize| {
+        let point = u32::try_from(point).ok()?;
+        Some(Touch {
+            point,
+            joint,
+            strength: 1.0,
+        })
+    };
+    let count = mesh.mesh().point_count();
+    let mut touches: Vec<Touch> = if selected.is_empty() {
+        (0..count).filter_map(touch).collect()
+    } else {
+        selected.iter().filter(|&p| p < count).filter_map(touch).collect()
+    };
+    joints.shares.paint(&mut touches, paint, mesh.topology())
 }
 
 fn fill_values<T: Copy + PartialEq>(values: &mut Chunked<T>, selected: &grid4d_geom::BitSet, value: T) -> bool {

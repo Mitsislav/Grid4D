@@ -333,7 +333,16 @@ impl GridPlane {
 pub enum PaintPreview {
     Colour(grid4d_scene::VertexColour),
     Weights(grid4d_geom::chunked::Chunked<f32>),
+    /// Every joint's colour, mixed by its share of the point.
+    Shares {
+        table: std::sync::Arc<grid4d_geom::skin::Table>,
+        /// By joint, linear; more joints start over.
+        colours: &'static [[f32; 3]],
+    },
 }
+
+/// What no joint moves (linear).
+const UNBOUND: f32 = 0.2;
 
 impl PaintPreview {
     fn at(&self, p: usize) -> [f32; 4] {
@@ -341,6 +350,18 @@ impl PaintPreview {
             Self::Colour(c) => c.at(p),
             Self::Weights(w) => {
                 let [r, g, b] = grid4d_eval::value_colour(w.get(p).copied().unwrap_or(0.));
+                [r, g, b, 1.]
+            }
+            Self::Shares { table, colours } => {
+                let mut rest = 1.0;
+                let mut rgb = [0.0; 3];
+                for share in table.of(p) {
+                    let index = usize::try_from(share.joint).unwrap_or(0) % colours.len().max(1);
+                    let own = colours.get(index).copied().unwrap_or_default();
+                    rgb = [0, 1, 2].map(|i| rgb[i] + own[i] * share.weight);
+                    rest -= share.weight;
+                }
+                let [r, g, b] = rgb.map(|c| (c + UNBOUND * rest.max(0.0)).min(1.0));
                 [r, g, b, 1.]
             }
         }
@@ -918,6 +939,35 @@ mod tests {
         for (i, &point) in mesh.mesh().corner_points().iter().enumerate() {
             let [r, g, b] = grid4d_eval::value_colour([0., 0.5, 1., 0.][point as usize]);
             assert_eq!(frame.colours[i], [r, g, b, 1.]);
+        }
+    }
+
+    #[test]
+    fn the_colours_of_joints_mix_by_their_shares() {
+        static COLOURS: [[f32; 3]; 2] = [[1., 0., 0.], [0., 0., 1.]];
+        let mut doc = Document::new("Joints");
+        let mesh = MeshHandle::new(grid4d_geom::primitives::plane(2., 2., 1, 1));
+        let id = doc.scene.insert(Node::new("Quad", ObjectKind::polygon(mesh.clone())));
+        // Whole, mixed, nobody's; the third joint starts the colours over.
+        let columns = [[1., 0.25, 0., 0.], [0., 0.75, 0., 0.], [0., 0., 0., 1.]].map(|c| c.to_vec().into());
+        let table = grid4d_geom::skin::Table::new(4, &columns.each_ref());
+        let mut frame = FrameData::new();
+        frame.paint = Some((
+            id,
+            PaintPreview::Shares {
+                table: std::sync::Arc::new(table),
+                colours: &COLOURS,
+            },
+        ));
+        frame.extract(&evaluated(&doc), |_| false);
+        let expected = [
+            [1., 0., 0., 1.],
+            [0.25, 0., 0.75, 1.],
+            [UNBOUND, UNBOUND, UNBOUND, 1.],
+            [1., 0., 0., 1.],
+        ];
+        for (i, &point) in mesh.mesh().corner_points().iter().enumerate() {
+            assert_eq!(frame.colours[i], expected[point as usize], "point {point}");
         }
     }
 

@@ -351,6 +351,7 @@ pub struct Surface {
     next_mask: Vec<f32>,
     seen: Set,
     samples: Vec<(u32, f32)>,
+    touches: Vec<crate::skin_paint::Touch>,
     next: Vec<Vec3>,
     world: Mat3,
     inverse: Mat3,
@@ -397,6 +398,7 @@ impl Surface {
             next_mask: Vec::new(),
             seen: Set::new(n),
             samples: Vec::new(),
+            touches: Vec::new(),
             next: Vec::new(),
             world: Mat3::IDENTITY,
             inverse: Mat3::IDENTITY,
@@ -912,6 +914,72 @@ impl Surface {
             }
         }
         changed
+    }
+
+    /// Paint one `joint`'s share of the points (step 22.4). With `others`,
+    /// what is painted is mirrored to the points and joints of the other sides
+    /// instead of across this surface, which may be bent.
+    pub fn paint_shares(
+        &mut self,
+        centre: Vec3,
+        mut dab: Dab,
+        stamp: Option<Stamp<'_>>,
+        (joint, paint): (u32, WeightPaint),
+        others: Option<&crate::skin_paint::OtherSides>,
+        shares: &mut crate::skin_paint::Shares,
+    ) -> bool {
+        dab.brush = match paint.mode {
+            WeightMode::Add | WeightMode::Subtract => Brush::Draw,
+            WeightMode::Replace | WeightMode::Smooth => Brush::Mask,
+        };
+        let mirror = std::mem::take(&mut self.mirror);
+        let found = self.gather(centre, dab, stamp, &mut [(Vec3::ONE, 0); 8]);
+        self.mirror = mirror;
+        if found == 0 {
+            return false;
+        }
+        for sample in &mut self.samples {
+            sample.1 = sample.1.abs();
+        }
+        self.touches.clear();
+        if let Some(others) = others {
+            let face = self.bvh.nearest(self.mesh.points(), centre);
+            let home = face.map_or([0; 3], |(_, face)| others.side_of(self.mesh.face(us(face))));
+            others.touch(&self.samples, joint, home, &mut self.touches);
+        } else {
+            let own = |&(point, strength): &(u32, f32)| crate::skin_paint::Touch { point, joint, strength };
+            self.touches.extend(self.samples.iter().map(own));
+        }
+        shares.paint(&mut self.touches, paint, &self.topology)
+    }
+
+    /// The point of the mesh nearest to where a ray meets it.
+    pub fn point_at(&self, origin: Vec3, dir: Vec3) -> Option<u32> {
+        let points = self.mesh.points();
+        let hit = self.bvh.raycast(points, origin, dir)?;
+        let at = origin + dir * hit.t;
+        let far = |p: &&u32| points[us(**p)].distance_squared(at);
+        let corners = self.mesh.face(us(hit.face)).iter();
+        corners.min_by(|a, b| far(a).total_cmp(&far(b))).copied()
+    }
+
+    /// The same mesh with its points at `points` (one each), between two
+    /// strokes: cheaper than another surface when only a pose changed.
+    /// `false`: not as many.
+    pub fn follow(&mut self, points: &[Vec3]) -> bool {
+        if points.len() != self.mesh.point_count() {
+            return false;
+        }
+        self.mesh.points_mut().copy_from_slice(points);
+        self.moved.clear();
+        self.moved.extend(0..u32_index(points.len()));
+        self.bvh.refit(self.mesh.points(), &self.moved, &mut self.refit);
+        self.moved.clear();
+        for f in 0..self.mesh.face_count() {
+            self.vectors[f] = self.mesh.face_vector(f);
+            self.normals[f] = self.vectors[f].normalize_or_zero();
+        }
+        true
     }
 
     fn start(&self, i: usize) -> Vec3 {

@@ -156,3 +156,4 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 22.1 | [File format v10 and the v9 upgrade](app-format-v10.md) | written 2026-12-26 (22.1), grows with the phase until 1.8 |
 | 22.2 | [Joints and the Joint tool](object-joint.md) | implemented 2026-12-26 |
 | 22.3 | [Skin: weights, the deformer, automatic weights](deformer-skin.md) | implemented 2026-12-27 |
+| 22.4 | [Painting the weights of joints](paint-joint-weights.md) | implemented 2026-12-27 |

@@ -133,6 +133,7 @@ fn scene(count: usize, animated: usize) -> (Document, NodeId) {
             object: Some(joint),
             bind: glam::Mat4::IDENTITY,
             weights: mesh.points().iter().map(weight).collect::<Vec<_>>().as_slice().into(),
+            locked: false,
         }
     });
     let weights = grid4d_scene::Weights::new(influences.collect());

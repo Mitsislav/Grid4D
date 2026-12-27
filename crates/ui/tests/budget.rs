@@ -252,6 +252,7 @@ fn skinned(polygons: u32, method: grid4d_geom::skin::Method) -> Document {
         object: Some(joint),
         bind,
         weights,
+        locked: false,
     });
     let mut body = Node::new("Body", ObjectKind::polygon(grid4d_scene::MeshHandle::new(mesh)));
     body.data.tags = vec![Tag::Weights(Weights::new(influences.collect()).into())];
@@ -277,6 +278,87 @@ fn a_character_that_changes_shape() {
                 assert!(mean < Duration::from_micros(16_667), "{method:?}: {mean:.2?}");
             }
         }
+    }
+}
+
+/// Painting the weights of 60 joints on 50 000 polygons that bend with them
+/// (step 22.4): the viewport as the program shows it, the brush going round and
+/// round, a new stroke every second.
+#[test]
+#[ignore = "a measurement on the GPU; run by hand in release"]
+fn painting_the_weights_of_a_character() {
+    use egui::{Event, Modifiers, PointerButton, Rect, vec2};
+    use grid4d_geom::sculpt::WeightMode;
+    use grid4d_ui::{EditorCommand, EditorState, ViewportPanel, commands::apply_pending};
+
+    let rs = egui_kittest::wgpu::create_render_state(gpu(), egui_wgpu::RendererOptions::default());
+    let info = rs.adapter.get_info();
+    println!("on {} ({:?}, {:?})", info.name, info.backend, info.device_type);
+    for (what, all, mirror) in [
+        ("one joint", false, false),
+        ("all joints shown", true, false),
+        ("both sides", false, true),
+    ] {
+        let mut doc = skinned(50_000, grid4d_geom::skin::Method::Linear);
+        doc.time.set_frame(20);
+        let named = |name: &str| doc.scene.iter().find(|(_, n)| n.data.name == name).unwrap().0;
+        let body = named("Body");
+        let (mut editor, mut viewport) = (EditorState::default(), ViewportPanel::new(Some(&rs)));
+        editor.joint_paint.show_all = all;
+        editor.brushes.mirror = [mirror, false, false];
+        editor.weight.weight = 0.3;
+        editor.commands.push(EditorCommand::PaintWeights(body));
+        editor.commands.push(EditorCommand::FrameScene);
+        let ctx = egui::Context::default();
+        let mut times = Vec::new();
+        for k in 0..60 * 5usize {
+            let turn = k as f32 * std::f32::consts::TAU / 60.0;
+            let pos = egui::pos2(645.0, 450.0) + vec2(turn.cos(), turn.sin()) * 90.0;
+            let mut events = vec![Event::PointerMoved(pos)];
+            // Two seconds without the button first.
+            if k >= 60 && (k % 60 == 0 || k % 60 == 58) {
+                events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: k % 60 == 0,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            if k % 60 == 0 {
+                let add = k % 120 == 0;
+                editor.weight.mode = if add { WeightMode::Add } else { WeightMode::Subtract };
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1290.0, 900.0))),
+                time: Some(k as f64 / 60.0),
+                events,
+                ..egui::RawInput::default()
+            };
+            let start = Instant::now();
+            let mut output = ctx.run_ui(input, |ui| viewport.show(ui, &mut doc, &mut editor));
+            apply_pending(&mut doc, &mut editor, &mut viewport);
+            rs.device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_secs(30)),
+                })
+                .unwrap();
+            times.push(start.elapsed());
+            output.textures_delta.clear();
+        }
+        assert!(
+            editor.history.undo_len() >= 3,
+            "it painted: {}",
+            editor.history.undo_len()
+        );
+        // What a stroke costs from its first dab to its end, and between two.
+        let strokes: Vec<Duration> = (60..times.len()).filter(|k| k % 60 < 58).map(|k| times[k]).collect();
+        let mean = strokes.iter().sum::<Duration>() / u32::try_from(strokes.len()).unwrap();
+        let worst = strokes.iter().max().unwrap();
+        let first = (60..times.len()).step_by(60).map(|k| times[k]).max().unwrap();
+        let end = times[60..].chunks(60).flat_map(|c| &c[58..]).max().unwrap();
+        println!("{what}: mean {mean:.2?}, worst {worst:.2?}, pressing {first:.2?}, letting go {end:.2?}");
+        assert!(mean < Duration::from_micros(16_667), "{what}: {mean:.2?}");
     }
 }
 

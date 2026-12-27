@@ -31,6 +31,7 @@ pub mod history;
 pub mod history_cache;
 pub mod i18n;
 pub mod icons;
+pub mod joint_weights;
 pub mod keys;
 mod live_edit;
 mod modeling;
@@ -65,8 +66,8 @@ pub mod workspace;
 pub use commands::{CommandQueue, EditorCommand, SelectMode, SplineOp};
 pub use editor::{
     AnimationSettings, BuildInfo, CurveKey, CurveSelection, EditMode, EditorState, FrameCurves, KeySelection,
-    MaterialDrag, MaterialSelection, MirrorSettings, ModelingSettings, PlaneCutSettings, Selection, SelectionSettings,
-    SnapSettings, SnapType, TagRef, Tool, ToolPlane, TransformSettings,
+    MaterialDrag, MaterialSelection, MirrorSettings, ModelingSettings, PaintKind, PlaneCutSettings, Selection,
+    SelectionSettings, SnapSettings, SnapType, TagRef, Tool, ToolPlane, TransformSettings,
 };
 pub use file::{DocumentFile, FileAction, FileDialogs, NativeDialogs, UnsavedChoice};
 pub use history::{History, UndoGroup};

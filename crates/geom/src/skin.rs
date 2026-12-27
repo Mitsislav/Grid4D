@@ -93,6 +93,12 @@ impl Table {
         }
     }
 
+    /// The shares of all points, one after the other.
+    #[must_use]
+    pub fn shares(&self) -> &[Share] {
+        &self.shares
+    }
+
     /// A table whose points each take the mean of the shares of some points
     /// here (`sources` adds them for each of `count` points).
     fn mixed(&self, count: usize, mut sources: impl FnMut(usize, &mut Vec<u32>)) -> Self {
@@ -127,6 +133,37 @@ impl Table {
         self.mixed(origins.len(), |i, from| from.push(origins[i]))
     }
 
+    /// This table with the rows of `changes` in place of its own.
+    #[must_use]
+    pub(crate) fn replaced(&self, changes: &Changes) -> Self {
+        let mut out = Self {
+            starts: Vec::with_capacity(self.starts.len()),
+            shares: Vec::with_capacity(self.shares.len() + changes.shares.len()),
+        };
+        out.starts.push(0);
+        let mut next = 0;
+        for (point, row) in changes.iter() {
+            out.append(self, next..point);
+            out.shares.extend_from_slice(row);
+            out.starts.push(u32_index(out.shares.len()));
+            next = point + 1;
+        }
+        out.append(self, next..self.point_count());
+        out
+    }
+
+    /// Adds the points `range` of `from` at the end.
+    fn append(&mut self, from: &Self, range: std::ops::Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        let (first, last) = (from.starts[range.start], from.starts[range.end]);
+        let here = u32_index(self.shares.len());
+        self.shares.extend_from_slice(&from.shares[us(first)..us(last)]);
+        let ends = &from.starts[range.start + 1..=range.end];
+        self.starts.extend(ends.iter().map(|end| end - first + here));
+    }
+
     /// The table one subdivision of `mesh` (the mesh it belongs to) further:
     /// its points, a point on each edge, one in each face.
     #[must_use]
@@ -157,6 +194,42 @@ impl Table {
             }
         }
         columns.iter().map(|c| c.as_slice().into()).collect()
+    }
+}
+
+/// New shares for some points of a [`Table`], in ascending order.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Changes {
+    points: Vec<u32>,
+    /// Where each one's shares end.
+    ends: Vec<u32>,
+    shares: Vec<Share>,
+}
+
+impl Changes {
+    /// `row` for `point`, which comes after all before it: adding up to 1, the
+    /// largest first.
+    pub(crate) fn push(&mut self, point: usize, row: &[Share]) {
+        self.points.push(u32_index(point));
+        self.shares.extend_from_slice(row);
+        self.ends.push(u32_index(self.shares.len()));
+    }
+
+    /// Adds those of `other`, whose points come after all of these.
+    pub(crate) fn append(&mut self, other: &Self) {
+        other.iter().for_each(|(point, row)| self.push(point, row));
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (usize, &[Share])> {
+        let starts = std::iter::once(&0).chain(&self.ends);
+        let rows = starts
+            .zip(&self.ends)
+            .map(|(&from, &to)| &self.shares[us(from)..us(to)]);
+        self.points.iter().map(|&p| us(p)).zip(rows)
     }
 }
 
@@ -241,7 +314,7 @@ pub fn carried(
 }
 
 /// `shares` made to add up to 1, the largest first (equal ones by joint).
-fn level(shares: &mut [Share]) {
+pub(crate) fn level(shares: &mut [Share]) {
     let sum: f32 = shares.iter().map(|s| s.weight).sum();
     if sum > 0.0 {
         for share in shares.iter_mut() {

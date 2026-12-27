@@ -39,7 +39,7 @@ use self::{
 };
 use crate::i18n::{key, tr, trf};
 use crate::{
-    EditorCommand, EditorState, SelectMode, Selection, Tool,
+    EditorCommand, EditorState, PaintKind, SelectMode, Selection, Tool,
     icons::Icon,
     theme::{metrics, palette as p},
     widgets::{IconStyle, icon_button},
@@ -911,7 +911,7 @@ impl ViewportPanel {
         } else if matches!(editor.tool, Tool::Sculpt | Tool::Paint) {
             self.pause_sculpt(doc);
         }
-        self.context_menu(&response, editor);
+        self.context_menu(&response, doc, editor);
 
         // A gizmo drag above may have moved an object; free if nothing changed.
         // Animation is shown at the current (whole) frame.
@@ -956,16 +956,18 @@ impl ViewportPanel {
             let alt = ui.input(|i| i.modifiers.alt);
             editor.status_hint = Some(match (alt, editor.mode.component()) {
                 (true, _) => NAV_HINT,
-                (false, _) if editor.tool == Tool::Paint && editor.paints_weights(doc) && self.sculpt.is_none() => {
+                (false, _) if editor.tool == Tool::Paint && editor.paints(doc) == PaintKind::Joints => {
+                    self.joint_paint_hint(doc, editor)
+                }
+                (false, _)
+                    if editor.tool == Tool::Paint && editor.paints(doc) == PaintKind::Map && self.sculpt.is_none() =>
+                {
                     key("Choose a stored Vertex Map on an unlocked polygon object without hidden faces")
                 }
-                (false, _) if editor.tool == Tool::Paint && editor.paints_weights(doc) => {
-                    key("Paint weights · Shift smooths · Ctrl swaps Add and Subtract · Esc cancels")
-                }
-                (false, _) if editor.tool == Tool::Paint && self.sculpt.is_none() => {
+                (false, _) if editor.tool == Tool::Paint && self.sculpt.is_some() => editor.paints(doc).hint(),
+                (false, _) if editor.tool == Tool::Paint => {
                     key("Select an unlocked polygon object without deformers or hidden faces and choose the colour tag")
                 }
-                (false, _) if editor.tool == Tool::Paint => Tool::Paint.hint(),
                 (false, _) if editor.tool == Tool::Sculpt && self.sculpt.is_none() => sculpt::blocked_hint(doc, editor),
                 (false, _)
                     if editor.tool.rebuilds_mesh() && crate::commands::sculpted_active(doc, editor).is_some() =>
@@ -976,6 +978,21 @@ impl ViewportPanel {
                 (false, Some(component)) => component_hint(component, editor.tool, target.is_some()),
                 (false, None) => editor.tool.hint(),
             });
+        }
+    }
+
+    /// What the Paint tool can do with the weights of joints here.
+    fn joint_paint_hint(&self, doc: &Document, editor: &EditorState) -> &'static str {
+        let joints = crate::painting::Target::find(doc, editor).and_then(|t| t.joints());
+        let locked = joints.and_then(|(weights, joint)| weights.influences().get(joint));
+        if self.sculpt.is_none() || locked.is_none() {
+            key(
+                "Select an unlocked mesh that is bound to joints, without hidden faces (Q switches a Subdivision Surface over it off)",
+            )
+        } else if locked.is_some_and(|joint| joint.locked) {
+            key("This joint is locked: choose another one or open its padlock")
+        } else {
+            PaintKind::Joints.hint()
         }
     }
 
@@ -1081,7 +1098,7 @@ impl ViewportPanel {
             .view_render()
             .is_some_and(|view| view.key.view == index && view.picture.has_pixels());
         if !rendered {
-            self.paint_joints(painter, rect, editor, interactive);
+            self.paint_joints(painter, rect, doc, editor, interactive);
         }
         overlay::view_label(painter, rect, &label);
         if editor.animation.autokey {
@@ -1746,8 +1763,25 @@ impl ViewportPanel {
         }
     }
 
-    fn context_menu(&self, response: &Response, editor: &mut EditorState) {
+    fn context_menu(&self, response: &Response, doc: &Document, editor: &mut EditorState) {
         response.context_menu(|ui| {
+            // The joints that move the point under a right click.
+            if editor.tool == Tool::Paint && !editor.joint_paint.here.is_empty() {
+                let joints = crate::painting::Target::find(doc, editor).and_then(|t| t.joints());
+                let painted = joints.and_then(|(weights, i)| weights.influences().get(i)?.object);
+                ui.label(egui::RichText::new(tr("Joints Here")).color(p().text_dim));
+                for &(id, weight) in &editor.joint_paint.here {
+                    let Some(node) = doc.scene.get(id) else { continue };
+                    let item = egui::Button::new(&node.data.name)
+                        .shortcut_text(format!("{:.0} %", weight * 100.0))
+                        .selected(painted == Some(id));
+                    if ui.add(item).clicked() {
+                        editor.commands.push(EditorCommand::ChooseJoint(id));
+                        ui.close();
+                    }
+                }
+                ui.separator();
+            }
             for (label, cmd) in [
                 (key("Frame Scene"), EditorCommand::FrameScene),
                 (key("Frame Selected Objects"), EditorCommand::FrameSelected),
@@ -2149,6 +2183,175 @@ mod tests {
         assert_eq!(h.editor.history.undo_len(), 0);
     }
 
+    /// A board along X from −100 to 100 seen from the front, bound to a joint
+    /// in its middle and one in each half, the front one raised.
+    fn bound_board() -> (Harness, NodeId, [NodeId; 3]) {
+        use grid4d_scene::{Joint, MeshHandle, Node};
+        let mut h = Harness::new();
+        h.doc = Document::new("Joint weights");
+        let mut mesh = grid4d_geom::primitives::plane(200., 60., 20, 6);
+        for p in mesh.points_mut() {
+            *p = Vec3::new(p.x, -p.z, 0.);
+        }
+        let board = Node::new("Board", ObjectKind::polygon(MeshHandle::new(mesh)));
+        let board = h.doc.scene.insert(board);
+        let joint = |x: f32| {
+            let mut node = Node::new("Joint", ObjectKind::Joint(Joint::default()));
+            node.data.transform.position.x = x;
+            node
+        };
+        let middle = h.doc.scene.insert(joint(0.));
+        let arms = [50., -50.].map(|x| h.doc.scene.insert_child(middle, joint(x)).unwrap());
+        let joints = [middle, arms[0], arms[1]];
+        h.editor.binding.settings.weights = crate::binding::WeightsFrom::None;
+        h.editor.selection.set_all([board, middle, arms[0], arms[1]]);
+        h.editor.commands.push(EditorCommand::BindToJoints);
+        h.frame(vec![]);
+        h.editor.selection.set_single(board);
+        // Everything belongs to the middle joint; the front one is raised.
+        h.editor.commands.push(EditorCommand::PaintWeights(board));
+        h.editor.commands.push(EditorCommand::ChooseJoint(middle));
+        h.editor.commands.push(EditorCommand::FillJointWeights);
+        h.editor.commands.push(EditorCommand::ChooseJoint(arms[0]));
+        h.frame(vec![]);
+        h.doc.scene.get_mut(arms[0]).unwrap().data.transform.position.y = 40.;
+        h.editor.commands.push(EditorCommand::ShowView(Some(3)));
+        h.editor.sculpt.strength = 1.;
+        h.editor.sculpt.radius = 30.;
+        h.editor.sculpt.world_units = true;
+        h.frame(vec![]);
+        h.frame(vec![]);
+        (h, board, joints)
+    }
+
+    #[test]
+    fn joint_weights_are_painted_on_the_bent_mesh_on_both_sides() {
+        use grid4d_scene::Tags;
+        let (mut h, board, joints) = bound_board();
+        let weights = |h: &Harness| h.doc.scene.get(board).unwrap().data.tags.weights().unwrap().clone();
+        let shown = |h: &Harness| -> Vec<Vec3> {
+            let mut eval = EvaluatedScene::new();
+            eval.update(&h.doc.scene);
+            let mesh = eval.deformed(board).unwrap();
+            mesh.mesh().points().to_vec()
+        };
+        let own: Vec<Vec3> = shown(&h);
+        let of = |h: &Harness, joint: usize, x: f32, y: f32| {
+            let p = own
+                .iter()
+                .position(|p| p.abs_diff_eq(Vec3::new(x, y, 0.), 0.01))
+                .unwrap();
+            *weights(h).influences()[joint].weights.get(p).unwrap()
+        };
+        let escape = || Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let steps = h.editor.history.undo_len();
+        let before = grid4d_io::to_bytes(&h.doc).unwrap();
+        let at = |h: &Harness, x: f32, y: f32| h.viewport.screen_position(Vec3::new(x, y, 0.)).unwrap();
+        let pos = at(&h, 70., 0.);
+        let press = |pos| vec![Event::PointerMoved(pos), Harness::button(pos, true)];
+
+        // The mesh follows while the button is held; Esc brings it back.
+        h.frame(press(pos));
+        assert_eq!(of(&h, 1, 70., 0.), 1.);
+        assert_eq!(of(&h, 0, 70., 0.), 0.);
+        assert!(shown(&h).iter().any(|p| p.y > 35.));
+        h.frame(vec![escape()]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        h.frame(vec![Harness::button(pos, false)]);
+        assert_eq!(h.editor.history.undo_len(), steps);
+
+        // Both sides at once, although only one of them is raised: the other
+        // side's joint gets the image.
+        h.editor.brushes.mirror = [true, false, false];
+        h.frame(press(pos));
+        h.frame(vec![Harness::button(pos, false)]);
+        h.frame(vec![]);
+        assert_eq!(h.editor.history.undo_len(), steps + 1);
+        let bent = shown(&h);
+        assert!(bent.iter().any(|p| p.y > 35.));
+        for p in own.iter().filter(|p| p.x > 0.) {
+            assert_eq!(of(&h, 1, p.x, p.y), of(&h, 2, -p.x, p.y), "{p}");
+            assert_eq!(of(&h, 2, p.x, p.y), 0.);
+        }
+        assert!(of(&h, 1, 70., 0.) > 0.9);
+
+        // The next stroke goes where the mesh is now, just below the raised
+        // point and above where the mesh was: the middle joint takes both back.
+        h.editor.commands.push(EditorCommand::ChooseJoint(joints[0]));
+        h.editor.sculpt.radius = 8.;
+        h.frame(vec![]);
+        let raised = at(&h, 70., 37.);
+        h.frame(press(raised));
+        h.frame(vec![Harness::button(raised, false)]);
+        h.frame(vec![]);
+        assert_eq!(h.editor.history.undo_len(), steps + 2);
+        let left = of(&h, 1, 70., 0.);
+        assert!(left < 0.7 && (of(&h, 0, 70., 0.) + left - 1.).abs() < 1e-5, "{left}");
+        assert_eq!((of(&h, 2, -70., 0.), of(&h, 0, -70., 0.)), (left, of(&h, 0, 70., 0.)));
+        assert!(of(&h, 1, 60., 0.) > 0.5, "beside the brush");
+        let after = grid4d_io::to_bytes(&h.doc).unwrap();
+        for _ in 0..2 {
+            h.editor.commands.push(EditorCommand::Undo);
+        }
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), before);
+        for _ in 0..2 {
+            h.editor.commands.push(EditorCommand::Redo);
+        }
+        h.frame(vec![]);
+        assert_eq!(grid4d_io::to_bytes(&h.doc).unwrap(), after);
+
+        // A locked joint cannot be painted.
+        h.editor.commands.push(EditorCommand::ChooseJoint(joints[1]));
+        h.editor.commands.push(EditorCommand::LockJoint {
+            node: board,
+            joint: 1,
+            others: false,
+        });
+        h.frame(vec![]);
+        let steps = h.editor.history.undo_len();
+        h.frame(press(pos));
+        h.frame(vec![Harness::button(pos, false)]);
+        assert_eq!(h.editor.history.undo_len(), steps);
+        assert!(
+            h.editor
+                .status_hint
+                .is_some_and(|t| t.starts_with("This joint is locked"))
+        );
+    }
+
+    #[test]
+    fn a_right_click_lists_the_joints_that_move_the_point() {
+        let (mut h, _, joints) = bound_board();
+        h.editor.weight.weight = 0.25;
+        h.editor.commands.push(EditorCommand::FillJointWeights);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        // A quarter of the way up with the raised joint.
+        let pos = h.viewport.screen_position(Vec3::new(-50., 10., 0.)).unwrap();
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut click = |pos| {
+            h.frame(vec![Event::PointerMoved(pos), button(pos, true)]);
+            h.frame(vec![button(pos, false)]);
+            h.editor.joint_paint.here.clone()
+        };
+        let here = click(pos);
+        assert_eq!(here.iter().map(|j| j.0).collect::<Vec<_>>(), [joints[0], joints[1]]);
+        assert!((here[0].1 - 0.75).abs() < 1e-4 && (here[1].1 - 0.25).abs() < 1e-4);
+        assert_eq!(click(Pos2::new(30., 300.)), [], "beside the mesh");
+    }
+
     #[test]
     fn paint_weights_create_on_change_only_and_round_trip_as_one_edit() {
         use grid4d_scene::{MeshHandle, Node, Tags, VertexMap};
@@ -2158,7 +2361,7 @@ mod tests {
         let id = h.doc.scene.insert(Node::new("Plane", ObjectKind::polygon(mesh)));
         h.editor.selection.set_single(id);
         h.editor.tool = Tool::Paint;
-        h.editor.paint_weights = true;
+        h.editor.paint_kind = PaintKind::Map;
         h.editor.sculpt.strength = 1.;
         h.frame(vec![]);
         let pos = h.viewport.screen_position(Vec3::ZERO).unwrap();

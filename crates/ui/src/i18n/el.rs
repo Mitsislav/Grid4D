@@ -401,6 +401,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Align to Surface", "Ευθυγράμμιση στην επιφάνεια"),
     ("All", "Όλα"),
     ("All Frames", "Όλα τα καρέ"),
+    ("All Joints", "Όλες οι αρθρώσεις"),
     ("All Objects", "Όλα τα αντικείμενα"),
     ("All Views", "Όλες οι προβολές"),
     ("Along Direction", "Κατά την κατεύθυνση"),
@@ -528,6 +529,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Before its first render, Grid4D has the graphics card render a small test scene. The result was wrong, so the processor renders instead. A newer driver for the graphics card may help.",
         "Πριν από την πρώτη απόδοση, το Grid4D δοκιμάζει την κάρτα γραφικών σε μια μικρή σκηνή. Το αποτέλεσμα ήταν λάθος, οπότε την απόδοση την κάνει ο επεξεργαστής. Ίσως βοηθήσει ένας νεότερος οδηγός (driver) για την κάρτα.",
     ),
+    ("Below", "Κάτω από"),
     ("Bend", "Κάμψη"),
     ("Bends its parent's subtree", "Κάμπτει το υποδέντρο του γονέα του"),
     (
@@ -680,6 +682,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Clear Render Region", "Καθαρισμός περιοχής render"),
     ("Clear Seams", "Καθαρισμός ραφών"),
     ("Clear Simulation Cache", "Καθαρισμός αποθηκευμένης προσομοίωσης"),
+    ("Clear Small Weights", "Καθαρισμός μικρών βαρών"),
+    ("Clear Small Weights…", "Καθαρισμός μικρών βαρών…"),
     ("Clear Weights", "Μηδενισμός βαρών"),
     ("Clearcoat", "Βερνίκι"),
     ("Clearcoat Texture", "Υφή βερνικιού"),
@@ -974,6 +978,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Drop to merge {0}", "Αφήστε για συγχώνευση: {0}"),
     ("Drop to open {0}", "Αφήστε για άνοιγμα: {0}"),
     ("Drop to use {0} as the sound", "Αφήστε για να γίνει ο ήχος: {0}"),
+    (
+        "Drops the weights that hardly move anything",
+        "Αφαιρεί τα βάρη που δεν κινούν σχεδόν τίποτα",
+    ),
     ("Duplicate", "Διπλότυπο"),
     ("Dynamic", "Δυναμικό"),
     ("EXR 32-bit", "EXR 32 bit"),
@@ -1449,8 +1457,14 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Joint Tool: Ctrl+click places a joint, or puts one into a bone · drag moves a joint · click selects · Esc cancels",
         "Εργαλείο Αρθρώσεων: Ctrl+κλικ τοποθετεί άρθρωση ή προσθέτει μία μέσα σε οστό · σύρσιμο μετακινεί άρθρωση · κλικ επιλέγει · Esc ακυρώνει",
     ),
+    ("Joint Weights", "Βάρη αρθρώσεων"),
     ("Joints", "Αρθρώσεις"),
+    ("Joints Here", "Αρθρώσεις εδώ"),
     ("Joints per Point", "Αρθρώσεις ανά σημείο"),
+    (
+        "Joints with a partner on the other side: {0} · on the plane: {1} · without a partner: {2}",
+        "Αρθρώσεις με ταίρι στην άλλη πλευρά: {0} · πάνω στο επίπεδο: {1} · χωρίς ταίρι: {2}",
+    ),
     (
         "Jumps up with the value below and fades by the rate each second (effectors' lists)",
         "Ανεβαίνει μαζί με την τιμή από κάτω και σβήνει κατά τον ρυθμό κάθε δευτερόλεπτο (λίστες επιδραστών)",
@@ -1581,10 +1595,17 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Loading the sound…", "Φόρτωση του ήχου…"),
     ("Loading…  ·  {0}", "Φόρτωση…  ·  {0}"),
     ("Load…", "Φόρτωση…"),
+    ("Lock Joint", "Κλείδωμα άρθρωσης"),
+    ("Lock Other Joints", "Κλείδωμα των άλλων αρθρώσεων"),
     ("Lock Ratio", "Κλείδωμα αναλογίας"),
+    ("Lock {0}", "Κλείδωμα: {0}"),
     (
         "Locked: not pickable or movable in the views",
         "Κλειδωμένο: δεν επιλέγεται ούτε μετακινείται στις προβολές",
+    ),
+    (
+        "Locked: painting and the commands leave its weights alone. Ctrl+click: all the others",
+        "Κλειδωμένη: η ζωγραφική και οι εντολές δεν αλλάζουν τα βάρη της. Ctrl+κλικ: όλες οι άλλες",
     ),
     ("Loft", "Loft"),
     ("Look At", "Στόχευση"),
@@ -1642,6 +1663,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Makes each copy bigger or smaller by up to this much",
         "Μεγαλώνει ή μικραίνει κάθε αντίγραφο έως τόσο",
+    ),
+    (
+        "Makes one side of the selected mesh's weights like the other",
+        "Κάνει τα βάρη της μίας πλευράς του επιλεγμένου πλέγματος ίδια με της άλλης",
     ),
     (
         "Manager: listed in the Object Manager",
@@ -1718,6 +1743,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Mirror Joints", "Κατοπτρισμός Αρθρώσεων"),
     ("Mirror Joints…", "Κατοπτρισμός Αρθρώσεων…"),
     ("Mirror Plane", "Επίπεδο κατοπτρισμού"),
+    ("Mirror Weights", "Κατοπτρισμός βαρών"),
+    ("Mirror Weights…", "Κατοπτρισμός βαρών…"),
     ("Mirror X", "Κατοπτρισμός X"),
     ("Mirror Y", "Κατοπτρισμός Y"),
     ("Mirror Z", "Κατοπτρισμός Z"),
@@ -2023,11 +2050,17 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("PNG Passes", "Περάσματα σε PNG"),
     ("Pack Islands", "Τακτοποίηση νησιών"),
     ("Paint", "Ζωγραφική"),
+    ("Paint Joint Weights", "Ζωγραφική βαρών αρθρώσεων"),
     ("Paint Vertex Colours", "Ζωγραφική χρωμάτων κορυφών"),
     ("Paint Vertex Weights", "Ζωγραφική βαρών κορυφών"),
+    ("Paint Weights", "Ζωγραφική βαρών"),
     (
         "Paint point colours. Shift smooths, Ctrl erases, Esc cancels",
         "Ζωγραφική στις κορυφές. Shift για εξομάλυνση, Ctrl για σβήσιμο, Esc για ακύρωση",
+    ),
+    (
+        "Paint the joint's weights · Shift smooths · Ctrl swaps Add and Subtract · right click: the joints here · Esc cancels",
+        "Ζωγραφική των βαρών της άρθρωσης · Shift: εξομάλυνση · Ctrl: εναλλαγή Πρόσθεσης και Αφαίρεσης · δεξί κλικ: οι αρθρώσεις εδώ · Esc: ακύρωση",
     ),
     (
         "Paint weights · Shift smooths · Ctrl swaps Add and Subtract · Esc cancels",
@@ -2603,6 +2636,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Select a material and objects first",
         "Επιλέξτε πρώτα ένα υλικό και αντικείμενα",
     ),
+    (
+        "Select a mesh that is bound to joints",
+        "Επιλέξτε ένα πλέγμα που έχει συνδεθεί με αρθρώσεις",
+    ),
     ("Select a polygon object", "Επιλέξτε ένα πολυγωνικό αντικείμενο"),
     (
         "Select a polygon object and a Vertex Colour tag",
@@ -2632,6 +2669,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Select an object to edit its coordinates.",
         "Επιλέξτε ένα αντικείμενο για να επεξεργαστείτε τις συντεταγμένες του.",
+    ),
+    (
+        "Select an unlocked mesh that is bound to joints, without hidden faces (Q switches a Subdivision Surface over it off)",
+        "Επιλέξτε ένα ξεκλείδωτο πλέγμα συνδεδεμένο με αρθρώσεις, χωρίς κρυμμένες έδρες (το Q απενεργοποιεί μια Επιφάνεια υποδιαίρεσης πάνω του)",
     ),
     (
         "Select an unlocked polygon object without deformers or hidden faces and choose the colour tag",
@@ -2958,6 +2999,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ),
     ("The Graphics Card Is Not Used", "Η κάρτα γραφικών δεν χρησιμοποιείται"),
     ("The Mesh Is Sculpted", "Το πλέγμα έχει γλυπτική"),
+    (
+        "The Paint tool on how much each joint moves the points of the selected mesh",
+        "Το εργαλείο Ζωγραφικής για το πόσο κινεί κάθε άρθρωση τα σημεία του επιλεγμένου πλέγματος",
+    ),
     ("The Render Queue Is Rendering", "Η ουρά render κάνει render"),
     (
         "The Render Queue renders saved documents: save this one, then add it.",
@@ -2984,6 +3029,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "The aperture's shape: 0 round, else a polygon (out-of-focus highlights take it)",
         "Το σχήμα του διαφράγματος: 0 στρογγυλό, αλλιώς πολύγωνο (το παίρνουν οι εκτός εστίασης ανταύγειες)",
+    ),
+    (
+        "The axis of the mesh that turns over",
+        "Ο άξονας του πλέγματος που αντιστρέφεται",
     ),
     ("The axis that turns over", "Ο άξονας που αντιστρέφεται"),
     (
@@ -3134,6 +3183,14 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Τα επιλεγμένα αντικείμενα δεν έχουν κίνηση: καταγράψτε κλειδιά με F9",
     ),
     (
+        "The selected points at once, or all when none is selected",
+        "Τα επιλεγμένα σημεία μονομιάς, ή όλα όταν δεν έχει επιλεγεί κανένα",
+    ),
+    (
+        "The side that stays; the other one is made like it",
+        "Η πλευρά που μένει· η άλλη γίνεται ίδια με αυτήν",
+    ),
+    (
         "The simulation cache is full ({0} MB): raise Cache Memory in the Project settings",
         "Η μνήμη προσομοίωσης γέμισε ({0} MB): αυξήστε τη Μνήμη αποθήκευσης στις Ρυθμίσεις έργου",
     ),
@@ -3215,9 +3272,14 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Μετά ορίστε τις επιλογές του και Εφαρμογή στον Διαχειριστή ιδιοτήτων",
     ),
     ("Thickness", "Πάχος"),
+    ("This Joint", "Αυτή η άρθρωση"),
     (
         "This build has no licence list.",
         "Αυτή η έκδοση δεν έχει λίστα αδειών.",
+    ),
+    (
+        "This joint is locked: choose another one or open its padlock",
+        "Αυτή η άρθρωση είναι κλειδωμένη: επιλέξτε άλλη ή ανοίξτε το λουκέτο της",
     ),
     ("Threshold", "Κατώφλι"),
     (
@@ -3409,7 +3471,15 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Weight", "Βάρος"),
     ("Weighted Normals", "Σταθμισμένες κάθετες"),
     ("Weights", "Βάρη"),
+    (
+        "Weights Tag · double-click paints the weights",
+        "Ετικέτα βαρών · διπλό κλικ: ζωγραφική των βαρών",
+    ),
     ("Weights from Selection", "Βάρη από την επιλογή"),
+    (
+        "Weights under this are set to 0; the others of the point fill up",
+        "Τα βάρη κάτω από αυτό γίνονται 0· τα υπόλοιπα του σημείου συμπληρώνουν",
+    ),
     ("Weld", "Συγκόλληση"),
     ("Weld Points", "Συγκόλληση σημείων"),
     (

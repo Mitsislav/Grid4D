@@ -584,6 +584,36 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
                 editor.binding.open = Some(crate::binding::Purpose::Bind);
                 ui.close();
             }
+            let bound = crate::joint_weights::bound(&doc.scene, editor.selection.as_slice()).next();
+            let bound = bound.map(|(id, ..)| id);
+            for (label, hint, command) in [
+                (
+                    key("Paint Weights"),
+                    key("The Paint tool on how much each joint moves the points of the selected mesh"),
+                    bound.map(EditorCommand::PaintWeights),
+                ),
+                (
+                    key("Mirror Weights…"),
+                    key("Makes one side of the selected mesh's weights like the other"),
+                    Some(EditorCommand::OpenWeights(crate::joint_weights::Dialog::Mirror)),
+                ),
+                (
+                    key("Clear Small Weights…"),
+                    key("Drops the weights that hardly move anything"),
+                    Some(EditorCommand::OpenWeights(crate::joint_weights::Dialog::ClearSmall)),
+                ),
+            ] {
+                let item = ui
+                    .add_enabled(bound.is_some(), Button::new(tr(label)))
+                    .on_hover_text(tr(hint))
+                    .on_disabled_hover_text(tr("Select a mesh that is bound to joints"));
+                if item.clicked()
+                    && let Some(command) = command
+                {
+                    editor.commands.push(command);
+                    ui.close();
+                }
+            }
         });
 
         ui.menu_button(tr("Simulate"), |ui| {

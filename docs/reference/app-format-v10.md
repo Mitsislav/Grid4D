@@ -17,11 +17,12 @@ losing it.
 | 22.1 | Version number 10 in document.json, same zip entries as v9 | No change to the scene |
 | 22.2 | The object kind `joint` (see [object-joint.md](object-joint.md)) | No joints |
 | 22.3 | The object kind `skin`, the tag `weights` and its entries `weights/<n>.bin` (see [deformer-skin.md](deformer-skin.md)) | No skin |
+| 22.4 | `locked` on the joints of a `weights` tag (see [paint-joint-weights.md](paint-joint-weights.md)) | Not locked |
 | 22.5 | The tags `ik` and `constraint`, more fields on `target`, track parameters for them | None; Target tags aim as before |
 | 22.6 | The object kind `morph`, its entries and a track parameter per shape | None |
 | 22.7 | The document's table of motions, the tag that places clips | None |
 
-22.1 – 22.3 are written so far. Each later step fixes its fields here and in
+22.1 – 22.4 are written so far. Each later step fixes its fields here and in
 [FILE_FORMAT.md](../FILE_FORMAT.md) when it lands. The version is frozen when
 Grid4D 1.8 is released; until then builds between releases may write files that
 1.8 does not read.
