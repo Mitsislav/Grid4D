@@ -203,11 +203,10 @@ fn look_at(doc: &mut Document, id: NodeId, aim: NodeId) {
     tag(
         doc,
         id,
-        Tag::Target {
+        Tag::Target(grid4d_scene::Target {
             target: Some(aim),
-            up: None,
-            pitch: true,
-        },
+            ..grid4d_scene::Target::default()
+        }),
     );
 }
 

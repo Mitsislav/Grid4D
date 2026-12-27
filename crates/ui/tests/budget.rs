@@ -281,6 +281,110 @@ fn a_character_that_changes_shape() {
     }
 }
 
+/// A crowd of 60-joint characters, each with four IK limbs, a head that looks
+/// at the next one and something held in both hands (step 22.5): what working
+/// the poses out costs, apart from the rest of the frame.
+#[test]
+#[ignore = "a measurement; run by hand in release"]
+fn a_crowd_that_is_posed() {
+    use grid4d_eval::Poses;
+    use grid4d_scene::{
+        Axis, Constraint, ConstraintTarget, Curve, Ik, Joint, Key, Node, NodeId, ObjectKind, Param, Tag, Target, Track,
+    };
+    for characters in [1_u16, 20, 100] {
+        let mut doc = Document::new("crowd");
+        let mut head_before: Option<NodeId> = None;
+        for c in 0..characters {
+            let start = Vec3::new(f32::from(c % 10) * 120.0, 100.0, f32::from(c / 10) * 120.0);
+            let mut hips = Node::new("Hips", ObjectKind::Joint(Joint::default())).with_position(start);
+            hips.data.tracks.push(Track {
+                param: Param::Position(Axis::Y),
+                curve: Curve::from_keys([Key::new(0.0, 100.0), Key::new(45.0, 80.0), Key::new(90.0, 100.0)]),
+            });
+            let hips = doc.scene.insert(hips);
+            let chain = |doc: &mut Document, way: Vec3, count: usize| {
+                let mut ids = vec![hips];
+                for i in 0..count {
+                    let at = way + Vec3::Z * if i % 2 == 0 { 2.0 } else { -2.0 };
+                    let joint = Node::new("Joint", ObjectKind::Joint(Joint::default())).with_position(at);
+                    let above = ids[ids.len() - 1];
+                    ids.push(doc.scene.insert_child(above, joint).unwrap());
+                }
+                ids
+            };
+            // 1 + 4 × 12 + 11 = 60 joints.
+            let mut hands = Vec::new();
+            for (n, way) in [
+                Vec3::new(2.0, -7.0, 0.0),
+                Vec3::new(-2.0, -7.0, 0.0),
+                Vec3::new(5.0, 3.0, 0.0),
+                Vec3::new(-5.0, 3.0, 0.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let limb = chain(&mut doc, way * 1.2, 12);
+                // Two bones for the legs, all twelve for the arms.
+                let (root, end) = if n < 2 { (limb[1], limb[3]) } else { (limb[1], limb[12]) };
+                let place = doc.scene.world_matrix(end).w_axis.truncate();
+                let goal = doc
+                    .scene
+                    .insert(Node::new("Goal", ObjectKind::Null).with_position(place));
+                let pole = doc
+                    .scene
+                    .insert(Node::new("Pole", ObjectKind::Null).with_position(place + Vec3::Z * 50.0));
+                doc.scene.get_mut(root).unwrap().data.tags.push(Tag::Ik(Ik {
+                    end: Some(end),
+                    goal: Some(goal),
+                    pole: Some(pole),
+                    ..Ik::default()
+                }));
+                hands.push(end);
+            }
+            let spine = chain(&mut doc, Vec3::Y * 6.0, 11);
+            let head = spine[11];
+            doc.scene.get_mut(head).unwrap().data.tags.push(Tag::Target(Target {
+                target: head_before.or(Some(hands[0])),
+                ..Target::default()
+            }));
+            head_before = Some(head);
+            let mut held = Node::new("Held", ObjectKind::Null);
+            held.data.tags.push(Tag::Constraint(Constraint {
+                targets: vec![
+                    ConstraintTarget::new(0, Some(hands[2])),
+                    ConstraintTarget::new(1, Some(hands[3])),
+                ],
+                ..Constraint::default()
+            }));
+            doc.scene.insert(held);
+        }
+        let mut poses = Poses::default();
+        let mut times = Vec::new();
+        for k in 0..200_u32 {
+            let started = Instant::now();
+            poses.evaluate(&doc.scene, f64::from(k % 90));
+            times.push(started.elapsed());
+        }
+        times.sort();
+        println!(
+            "{characters} characters: poses in {:.2?} (worst {:.2?})",
+            times[100], times[199]
+        );
+        assert!(times[100] < Duration::from_millis(4), "{:.2?}", times[100]);
+    }
+    // Objects without such tags: only looked through.
+    let mut doc = Document::new("plain");
+    for _ in 0..10_000 {
+        doc.scene.insert(Node::new("Null", ObjectKind::Null));
+    }
+    let mut poses = Poses::default();
+    let started = Instant::now();
+    for k in 0..200_u32 {
+        poses.evaluate(&doc.scene, f64::from(k));
+    }
+    println!("10 000 plain objects: {:.2?}", started.elapsed() / 200);
+}
+
 /// Painting the weights of 60 joints on 50 000 polygons that bend with them
 /// (step 22.4): the viewport as the program shows it, the brush going round and
 /// round, a new stroke every second.

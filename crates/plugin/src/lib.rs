@@ -214,6 +214,7 @@ pub struct Context<'a> {
     pub active: Option<NodeId>,
     pub frame: f64,
     shapes: &'a dyn Fn(NodeId) -> Option<PolyMesh>,
+    places: Option<&'a dyn Fn(NodeId) -> Mat4>,
 }
 
 impl std::fmt::Debug for Context<'_> {
@@ -243,6 +244,17 @@ impl<'a> Context<'a> {
             active,
             frame,
             shapes,
+            places: None,
+        }
+    }
+
+    /// `places` gives an object's world matrix where it is shown: tags such as
+    /// a Constraint may put it elsewhere than its keys do.
+    #[must_use]
+    pub fn with_places(self, places: &'a dyn Fn(NodeId) -> Mat4) -> Self {
+        Self {
+            places: Some(places),
+            ..self
         }
     }
 
@@ -257,7 +269,10 @@ impl<'a> Context<'a> {
     /// `id`'s placement in the world at the frame.
     #[must_use]
     pub fn world_matrix(&self, id: NodeId) -> Mat4 {
-        self.document.scene.world_matrix_at(id, self.frame)
+        self.places.map_or_else(
+            || self.document.scene.world_matrix_at(id, self.frame),
+            |places| places(id),
+        )
     }
 }
 

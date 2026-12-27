@@ -317,12 +317,12 @@ fn copy(
     let mut data = original.data.clone();
     data.transform = original.data.transform_at(frame);
     // A simulated object where the simulation put it, under the same parent.
-    // So is one on a path, whose copy needs no path any more.
-    let on_path = eval.on_path(node.id).then_some(node.world);
-    if on_path.is_some() {
-        data.tags.retain(|t| !matches!(t, Tag::AlongPath(_)));
+    // So is one that tags pose, whose copy needs these tags no more.
+    let posed = eval.poses().is_posed(node.id).then_some(node.world);
+    if posed.is_some() {
+        data.tags.retain(|t| !t.poses());
     }
-    if let Some(world) = simulated.get(node.id).or(on_path) {
+    if let Some(world) = simulated.get(node.id).or(posed) {
         let parent = original
             .parent()
             .and_then(|p| eval.nodes().iter().find(|n| n.id == p))

@@ -229,6 +229,66 @@ fn full_document() -> (Document, SimulationCache) {
     doc.scene
         .insert_child(shin, Node::new("Skin", ObjectKind::Skin(skin)))
         .unwrap();
+    // 22.5: the leg's foot on a goal, a cup handed from one object to another
+    // that also turns, and an eye whose X axis looks at it, all keyed.
+    let null = |name: &str, x: f32| Node::new(name, ObjectKind::Null).with_position(Vec3::new(x, 0.0, 40.0));
+    let (goal, pole) = (doc.scene.insert(null("Goal", 5.0)), doc.scene.insert(null("Pole", 0.0)));
+    let keyed = |param, keys: [(f64, f32); 2]| Track {
+        param,
+        curve: Curve::from_keys(keys.map(|(frame, value)| Key::new(frame, value))),
+    };
+    let hip = &mut doc.scene.get_mut(leg[0]).unwrap().data;
+    hip.tags.push(Tag::Ik(grid4d_scene::Ik {
+        end: Some(leg[2]),
+        goal: Some(goal),
+        pole: Some(pole),
+        turn_end: false,
+        strength: 0.75,
+    }));
+    hip.tracks.push(keyed(Param::IkStrength, [(0.0, 0.0), (10.0, 1.0)]));
+    let mut cup = Node::new("Cup", ObjectKindTag::Cylinder.default_kind());
+    cup.data.tags = vec![
+        Tag::Constraint(grid4d_scene::Constraint {
+            id: 3,
+            mode: grid4d_scene::ConstraintMode::Parent,
+            strength: 0.5,
+            targets: vec![
+                grid4d_scene::ConstraintTarget {
+                    id: 1,
+                    object: Some(goal),
+                    weight: 0.25,
+                    offset_position: Vec3::new(1.0, -2.0, 3.0),
+                    offset_rotation: Quat::from_xyzw(0.5, -0.5, 0.5, 0.5),
+                },
+                grid4d_scene::ConstraintTarget::new(0, Some(leg[3])),
+            ],
+        }),
+        Tag::Constraint(grid4d_scene::Constraint {
+            mode: grid4d_scene::ConstraintMode::Rotation,
+            ..grid4d_scene::Constraint::default()
+        }),
+        Tag::Constraint(grid4d_scene::Constraint {
+            id: 1,
+            mode: grid4d_scene::ConstraintMode::Position,
+            targets: Vec::new(),
+            ..grid4d_scene::Constraint::default()
+        }),
+    ];
+    cup.data.tracks = vec![
+        keyed(Param::ConstraintStrength(3), [(0.0, 1.0), (30.0, 0.5)]),
+        keyed(Param::ConstraintWeight(3, 1), [(0.0, 1.0), (20.0, 0.0)]),
+        keyed(Param::ConstraintWeight(3, 0), [(0.0, 0.0), (20.0, 1.0)]),
+    ];
+    let cup = doc.scene.insert(cup);
+    let mut eye = Node::new("Eye", ObjectKindTag::Sphere.default_kind());
+    eye.data.tags = vec![Tag::Target(grid4d_scene::Target {
+        target: Some(cup),
+        axis: grid4d_geom::deformers::AxisDirection::PlusX,
+        strength: 0.5,
+        ..grid4d_scene::Target::default()
+    })];
+    eye.data.tracks = vec![keyed(Param::TargetStrength, [(5.0, 0.0), (15.0, 1.0)])];
+    doc.scene.insert(eye);
     (doc, cache)
 }
 
@@ -1222,11 +1282,10 @@ fn full_v3_document() -> (Document, SimulationCache) {
             scale: false,
             rotation: true,
         },
-        Tag::Target {
+        Tag::Target(grid4d_scene::Target {
             target: Some(sphere),
-            up: None,
-            pitch: true,
-        },
+            ..grid4d_scene::Target::default()
+        }),
         Tag::Material(grid4d_scene::MaterialTag::new(Some(red))),
         Tag::Dynamics(Body::rigid()),
     ];

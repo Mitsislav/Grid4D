@@ -244,10 +244,11 @@ impl Context {
         settings: &ModelingSettings,
         frame: f64,
     ) -> Self {
-        let world = scene.world_matrix_at(id, frame);
+        let poses = grid4d_eval::Poses::at(scene, frame);
+        let world = poses.world(scene, id);
         let path = settings.along_spline.and_then(|spline| {
             let mut curve = spline_polyline(scene, spline, frame)?;
-            let into = world.inverse() * scene.world_matrix_at(spline, frame);
+            let into = world.inverse() * poses.world(scene, spline);
             for point in &mut curve.points {
                 *point = into.transform_point3(*point);
             }

@@ -1001,6 +1001,29 @@ the partner of every point once. It is kept until the mesh changes.
 cargo test --release -p grid4d-ui --test budget -- --ignored --nocapture painting_the_weights
 ```
 
+### Poses: IK, constraints and Target tags (step 22.5)
+
+What working out all tags costs before anything else is evaluated, on one processor
+thread. Each character has 60 joints, two legs of two bones and two arms of eleven with a
+goal and a pole each, a head that looks at the next character, something held in both
+hands, and hips that move, so every pose is new in every frame. Medians of 200 frames,
+measured twice on 2026-12-27.
+
+| Scene | Poses | Slowest frame |
+|-------|-------|---------------|
+| 1 character | 0.02 / 0.02 ms | 0.15 / 0.12 ms |
+| 20 characters | 0.33 / 0.33 ms | 0.64 / 0.53 ms |
+| 100 characters (6 000 joints) | 1.72 / 1.73 ms | 2.75 / 2.84 ms |
+| 10 000 objects without such tags | 0.015 / 0.016 ms | |
+
+The playing character of step 22.3 (50 000 polygons, 60 joints) is as fast as before: with
+the card idle this time, 5.6 ms a frame with a Linear skin and 6.6 ms with Volume. Playing a
+scene with IK, constraints and Target tags allocates nothing.
+
+```text
+cargo test --release -p grid4d-ui --test budget -- --ignored --nocapture a_crowd
+```
+
 ## Benchmarks
 
 `cargo bench -p <crate>` runs a crate's `criterion` benches (CI only builds

@@ -321,7 +321,9 @@ impl OutlinerPanel {
                 Tag::Material(tag) => tag.material.and_then(|m| scene.materials().get(m).map(|mat| (m, mat))),
                 Tag::Phong { .. }
                 | Tag::Protection { .. }
-                | Tag::Target { .. }
+                | Tag::Target(_)
+                | Tag::Ik(_)
+                | Tag::Constraint(_)
                 | Tag::AlongPath(_)
                 | Tag::Dynamics(_)
                 | Tag::VertexColour(_)

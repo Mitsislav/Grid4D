@@ -29,6 +29,7 @@ pub mod optimize;
 pub mod outliner;
 pub mod picture_viewer;
 pub mod plugin_command;
+mod pose_tags;
 pub mod preferences;
 pub mod recovery;
 pub mod render_settings;

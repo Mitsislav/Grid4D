@@ -151,7 +151,7 @@ impl ViewportPanel {
                 if !down {
                     let frame = Rect::from_two_pos(*start, *end);
                     self.gesture = Gesture::None;
-                    self.select_in_frame(rect, frame, editor, target, modifiers);
+                    self.select_in_frame(rect, frame, doc, editor, target, modifiers);
                 }
                 true
             }
@@ -319,9 +319,7 @@ impl ViewportPanel {
                 ComponentHit::Point(i) | ComponentHit::Polygon(i) => [idx(i)].into_iter().collect(),
             };
             let points = selection::points_of(mesh.mesh(), &one, component);
-            let world = self
-                .placed(doc, editor)
-                .map_or_else(|| doc.scene.world_matrix(node), |p| p.world);
+            let world = self.evaluated.poses().world(&doc.scene, node);
             let Some(centre) = centre_of(mesh, &points) else {
                 return false;
             };
@@ -460,6 +458,7 @@ impl ViewportPanel {
         &self,
         rect: Rect,
         frame: Rect,
+        doc: &Document,
         editor: &mut EditorState,
         target: Option<(NodeId, Component)>,
         modifiers: Modifiers,
@@ -513,7 +512,8 @@ impl ViewportPanel {
                     editor.commands.push(EditorCommand::Select { id: node.id, mode });
                 }
             }
-            for id in self.joints_in_frame(rect, frame) {
+            let handles = self.ik_handles_in_frame(rect, doc, frame);
+            for id in self.joints_in_frame(rect, frame).into_iter().chain(handles) {
                 editor.commands.push(EditorCommand::Select { id, mode });
             }
         }

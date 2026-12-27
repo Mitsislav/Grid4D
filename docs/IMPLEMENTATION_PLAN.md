@@ -2398,11 +2398,11 @@ The character goes to other programs as glTF and comes back.
   places, which also ends today's exception for Along Path and Target.
 * **IK** (D78): a tag on the first joint of a chain, with an end joint, a goal
   object and a pole object that the knee points to. Two bones are solved
-  exactly, longer chains step by step from the keyed pose. The result depends
+  exactly, longer chains by bending the keyed pose more or less. The result depends
   only on the frame, never on the frame shown before, so scrubbing, rendering
   and exporting agree. A strength goes from keys (0 %) to the goal (100 %).
 * **Constraints** (D79): one tag, several per object, applied in their order:
-  *Parent*, *Position*, *Rotation*. Each has targets with weights and a
+  *Like a Child*, *Position*, *Rotation*. Each has targets with weights and a
   strength, all animatable, so a hand can take a cup and hand it over. Aiming
   stays the Target tag's job; it gains an axis and a strength.
 * **Morph** (D80): a deformer that keeps named shapes as offsets per point,
@@ -2751,4 +2751,6 @@ Step 22.3 (2026-12-27) binds meshes to them: automatic weights, the Weights
 tag, the Skin deformer, and moved meshes updated on the card in place.
 Step 22.4 (2026-12-27) paints them: the brush on the bent mesh with the total kept
 at 100 %, locked joints, both sides at once, Mirror Weights and Clear Small Weights.
-**Next action:** 22.5, IK, constraints and the new Target.
+Step 22.5 (2026-12-27) worked out poses before shapes: IK with goals and poles that have
+handles in the views, the Constraint tag, an axis and a strength for the Target tag.
+**Next action:** 22.6, Morph.

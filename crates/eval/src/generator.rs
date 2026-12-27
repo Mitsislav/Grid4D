@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use crate::deform::Pictures;
+use crate::{Poses, deform::Pictures};
 use glam::Mat4;
 use grid4d_geom::{
     PolyMesh,
@@ -253,7 +253,7 @@ pub(crate) fn gather(
     id: NodeId,
     options: &Options,
     purpose: Purpose,
-    frame: f64,
+    poses: &Poses,
     pictures: &Pictures,
     stack: &mut Vec<NodeId>,
     inputs: &mut Vec<Input>,
@@ -261,17 +261,17 @@ pub(crate) fn gather(
     inputs.clear();
     stack.clear();
     match options {
-        Options::Sweep(_) => return gather_sweep(scene, id, purpose, frame, inputs),
-        Options::Loft(_) => return gather_loft(scene, id, purpose, frame, inputs),
-        Options::Boolean(_) => return gather_solids(scene, id, purpose, frame, pictures, Operands::Two, 0, inputs),
+        Options::Sweep(_) => return gather_sweep(scene, id, purpose, poses, inputs),
+        Options::Loft(_) => return gather_loft(scene, id, purpose, poses, inputs),
+        Options::Boolean(_) => return gather_solids(scene, id, purpose, poses, pictures, Operands::Two, 0, inputs),
         Options::Symmetry(_) | Options::Join(_) => {
-            return gather_solids(scene, id, purpose, frame, pictures, Operands::All, 0, inputs);
+            return gather_solids(scene, id, purpose, poses, pictures, Operands::All, 0, inputs);
         }
         Options::Reduce(reduce) => {
             let operands = if reduce.together { Operands::All } else { Operands::Each };
-            return gather_solids(scene, id, purpose, frame, pictures, operands, 0, inputs);
+            return gather_solids(scene, id, purpose, poses, pictures, operands, 0, inputs);
         }
-        Options::SplineBoolean(_) => return gather_curves(scene, id, purpose, frame, 0, inputs),
+        Options::SplineBoolean(_) => return gather_curves(scene, id, purpose, poses, 0, inputs),
         Options::Subdivision(_) | Options::Extrude { .. } | Options::Lathe(_) => {}
     }
     let &first = scene.children(id).first()?;
@@ -291,7 +291,7 @@ pub(crate) fn gather(
             return None;
         }
     };
-    let into_generator = scene.world_matrix_at(id, frame).inverse();
+    let into_generator = poses.world(scene, id).inverse();
     stack.push(first);
     while let Some(node_id) = stack.pop() {
         let Some(node) = scene.get(node_id) else { continue };
@@ -299,7 +299,7 @@ pub(crate) fn gather(
         if !purpose.shows(data) || !scene.layers().shows_own(data.layer, purpose == Purpose::Render) || !data.enabled {
             continue; // hidden parts are left out
         }
-        let kind = data.kind_at(frame);
+        let kind = data.kind_at(poses.frame());
         if data.kind.is_generator() {
             // A cage may be a generator of solids (a Join, a Boolean, a
             // Symmetry): its result is smoothed; other generators inside a
@@ -308,10 +308,10 @@ pub(crate) fn gather(
                 && let Some(nested) = options_of_solids(&kind, purpose)
             {
                 let mut gathered = Vec::new();
-                if gather_solids(scene, node_id, purpose, frame, pictures, nested.1, 1, &mut gathered).is_some() {
+                if gather_solids(scene, node_id, purpose, poses, pictures, nested.1, 1, &mut gathered).is_some() {
                     inputs.push(Input {
                         source: Source::Generated(nested.0, gathered),
-                        matrix: into_generator * scene.world_matrix_at(node_id, frame),
+                        matrix: into_generator * poses.world(scene, node_id),
                         links: Vec::new(),
                         operand: 0,
                     });
@@ -319,11 +319,11 @@ pub(crate) fn gather(
             }
             // An Extrude's or a Lathe's spline may be a generator's curve.
             if matches!(options, Options::Extrude { .. } | Options::Lathe(_))
-                && let Some(source) = curve_generator(scene, node_id, &kind, purpose, frame, 1)
+                && let Some(source) = curve_generator(scene, node_id, &kind, purpose, poses, 1)
             {
                 inputs.push(Input {
                     source,
-                    matrix: into_generator * scene.world_matrix_at(node_id, frame),
+                    matrix: into_generator * poses.world(scene, node_id),
                     links: Vec::new(),
                     operand: 0,
                 });
@@ -351,12 +351,12 @@ pub(crate) fn gather(
         };
         if let Some(source) = source {
             let links = match source {
-                Source::Mesh(..) | Source::Primitive(_) => deform::input_chain(scene, node_id, id, frame, pictures),
+                Source::Mesh(..) | Source::Primitive(_) => deform::input_chain(scene, node_id, id, poses, pictures),
                 Source::SplinePrimitive(_) | Source::Text(_) | Source::Spline(..) | Source::Generated(..) => Vec::new(),
             };
             inputs.push(Input {
                 source,
-                matrix: into_generator * scene.world_matrix_at(node_id, frame),
+                matrix: into_generator * poses.world(scene, node_id),
                 links,
                 operand: 0,
             });
@@ -371,15 +371,21 @@ pub(crate) fn gather(
 
 /// The Sweep's inputs: its profile (in the profile's own space) and its path
 /// (in the generator's), both visible, enabled splines; nothing otherwise.
-fn gather_sweep(scene: &Scene, id: NodeId, purpose: Purpose, frame: f64, inputs: &mut Vec<Input>) -> Option<[f32; 3]> {
+fn gather_sweep(
+    scene: &Scene,
+    id: NodeId,
+    purpose: Purpose,
+    poses: &Poses,
+    inputs: &mut Vec<Input>,
+) -> Option<[f32; 3]> {
     let colour = scene.get(id)?.data.display_color;
-    let into_generator = scene.world_matrix_at(id, frame).inverse();
+    let into_generator = poses.world(scene, id).inverse();
     for (k, &child) in scene.children(id).iter().take(2).enumerate() {
         let Some(data) = scene.get(child).map(|node| &node.data) else {
             break;
         };
-        let kind = data.kind_at(frame);
-        let Some(source) = curve_source(scene, child, &kind, purpose, frame, 1) else {
+        let kind = data.kind_at(poses.frame());
+        let Some(source) = curve_source(scene, child, &kind, purpose, poses, 1) else {
             break;
         };
         if !purpose.shows(data) || !scene.layers().shows_own(data.layer, purpose == Purpose::Render) || !data.enabled {
@@ -388,7 +394,7 @@ fn gather_sweep(scene: &Scene, id: NodeId, purpose: Purpose, frame: f64, inputs:
         let matrix = if k == 0 {
             Mat4::IDENTITY
         } else {
-            into_generator * scene.world_matrix_at(child, frame)
+            into_generator * poses.world(scene, child)
         };
         inputs.push(Input {
             source,
@@ -405,21 +411,27 @@ fn gather_sweep(scene: &Scene, id: NodeId, purpose: Purpose, frame: f64, inputs:
 
 /// The Loft's inputs: every visible, enabled spline child, in order, in the
 /// generator's space.
-fn gather_loft(scene: &Scene, id: NodeId, purpose: Purpose, frame: f64, inputs: &mut Vec<Input>) -> Option<[f32; 3]> {
+fn gather_loft(
+    scene: &Scene,
+    id: NodeId,
+    purpose: Purpose,
+    poses: &Poses,
+    inputs: &mut Vec<Input>,
+) -> Option<[f32; 3]> {
     let colour = scene.get(id)?.data.display_color;
-    let into_generator = scene.world_matrix_at(id, frame).inverse();
+    let into_generator = poses.world(scene, id).inverse();
     for &child in scene.children(id) {
         let Some(data) = scene.get(child).map(|node| &node.data) else {
             continue;
         };
-        let kind = data.kind_at(frame);
-        let Some(source) = curve_source(scene, child, &kind, purpose, frame, 1) else {
+        let kind = data.kind_at(poses.frame());
+        let Some(source) = curve_source(scene, child, &kind, purpose, poses, 1) else {
             continue;
         };
         if purpose.shows(data) && scene.layers().shows_own(data.layer, purpose == Purpose::Render) && data.enabled {
             inputs.push(Input {
                 source,
-                matrix: into_generator * scene.world_matrix_at(child, frame),
+                matrix: into_generator * poses.world(scene, child),
                 links: Vec::new(),
                 operand: 0,
             });
@@ -435,12 +447,12 @@ fn gather_curves(
     scene: &Scene,
     id: NodeId,
     purpose: Purpose,
-    frame: f64,
+    poses: &Poses,
     nesting: u32,
     inputs: &mut Vec<Input>,
 ) -> Option<[f32; 3]> {
     let colour = scene.get(id)?.data.display_color;
-    let into_generator = scene.world_matrix_at(id, frame).inverse();
+    let into_generator = poses.world(scene, id).inverse();
     for &child in scene.children(id) {
         let Some(data) = scene.get(child).map(|node| &node.data) else {
             continue;
@@ -448,11 +460,11 @@ fn gather_curves(
         if !purpose.shows(data) || !scene.layers().shows_own(data.layer, purpose == Purpose::Render) || !data.enabled {
             continue;
         }
-        let kind = data.kind_at(frame);
-        if let Some(source) = curve_source(scene, child, &kind, purpose, frame, nesting + 1) {
+        let kind = data.kind_at(poses.frame());
+        if let Some(source) = curve_source(scene, child, &kind, purpose, poses, nesting + 1) {
             inputs.push(Input {
                 source,
-                matrix: into_generator * scene.world_matrix_at(child, frame),
+                matrix: into_generator * poses.world(scene, child),
                 links: Vec::new(),
                 operand: 0,
             });
@@ -469,7 +481,7 @@ fn curve_source(
     id: NodeId,
     kind: &ObjectKind,
     purpose: Purpose,
-    frame: f64,
+    poses: &Poses,
     nesting: u32,
 ) -> Option<Source> {
     match kind {
@@ -478,7 +490,7 @@ fn curve_source(
         ObjectKind::Spline {
             spline, interpolation, ..
         } => Some(Source::Spline(spline.clone(), *interpolation)),
-        _ => curve_generator(scene, id, kind, purpose, frame, nesting),
+        _ => curve_generator(scene, id, kind, purpose, poses, nesting),
     }
 }
 
@@ -489,7 +501,7 @@ fn curve_generator(
     id: NodeId,
     kind: &ObjectKind,
     purpose: Purpose,
-    frame: f64,
+    poses: &Poses,
     nesting: u32,
 ) -> Option<Source> {
     let ObjectKind::SplineBoolean(settings) = *kind else {
@@ -500,7 +512,7 @@ fn curve_generator(
         return None;
     }
     let mut nested = Vec::new();
-    gather_curves(scene, id, purpose, frame, nesting, &mut nested)?;
+    gather_curves(scene, id, purpose, poses, nesting, &mut nested)?;
     Some(Source::Generated(Options::SplineBoolean(settings), nested))
 }
 
@@ -544,7 +556,7 @@ fn gather_solids(
     scene: &Scene,
     id: NodeId,
     purpose: Purpose,
-    frame: f64,
+    poses: &Poses,
     pictures: &Pictures,
     operands: Operands,
     nesting: u32,
@@ -559,7 +571,7 @@ fn gather_solids(
             .and_then(|&c| scene.get(c))
             .map_or(own, |c| c.data.display_color),
     };
-    let into_generator = scene.world_matrix_at(id, frame).inverse();
+    let into_generator = poses.world(scene, id).inverse();
     let mut stack = Vec::new();
     let count = match operands {
         Operands::Two => 2,
@@ -580,8 +592,8 @@ fn gather_solids(
             {
                 continue;
             }
-            let kind = data.kind_at(frame);
-            let matrix = into_generator * scene.world_matrix_at(node_id, frame);
+            let kind = data.kind_at(poses.frame());
+            let matrix = into_generator * poses.world(scene, node_id);
             if let Some(options) = options(&kind, purpose).filter(|_| nesting < MAX_NESTING) {
                 // A generator: its result stands in for it and its children.
                 let mut nested = Vec::new();
@@ -590,7 +602,7 @@ fn gather_solids(
                         scene,
                         node_id,
                         purpose,
-                        frame,
+                        poses,
                         pictures,
                         Operands::Two,
                         nesting + 1,
@@ -600,7 +612,7 @@ fn gather_solids(
                         scene,
                         node_id,
                         purpose,
-                        frame,
+                        poses,
                         pictures,
                         Operands::All,
                         nesting + 1,
@@ -612,7 +624,7 @@ fn gather_solids(
                             scene,
                             node_id,
                             purpose,
-                            frame,
+                            poses,
                             pictures,
                             operands,
                             nesting + 1,
@@ -624,7 +636,7 @@ fn gather_solids(
                         node_id,
                         &options,
                         purpose,
-                        frame,
+                        poses,
                         pictures,
                         &mut Vec::new(),
                         &mut nested,
@@ -653,7 +665,7 @@ fn gather_solids(
                 inputs.push(Input {
                     source,
                     matrix,
-                    links: deform::input_chain(scene, node_id, id, frame, pictures),
+                    links: deform::input_chain(scene, node_id, id, poses, pictures),
                     operand,
                 });
             }
@@ -669,10 +681,10 @@ fn gather_solids(
 pub(crate) fn gather_fracture(
     scene: &Scene,
     id: NodeId,
-    (purpose, frame, pictures): (Purpose, f64, &Pictures),
+    (purpose, poses, pictures): (Purpose, &Poses, &Pictures),
     inputs: &mut Vec<Input>,
 ) -> Option<[f32; 3]> {
-    gather_solids(scene, id, purpose, frame, pictures, Operands::Each, 0, inputs)
+    gather_solids(scene, id, purpose, poses, pictures, Operands::Each, 0, inputs)
 }
 
 /// The meshes of `inputs`, one per operand in order (an operand with no
@@ -1037,6 +1049,16 @@ pub fn generator_curve(scene: &Scene, id: NodeId, frame: f64) -> Option<Polyline
     generator_built(scene, id, frame)?.curve
 }
 
+/// The curve generator of curves `id` makes of its inputs where `poses` put
+/// them; `None` for other objects.
+pub(crate) fn curve_with(scene: &Scene, id: NodeId, poses: &Poses) -> Option<Polyline> {
+    let kind = scene.get(id)?.data.kind_at(poses.frame());
+    let options = options(&kind, Purpose::Editor).filter(|o| matches!(o, Options::SplineBoolean(_)))?;
+    let mut inputs = Vec::new();
+    gather_curves(scene, id, Purpose::Editor, poses, 0, &mut inputs)?;
+    build_all(&inputs, &options).curve
+}
+
 /// [`generator_mesh`] with what else the generator has to say (a Boolean's
 /// cut edges, for Make Editable to select).
 #[must_use]
@@ -1068,7 +1090,7 @@ pub fn generator_at_level(
         id,
         &options,
         Purpose::Editor,
-        frame,
+        &Poses::at(scene, frame),
         pictures,
         &mut Vec::new(),
         &mut inputs,

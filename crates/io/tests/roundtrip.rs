@@ -509,6 +509,100 @@ proptest! {
         prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 9)).is_err());
     }
 
+    /// IK, Constraint and Target tags round-trip with their links, whatever
+    /// comes first in the tree, and their keys; a version 9 file refuses the
+    /// new ones and faces every target with −Z.
+    #[test]
+    fn posing_tags_round_trip_and_a_version_9_file_refuses_them(
+        ends in prop::array::uniform3(prop::option::of(0usize..4)),
+        switches in (any::<bool>(), any::<bool>()),
+        shares in (0.0f32..=1.0, 0.0f32..=1.0, 0.0f32..=1.0),
+        axis in 0usize..6,
+        modes in prop::collection::vec(
+            (0usize..3, prop::collection::vec(
+                (prop::option::of(0usize..4), 0.0f32..=1.0, vector(-500.0..500.0), vector(-3.0..3.0)), 0..5)),
+            0..4,
+        ),
+        keys in prop::collection::vec((0.0f64..200.0, 0.0f32..=1.0), 1..4),
+    ) {
+        use grid4d_scene::{Constraint, ConstraintMode, ConstraintTarget, Ik, Target};
+        let mut doc = Document::new("Poses");
+        let root = doc.scene.insert(Node::new("Root", ObjectKind::Null));
+        let others: Vec<NodeId> = (0..4)
+            .map(|i| doc.scene.insert(Node::new(format!("Other {i}"), ObjectKind::Null)))
+            .collect();
+        let link = |i: Option<usize>| i.map(|i| others[i]);
+        let ik = Ik {
+            end: link(ends[0]), goal: link(ends[1]), pole: link(ends[2]),
+            turn_end: switches.0, strength: shares.0,
+        };
+        let target = Target {
+            target: link(ends[1]), up: link(ends[0]), pitch: switches.1,
+            axis: grid4d_geom::deformers::AxisDirection::ALL[axis], strength: shares.1,
+        };
+        let mut tags = vec![Tag::Ik(ik), Tag::Target(target)];
+        let curve = Curve::from_keys(keys.iter().map(|&(frame, value)| Key::new(frame.round(), value)));
+        let mut params = vec![Param::IkStrength, Param::TargetStrength];
+        // Numbers from the highest down: they are not places in the lists.
+        for (n, (mode, targets)) in modes.iter().enumerate() {
+            let id = Constraint::MAX - 1 - u8::try_from(n).unwrap();
+            let targets: Vec<ConstraintTarget> = targets.iter().enumerate().map(|(t, &(object, weight, at, turn))| {
+                ConstraintTarget {
+                    id: Constraint::MAX_TARGETS - 1 - u8::try_from(t).unwrap(),
+                    object: link(object),
+                    weight,
+                    offset_position: at,
+                    offset_rotation: glam::Quat::from_scaled_axis(turn).normalize(),
+                }
+            }).collect();
+            params.push(Param::ConstraintStrength(id));
+            params.extend(targets.iter().map(|t| Param::ConstraintWeight(id, t.id)));
+            tags.push(Tag::Constraint(Constraint { id, mode: ConstraintMode::ALL[*mode], strength: shares.2, targets }));
+        }
+        let data = &mut doc.scene.get_mut(root).unwrap().data;
+        data.tags.clone_from(&tags);
+        data.tracks = params.iter().map(|&param| Track { param, curve: curve.clone() }).collect();
+        let tracks = data.tracks.clone();
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let loaded = grid4d_io::from_bytes(&bytes).unwrap();
+        prop_assert!(grid4d_io::to_bytes(&loaded).unwrap() == bytes);
+        let find = |name: &str| loaded.scene.iter().find(|(_, n)| n.data.name == name).unwrap();
+        let data = &find("Root").1.data;
+        prop_assert_eq!(&data.tracks, &tracks);
+        let moved = |id: Option<NodeId>| id.map(|id| find(&doc.scene.get(id).unwrap().data.name).0);
+        for (tag, was) in data.tags.iter().zip(&tags) {
+            match (tag, was) {
+                (Tag::Ik(now), Tag::Ik(was)) => prop_assert_eq!(
+                    *now, Ik { end: moved(was.end), goal: moved(was.goal), pole: moved(was.pole), ..*was }
+                ),
+                (Tag::Target(now), Tag::Target(was)) => {
+                    prop_assert_eq!(*now, Target { target: moved(was.target), up: moved(was.up), ..*was });
+                }
+                (Tag::Constraint(now), Tag::Constraint(was)) => {
+                    prop_assert_eq!((now.id, now.mode, now.strength), (was.id, was.mode, was.strength));
+                    prop_assert_eq!(now.targets.len(), was.targets.len());
+                    for (now, was) in now.targets.iter().zip(&was.targets) {
+                        prop_assert_eq!((now.id, now.object, now.weight), (was.id, moved(was.object), was.weight));
+                        prop_assert_eq!(now.offset_position, was.offset_position);
+                        prop_assert!(now.offset_rotation.dot(was.offset_rotation) > 0.999_999);
+                    }
+                }
+                _ => prop_assert!(false, "{:?} came back as {:?}", was, tag),
+            }
+        }
+        prop_assert_eq!(data.tags.len(), tags.len());
+        prop_assert!(grid4d_io::from_bytes(&labelled(&bytes, 9)).is_err());
+        // A Target tag alone, as Grid4D 1.7 reads it.
+        let data = &mut doc.scene.get_mut(root).unwrap().data;
+        data.tags = vec![Tag::Target(target)];
+        data.tracks.clear();
+        let bytes = grid4d_io::to_bytes(&doc).unwrap();
+        let old = grid4d_io::from_bytes(&labelled(&bytes, 9)).unwrap();
+        let (_, node) = old.scene.iter().find(|(_, n)| n.data.name == "Root").unwrap();
+        let Tag::Target(old) = node.data.tags[0] else { panic!("no Target tag") };
+        prop_assert_eq!((old.axis, old.strength, old.pitch), (Target::default().axis, 1.0, target.pitch));
+    }
+
     /// Bound meshes round-trip: links to joints before and after the mesh, and
     /// to none, any bind pose and weights, and both methods of the Skin.
     #[test]

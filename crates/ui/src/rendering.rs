@@ -275,7 +275,7 @@ impl Eye {
                 .nodes()
                 .iter()
                 .find(|n| n.id == id)
-                .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world)
+                .map_or_else(|| evaluated.poses().world(scene, id), |n| n.world)
         };
         let world = world_of(id);
         let ObjectKind::Camera { fov_y_deg, lens } = *node.data.kind_at(frame) else {

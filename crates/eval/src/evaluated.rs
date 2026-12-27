@@ -18,7 +18,7 @@ use grid4d_scene::{
 };
 
 use crate::{
-    CurveHandle, CurveId, Drawable, MaterialLayer, MaterialLayers, MeshKey, Shading, Surface,
+    CurveHandle, CurveId, Drawable, MaterialLayer, MaterialLayers, MeshKey, Poses, Shading, Surface,
     curve::{CachedCurve, CurveSource},
     deform::{self, Active, Base, Deformed, Link},
     drawable,
@@ -255,12 +255,8 @@ pub struct EvaluatedScene {
     deferring: bool,
     /// Whether a generator kept an out-of-date result in the last update.
     walk_stack: Vec<WalkItem>,
-    /// Scratch space for Target tags: node index by id, and the corrections of
-    /// turned objects whose subtree is being visited.
-    aim_index: HashMap<NodeId, usize>,
-    aim_stack: Vec<(u32, Mat4)>,
-    /// The curve Along Path tags read, kept between objects and updates.
-    riding: Riding,
+    /// Where everything is at the frame: keys and the tags that pose objects.
+    poses: Poses,
     /// Scratch space for Instances: node index by id, and the Instances
     /// being expanded (to refuse cycles).
     instance_index: HashMap<NodeId, usize>,
@@ -586,6 +582,18 @@ impl EvaluatedScene {
         skins.begin();
         let mut deform_timed = false;
         let materials = scene.materials();
+        // Where everything is, before anything is made of it.
+        let sculpt_level = self.sculpt_level;
+        self.poses.update(scene, frame, &mut |poses, id| {
+            path_handle(
+                scene,
+                (poses, id),
+                (purpose, pictures, sculpt_level),
+                (curve_cache, generated, inputs, cage_stack),
+                revision,
+            )
+        });
+        let poses = &self.poses;
         // The depth of the cage being consumed (its roots wait in
         // `pending_cages`).
         // With whether the cage's curves are hidden too (a Spline Boolean's).
@@ -632,7 +640,7 @@ impl EvaluatedScene {
                 }
             }
             // Its deformer children reach it and everything below it.
-            deform_timed |= deform::push_children(scene, (id, depth), frame, pictures, weightings, active);
+            deform_timed |= deform::push_children(scene, (id, depth), poses, pictures, weightings, active);
             // Its Material tags' material and layers, else the nearest ancestor's.
             while material_stack.last().is_some_and(|&(d, _, _)| d >= depth) {
                 material_stack.pop();
@@ -855,11 +863,11 @@ impl EvaluatedScene {
                 } if data.enabled && switches.generators => {
                     pending_cages.extend(scene.children(id).iter().map(|&c| (c, false)));
                     let mut gathered = Vec::new();
-                    generator::gather_fracture(scene, id, (purpose, frame, pictures), &mut gathered).map(|_| {
+                    generator::gather_fracture(scene, id, (purpose, poses, pictures), &mut gathered).map(|_| {
                         generator::set_sculpt_level(&mut gathered, sculpt_choice);
                         let centres = match (fracture.mode, fracture.points, source) {
                             (FractureMode::Cells, CellPoints::ObjectPoints, Some(source)) => {
-                                cell_centres(scene, *source, world.inverse(), frame)
+                                cell_centres(scene, *source, poses.world(scene, id).inverse(), poses)
                             }
                             _ => Vec::new(),
                         };
@@ -926,10 +934,10 @@ impl EvaluatedScene {
                     options,
                     revision,
                     purpose,
-                    frame,
+                    poses,
                     pictures,
                     deferring,
-                    self.sculpt_level,
+                    sculpt_level,
                 ) {
                     stale |= result.stale;
                     let mesh = &result.mesh;
@@ -1015,10 +1023,10 @@ impl EvaluatedScene {
                         scene,
                         tags: &data.tags,
                         weights,
-                        frame,
+                        poses,
                         pictures,
                     };
-                    deform::chain(active, (scene.world_matrix_at(id, frame), object), skins, links);
+                    deform::chain(active, (poses.world(scene, id), object), skins, links);
                     // (None: only a Skin reaches it and it has no weights, or
                     // its joints are where they were.)
                     if !links.is_empty()
@@ -1090,37 +1098,11 @@ impl EvaluatedScene {
             });
             true
         });
-        // Deformers' fields that read the time change every frame too.
-        self.animated = deform_timed
-            || self
-                .nodes
-                .iter()
-                .any(|n| scene.get(n.id).is_some_and(|node| !node.data.tracks.is_empty()));
-        if self.animated {
-            animate(scene, &mut self.nodes, self.frame, &mut self.world_stack);
-        }
-        self.riding.riders.clear();
-        if self.nodes.iter().any(|n| {
-            scene
-                .get(n.id)
-                .is_some_and(|node| node.data.tags.along_path().is_some())
-        }) {
-            apply_paths(
-                scene,
-                self.frame,
-                &mut self.nodes,
-                &self.curves,
-                &mut self.aim_index,
-                &mut self.aim_stack,
-                &mut self.riding,
-            );
-        }
-        if self
-            .nodes
-            .iter()
-            .any(|n| scene.get(n.id).is_some_and(|node| node.data.tags.aim().is_some()))
-        {
-            apply_aims(scene, &mut self.nodes, &mut self.aim_index, &mut self.aim_stack);
+        // Deformers' fields that read the time change every frame too; so may
+        // anything a hidden object moves (a joint, a target, a path).
+        self.animated = deform_timed || scene.iter().any(|(_, node)| !node.data.tracks.is_empty());
+        if self.animated || !self.poses.is_empty() {
+            place_nodes(scene, &self.poses, &mut self.nodes, &mut self.world_stack);
         }
         // Simulated objects where the simulation put them.
         crate::overrides::apply(&self.overrides, &mut self.nodes, &mut self.override_stack);
@@ -1139,7 +1121,7 @@ impl EvaluatedScene {
         };
         build_instances(
             scene,
-            (self.frame, self.seconds(), self.field_preview),
+            (&self.poses, self.seconds(), self.field_preview),
             (&timing, &mut self.recorded),
             &self.pictures,
             &mut self.nodes,
@@ -1256,11 +1238,11 @@ impl EvaluatedScene {
         &self.joints
     }
 
-    /// Whether `id`'s Along Path tag put it on its path in the last update
-    /// (its place then is not its transform's).
+    /// Where everything is at the frame, hidden objects too, and what tags
+    /// decide about it (a simulation's places are not in it).
     #[must_use]
-    pub fn on_path(&self, id: NodeId) -> bool {
-        self.riding.riders.contains(&id)
+    pub const fn poses(&self) -> &Poses {
+        &self.poses
     }
 
     /// The clones of the visible, enabled Cloners (by Cloner in pre-order, in
@@ -1682,12 +1664,12 @@ fn catmull_rom(points: &[Vec3], closed: bool) -> Vec<Vec3> {
 
 /// A Fracture's cells' centres from object `source`: its points (a polygon
 /// object's, a primitive's), taken into the Fracture's space by `inverse`.
-fn cell_centres(scene: &Scene, source: NodeId, inverse: Mat4, frame: f64) -> Vec<Vec3> {
+fn cell_centres(scene: &Scene, source: NodeId, inverse: Mat4, poses: &Poses) -> Vec<Vec3> {
     let Some(node) = scene.get(source) else {
         return Vec::new();
     };
-    let into = inverse * scene.world_matrix_at(source, frame);
-    let kind = node.data.kind_at(frame);
+    let into = inverse * poses.world(scene, source);
+    let kind = node.data.kind_at(poses.frame());
     let made;
     let points = match &*kind {
         ObjectKind::Polygon { mesh, .. } => mesh.mesh().points(),
@@ -1730,11 +1712,11 @@ pub fn value_colour(value: f32) -> [f32; 3] {
 }
 
 /// `list` (of an effector at `owner_world`) as layers ready to sample in the
-/// effector's space, appended to `layers`; field objects are read at `frame`
+/// effector's space, appended to `layers`; field objects are read
 /// where evaluation placed them. Returns whether any reads the time.
 fn resolve_fields(
     scene: &Scene,
-    (frame, pictures): (f64, &crate::Pictures),
+    (poses, pictures): (&Poses, &crate::Pictures),
     nodes: &[EvaluatedNode],
     list: &grid4d_scene::FieldList,
     owner_world: Mat4,
@@ -1745,12 +1727,12 @@ fn resolve_fields(
         nodes
             .iter()
             .find(|n| n.id == id)
-            .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world)
+            .map_or_else(|| poses.world(scene, id), |n| n.world)
     };
     deform::resolve_layers(
         scene,
         list,
-        (owner_world, frame, pictures),
+        (owner_world, poses.frame(), pictures),
         world_of,
         layers,
         Some(maps),
@@ -1763,28 +1745,15 @@ fn resolve_fields(
 /// `target` has no curve.
 fn curve_into(
     scene: &Scene,
-    frame: f64,
+    poses: &Poses,
     (nodes, curves): (&[EvaluatedNode], &HashMap<CurveId, CurveHandle>),
     target: NodeId,
     inverse: Mat4,
     out: &mut Vec<Vec3>,
 ) -> Option<bool> {
-    let shown = nodes.iter().find(|n| n.id == target);
-    path_into(scene, frame, (shown, curves), target, inverse, out)
-}
-
-/// [`curve_into`] with `target`'s node already found (`shown`, when visible).
-fn path_into(
-    scene: &Scene,
-    frame: f64,
-    (shown, curves): (Option<&EvaluatedNode>, &HashMap<CurveId, CurveHandle>),
-    target: NodeId,
-    inverse: Mat4,
-    out: &mut Vec<Vec3>,
-) -> Option<bool> {
     out.clear();
-    let world = shown.map_or_else(|| scene.world_matrix_at(target, frame), |n| n.world);
-    let into = inverse * world;
+    let shown = nodes.iter().find(|n| n.id == target);
+    let into = inverse * shown.map_or_else(|| poses.world(scene, target), |n| n.world);
     let cached = shown.and_then(|n| match n.pick {
         PickShape::Curve(id) => curves.get(&id),
         _ => None,
@@ -1793,13 +1762,80 @@ fn path_into(
     let polyline = match cached {
         Some(handle) => handle.polyline(),
         None => {
-            made = deform::path_of(scene, target, frame)?;
+            made = deform::path_curve(scene, target, poses)?;
             &made
         }
     };
     let (points, closed) = polyline.runs().next()?;
     out.extend(points.iter().map(|&p| into.transform_point3(p)));
     Some(closed)
+}
+
+/// What reading a path keeps and works in: the curves, the generators' results,
+/// their inputs and a stack to walk with.
+type PathBuffers<'a> = (
+    &'a mut HashMap<NodeId, CachedCurve>,
+    &'a mut HashMap<NodeId, Generated>,
+    &'a mut Vec<Input>,
+    &'a mut Vec<NodeId>,
+);
+
+/// The curve an Along Path tag reads from object `id`, in its own space and
+/// kept while it stays the same, like the curves shown: a spline's, or what an
+/// enabled Spline Boolean makes of its splines.
+fn path_handle(
+    scene: &Scene,
+    (poses, id): (&Poses, NodeId),
+    (purpose, pictures, sculpt_level): (Purpose, &crate::Pictures, Option<grid4d_scene::SculptLevel>),
+    (cache, generated, inputs, stack): PathBuffers<'_>,
+    revision: u64,
+) -> Option<CurveHandle> {
+    let data = &scene.get(id)?.data;
+    let kind = if scene.animates(id) {
+        data.kind_at(poses.frame())
+    } else {
+        std::borrow::Cow::Borrowed(&data.kind)
+    };
+    let source = match &*kind {
+        ObjectKind::SplinePrimitive(primitive) => CurveSource::Primitive(*primitive),
+        ObjectKind::Text(text) => CurveSource::Text(text.clone()),
+        ObjectKind::Spline {
+            spline, interpolation, ..
+        } => CurveSource::Editable(spline.id(), *interpolation),
+        ObjectKind::SplineBoolean(_) => {
+            let options =
+                generator::options(&kind, purpose).filter(|_| data.enabled && scene.layer_switches(id).generators)?;
+            let made = generated_mesh(
+                generated,
+                inputs,
+                stack,
+                scene,
+                id,
+                options,
+                revision,
+                purpose,
+                poses,
+                pictures,
+                false,
+                sculpt_level,
+            )?;
+            return made.curve.clone();
+        }
+        _ => return None,
+    };
+    let sample = || curve_of(&kind);
+    match cache.entry(id) {
+        std::collections::hash_map::Entry::Occupied(mut entry) => {
+            entry.get_mut().refresh(source, sample, revision);
+            Some(entry.get().handle.clone())
+        }
+        std::collections::hash_map::Entry::Vacant(entry) => Some(
+            entry
+                .insert(CachedCurve::new(source, sample(), revision))
+                .handle
+                .clone(),
+        ),
+    }
 }
 
 /// What clones are made of: the shown meshes, the curves, Text Clones' pieces.
@@ -1812,7 +1848,7 @@ type Shapes<'a> = (
 #[allow(clippy::too_many_arguments, reason = "the evaluation's buffers, borrowed apart")]
 fn build_instances(
     scene: &Scene,
-    (frame, seconds, preview): (f64, f32, Option<NodeId>),
+    (poses, seconds, preview): (&Poses, f32, Option<NodeId>),
     (timing, recorded): (&Timing<'_>, &mut crate::HistoryFrame),
     pictures: &crate::Pictures,
     nodes: &mut [EvaluatedNode],
@@ -1821,6 +1857,7 @@ fn build_instances(
     cloning: &mut Cloning,
     instances: &mut Vec<EvaluatedInstance>,
 ) {
+    let frame = poses.frame();
     let Cloning {
         order,
         built,
@@ -1931,15 +1968,15 @@ fn build_instances(
             let at = nodes
                 .iter()
                 .find(|n| n.id == id)
-                .map_or_else(|| scene.world_matrix_at(id, frame), |n| n.world);
+                .map_or_else(|| poses.world(scene, id), |n| n.world);
             let start = layers.len();
             maps.clear();
-            *timed |= resolve_fields(scene, (frame, pictures), nodes, fields, at, layers, maps);
+            *timed |= resolve_fields(scene, (poses, pictures), nodes, fields, at, layers, maps);
             let world_of = |target: NodeId| {
                 nodes
                     .iter()
                     .find(|n| n.id == target)
-                    .map_or_else(|| scene.world_matrix_at(target, frame), |n| n.world)
+                    .map_or_else(|| poses.world(scene, target), |n| n.world)
             };
             let act = match &*effector_kind {
                 ObjectKind::RandomEffector { .. } => Act::Random,
@@ -1977,7 +2014,7 @@ fn build_instances(
                     EffectorType::Volume { volume, object } => object
                         .and_then(|target| {
                             used.push(target);
-                            surface_of(scene, frame, nodes, meshes, surfaces, target)
+                            surface_of(scene, poses, nodes, meshes, surfaces, target)
                         })
                         .map_or(Act::Nothing, |(mesh, world)| {
                             Act::Volume(mesh, world.inverse(), volume.outside)
@@ -1985,7 +2022,7 @@ fn build_instances(
                     EffectorType::AlongSpline { along, spline } => {
                         let from = paths.len();
                         let closed = spline.and_then(|target| {
-                            curve_into(scene, frame, (nodes, curves), target, Mat4::IDENTITY, curve)
+                            curve_into(scene, poses, (nodes, curves), target, Mat4::IDENTITY, curve)
                         });
                         paths.extend_from_slice(curve);
                         closed.map_or(Act::Nothing, |closed| Act::Along(*along, from..paths.len(), closed))
@@ -2033,7 +2070,7 @@ fn build_instances(
                 .filter(|target| !final_ranges.iter().any(|(id, _)| id == target))
                 .and_then(|target| {
                     used.push(target);
-                    surface_of(scene, frame, nodes, meshes, surfaces, target)
+                    surface_of(scene, poses, nodes, meshes, surfaces, target)
                 }),
             Layout::Linear(_) | Layout::Radial(_) | Layout::Grid(_) | Layout::AlongSpline(_) | Layout::Honeycomb(_) => {
                 None
@@ -2041,7 +2078,7 @@ fn build_instances(
         };
         let closed = match cloner.layout {
             Layout::AlongSpline(_) => {
-                object.and_then(|target| curve_into(scene, frame, (nodes, curves), target, inverse, curve))
+                object.and_then(|target| curve_into(scene, poses, (nodes, curves), target, inverse, curve))
             }
             Layout::Linear(_) | Layout::Radial(_) | Layout::Grid(_) | Layout::Object(_) | Layout::Honeycomb(_) => None,
         };
@@ -2503,14 +2540,14 @@ fn build_instances(
 /// primitive shape) and its world matrix.
 fn surface_of(
     scene: &Scene,
-    frame: f64,
+    poses: &Poses,
     nodes: &[EvaluatedNode],
     meshes: &HashMap<MeshId, MeshHandle>,
     surfaces: &mut HashMap<NodeId, (ObjectKind, MeshHandle)>,
     target: NodeId,
 ) -> Option<(MeshHandle, Mat4)> {
     let shown = nodes.iter().find(|n| n.id == target);
-    let world = shown.map_or_else(|| scene.world_matrix_at(target, frame), |n| n.world);
+    let world = shown.map_or_else(|| poses.world(scene, target), |n| n.world);
     if let Some(mesh) = shown.and_then(|n| n.drawable).and_then(|d| match d.key {
         MeshKey::Polygon(id) => meshes.get(&id),
         _ => None,
@@ -2518,7 +2555,7 @@ fn surface_of(
         return Some((mesh.clone(), world));
     }
     let node = scene.get(target)?;
-    let kind = node.data.kind_at(frame);
+    let kind = node.data.kind_at(poses.frame());
     if let ObjectKind::Polygon { mesh, .. } = &*kind {
         let shown = node
             .data
@@ -2539,207 +2576,25 @@ fn surface_of(
     Some((mesh, world))
 }
 
-/// Recomputes the world matrices in pre-order with every object's animated
-/// transform at `frame`, so animated objects and everything below them move.
-/// (Every listed node's parent is listed before it: a hidden parent hides its
-/// subtree.)
-fn animate(scene: &Scene, nodes: &mut [EvaluatedNode], frame: f64, stack: &mut Vec<(u32, Mat4)>) {
+/// Puts the listed objects where `poses` say, in pre-order, so animated and
+/// posed objects take everything below them along. (Every listed node's parent
+/// is listed before it: a hidden parent hides its subtree.)
+fn place_nodes(scene: &Scene, poses: &Poses, nodes: &mut [EvaluatedNode], stack: &mut Vec<(u32, Mat4)>) {
     stack.clear();
     for node in nodes {
         while stack.last().is_some_and(|&(d, _)| d >= node.depth) {
             stack.pop();
         }
-        let Some(data) = scene.get(node.id).map(|n| &n.data) else {
-            continue;
-        };
-        // Temporary values made at this frame included; a layer with
-        // Animation off shows its objects unanimated.
-        let local = if scene.animates(node.id) {
-            data.transform_at(frame)
+        node.world = if let Some(placed) = poses.placed(node.id) {
+            placed
         } else {
-            data.transform
-        }
-        .matrix();
-        node.world = stack.last().map_or(local, |&(_, parent)| parent * local);
+            let Some(stored) = scene.get(node.id) else { continue };
+            // Temporary values made at this frame included.
+            let local = poses.local(scene, node.id, stored);
+            stack.last().map_or(local, |&(_, parent)| parent * local)
+        };
         stack.push((node.depth, node.world));
     }
-}
-
-/// The curve of the last path read, in world space.
-#[derive(Debug, Default)]
-struct Riding {
-    points: Vec<Vec3>,
-    lengths: Vec<f32>,
-    /// The objects the last update put on their path.
-    riders: Vec<NodeId>,
-}
-
-/// Puts every object with an Along Path tag on its spline (in pre-order, so
-/// a moved parent's children follow it, and a spline inside a moved object is
-/// read where it went when that object is above). The object keeps its scale
-/// and, unless the tag turns it along the path, its rotation. A missing
-/// spline, one without a length and one inside the object itself change
-/// nothing.
-fn apply_paths(
-    scene: &Scene,
-    frame: f64,
-    nodes: &mut [EvaluatedNode],
-    curves: &HashMap<CurveId, CurveHandle>,
-    index: &mut HashMap<NodeId, usize>,
-    stack: &mut Vec<(u32, Mat4)>,
-    Riding {
-        points,
-        lengths,
-        riders,
-    }: &mut Riding,
-) {
-    index.clear();
-    index.extend(nodes.iter().enumerate().map(|(i, n)| (n.id, i)));
-    stack.clear();
-    // The path in `points`: its spline, where that was, and whether it closes
-    // (objects in a row on one path read it once).
-    let mut read: Option<(NodeId, Mat4, bool)> = None;
-    for i in 0..nodes.len() {
-        let depth = nodes[i].depth;
-        while stack.last().is_some_and(|&(d, _)| d >= depth) {
-            stack.pop();
-        }
-        if let Some(&(_, correction)) = stack.last() {
-            nodes[i].world = correction * nodes[i].world;
-        }
-        let id = nodes[i].id;
-        let Some(data) = scene.get(id).map(|n| &n.data) else {
-            continue;
-        };
-        // A layer with Animation off shows its objects unanimated.
-        let path = if scene.animates(id) {
-            data.along_path_at(frame)
-        } else {
-            data.tags.along_path().copied()
-        };
-        let Some((path, spline)) = path.and_then(|p| Some((p, p.spline?))) else {
-            continue;
-        };
-        if is_within(scene, spline, id) {
-            continue;
-        }
-        let shown = index.get(&spline).map(|&s| &nodes[s]);
-        let place = shown.map_or_else(|| scene.world_matrix_at(spline, frame), |n| n.world);
-        let closed = match read {
-            Some((from, at, closed)) if from == spline && at == place => closed,
-            _ => {
-                read = None;
-                let Some(closed) = path_into(scene, frame, (shown, curves), spline, Mat4::IDENTITY, points) else {
-                    continue;
-                };
-                cloner::curve_lengths(points, closed, lengths);
-                read = Some((spline, place, closed));
-                closed
-            }
-        };
-        let Some((point, tangent)) = grid4d_geom::path::path_point(points, closed, lengths, path.share()) else {
-            continue;
-        };
-        let old = nodes[i].world;
-        let turn = path
-            .tangential
-            .then(|| grid4d_geom::path::path_rotation(tangent, path.axis, path.up))
-            .flatten();
-        let mut new = match turn {
-            Some(rotation) => {
-                let (scale, _, _) = old.to_scale_rotation_translation();
-                Mat4::from_scale_rotation_translation(scale, rotation, point)
-            }
-            None => old,
-        };
-        new.w_axis = point.extend(1.0);
-        if old.determinant().abs() > f32::EPSILON {
-            stack.push((depth, new * old.inverse()));
-        }
-        nodes[i].world = new;
-        riders.push(id);
-    }
-}
-
-/// Whether `id` is `outer` or below it.
-fn is_within(scene: &Scene, id: NodeId, outer: NodeId) -> bool {
-    let mut at = Some(id);
-    while let Some(current) = at {
-        if current == outer {
-            return true;
-        }
-        at = scene.get(current).and_then(grid4d_scene::Node::parent);
-    }
-    false
-}
-
-/// Turns every object with a Target tag towards its target (in pre-order, so a
-/// turned parent's children follow it): its forward axis (−Z) faces the target,
-/// its up axis leans towards the up object (world up without one); with `pitch`
-/// off only the heading changes. Missing or hidden targets, and targets inside the
-/// object itself, change nothing.
-fn apply_aims(
-    scene: &Scene,
-    nodes: &mut [EvaluatedNode],
-    index: &mut HashMap<NodeId, usize>,
-    stack: &mut Vec<(u32, Mat4)>,
-) {
-    index.clear();
-    index.extend(nodes.iter().enumerate().map(|(i, n)| (n.id, i)));
-    stack.clear();
-    for i in 0..nodes.len() {
-        let depth = nodes[i].depth;
-        while stack.last().is_some_and(|&(d, _)| d >= depth) {
-            stack.pop();
-        }
-        if let Some(&(_, correction)) = stack.last() {
-            nodes[i].world = correction * nodes[i].world;
-        }
-        let Some(aim) = scene.get(nodes[i].id).and_then(|n| n.data.tags.aim()) else {
-            continue;
-        };
-        let Some(&t) = index.get(&aim.target) else { continue };
-        // The object itself, or something inside it, cannot be its target.
-        let subtree_end = nodes[i + 1..]
-            .iter()
-            .position(|n| n.depth <= depth)
-            .map_or(nodes.len(), |k| i + 1 + k);
-        if (i..subtree_end).contains(&t) {
-            continue;
-        }
-        let old = nodes[i].world;
-        let (scale, _, translation) = old.to_scale_rotation_translation();
-        let mut forward = nodes[t].world.w_axis.truncate() - translation;
-        if !aim.pitch {
-            forward.y = 0.0;
-        }
-        let up = aim
-            .up
-            .and_then(|u| index.get(&u))
-            .map_or(Vec3::Y, |&u| nodes[u].world.w_axis.truncate() - translation);
-        let Some(rotation) = look_rotation(forward, up) else {
-            continue;
-        };
-        let new = Mat4::from_scale_rotation_translation(scale, rotation, translation);
-        if old.determinant().abs() > f32::EPSILON {
-            stack.push((depth, new * old.inverse()));
-        }
-        nodes[i].world = new;
-    }
-}
-
-/// The rotation whose −Z axis points along `forward` and whose Y axis leans towards
-/// `up`; `None` if `forward` has no length.
-fn look_rotation(forward: Vec3, up: Vec3) -> Option<Quat> {
-    let back = (-forward).try_normalize()?;
-    // An up direction along the line of sight: fall back to another axis.
-    let side = up
-        .cross(back)
-        .try_normalize()
-        .or_else(|| Vec3::Z.cross(back).try_normalize())
-        .or_else(|| Vec3::X.cross(back).try_normalize())?;
-    let true_up = back.cross(side);
-    Some(Quat::from_mat3(&glam::Mat3::from_cols(side, true_up, back)))
 }
 
 /// A plugin object's mesh and the values it was built from.
@@ -3004,12 +2859,12 @@ fn generated_mesh<'a>(
     options: Options,
     revision: u64,
     purpose: Purpose,
-    frame: f64,
+    poses: &Poses,
     pictures: &crate::Pictures,
     deferring: bool,
     choice: Option<grid4d_scene::SculptLevel>,
 ) -> Option<&'a Generated> {
-    let colour = generator::gather(scene, id, &options, purpose, frame, pictures, stack, inputs)?;
+    let colour = generator::gather(scene, id, &options, purpose, poses, pictures, stack, inputs)?;
     if let Some(level) = choice {
         generator::set_sculpt_level(inputs, level);
     }
@@ -3478,11 +3333,11 @@ mod tests {
             .unwrap();
         let world = |eval: &EvaluatedScene, id| eval.nodes().iter().find(|n| n.id == id).unwrap().world;
         let aim = |doc: &mut Document, target: Option<NodeId>, pitch: bool| {
-            doc.scene.get_mut(camera).unwrap().data.tags = vec![Tag::Target {
+            doc.scene.get_mut(camera).unwrap().data.tags = vec![Tag::Target(grid4d_scene::Target {
                 target,
-                up: None,
                 pitch,
-            }];
+                ..grid4d_scene::Target::default()
+            })];
         };
         let mut eval = EvaluatedScene::new();
 
@@ -3529,11 +3384,8 @@ mod tests {
         aim(&mut doc, Some(target), true);
         doc.scene.get_mut(target).unwrap().data.visible_in_editor = false;
         eval.update(&doc.scene);
-        assert_eq!(
-            world(&eval, camera),
-            doc.scene.world_matrix(camera),
-            "a hidden target changes nothing"
-        );
+        let forward = world(&eval, camera).transform_vector3(-Vec3::Z).normalize();
+        assert!(forward.abs_diff_eq(expected, 1e-5), "a hidden target is one too");
     }
 
     /// A straight path 400 cm long from the origin along +X, its points
@@ -3602,7 +3454,9 @@ mod tests {
             );
         }
         assert_eq!(doc.scene.get(camera).unwrap().data, before);
-        assert!(eval.on_path(camera) && !eval.on_path(child) && !eval.on_path(path));
+        let poses = eval.poses();
+        assert!(poses.decides_position(camera) && poses.decides_rotation(camera));
+        assert!(!poses.is_posed(child) && !poses.is_posed(path));
 
         // A moved path takes it along; a hidden one still carries it.
         doc.scene.get_mut(path).unwrap().data.transform.position.y = 0.0;
@@ -3614,11 +3468,15 @@ mod tests {
         let target = doc
             .scene
             .insert(Node::new("Target", ObjectKind::Null).with_position(Vec3::new(300.0, 0.0, 500.0)));
-        doc.scene.get_mut(camera).unwrap().data.tags.push(Tag::Target {
-            target: Some(target),
-            up: None,
-            pitch: true,
-        });
+        doc.scene
+            .get_mut(camera)
+            .unwrap()
+            .data
+            .tags
+            .push(Tag::Target(grid4d_scene::Target {
+                target: Some(target),
+                ..grid4d_scene::Target::default()
+            }));
         eval.update(&doc.scene);
         let world = world_of(&eval, camera);
         assert!(world.w_axis.truncate().abs_diff_eq(Vec3::X * 300.0, 1e-2));
@@ -3652,7 +3510,7 @@ mod tests {
             ride(&mut doc, ignored, true);
             eval.update(&doc.scene);
             assert_eq!(world_of(&eval, cube), doc.scene.world_matrix(cube), "{ignored:?}");
-            assert!(!eval.on_path(cube));
+            assert!(!eval.poses().is_posed(cube));
         }
         // Tangential off: only its place changes.
         doc.scene.get_mut(cube).unwrap().data.transform.rotation.y = 0.5;
@@ -3736,11 +3594,10 @@ mod tests {
             },
         )
         .with_transform(Transform::from_position(Vec3::new(0.0, 300.0, 0.0)));
-        spot.data.tags = vec![Tag::Target {
+        spot.data.tags = vec![Tag::Target(grid4d_scene::Target {
             target: Some(target),
-            up: None,
-            pitch: true,
-        }];
+            ..grid4d_scene::Target::default()
+        })];
         let spot = doc.scene.insert(spot);
         let mut off = Node::new("Off", ObjectKind::light([1.0; 3], 1.0));
         off.data.visible_in_editor = false;

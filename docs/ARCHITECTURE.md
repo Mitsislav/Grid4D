@@ -238,6 +238,19 @@ maths of aligning and mirroring is pure (`grid4d_geom::joints`);
 `ui/src/skeleton.rs` turns it into edits. A joint's Z axis points along its
 bone, so that P bends a limb; a mirrored joint takes the same P.
 
+**Poses.** Along Path, Constraint, IK and Target tags change where an object is
+shown, never the document. `grid4d_eval::Poses` (`poses.rs`) works out all of
+them before the walk that builds meshes, so generators, deformers, skins and
+renders read one answer. Each tag waits for the objects it refers to, found by
+following their links; tags that wait for each other in a circle do nothing and
+are reported (`Poses::is_waiting`), and the tags' pages say so. Code that asks
+where an object *is shown* asks the poses, not `Scene::world_matrix_at`: the UI
+gets them with `commands::posed` or from the viewport's evaluated scene.
+`Poses::own_world` is the place without the object's own tags, which its numbers
+and the gizmos of what no tag decides belong to. The maths is pure: `grid4d_geom::ik`
+bends chains, `scene/pose.rs` holds the tags and how a Constraint keeps its
+distance. The simulation comes after the poses and is laid on top.
+
 **Skins.** A Weights tag on a mesh holds, for each joint, the place it had when
 the mesh was bound and its share of every point, in blocks that copies of the
 mesh share (`geom::Chunked`). The Skin deformer turns the tag into a table once

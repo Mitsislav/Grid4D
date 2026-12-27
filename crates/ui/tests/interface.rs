@@ -527,6 +527,151 @@ fn an_along_path_tag_is_set_in_the_attribute_manager() {
     assert!(shown.as_deref().is_some_and(|v| v.contains("100")), "{shown:?}");
 }
 
+/// Chooses `object` in the drop-down list named `list`.
+fn choose_object(h: &mut Harness<'_, Shell>, list: &str, object: &str) {
+    let combo = h.get_by_role_and_label(Role::ComboBox, list).rect();
+    click_at(h, combo.center(), Modifiers::NONE, 1);
+    let choice = h.get_by_role_and_label(Role::Button, object).rect();
+    click_at(h, choice.center(), Modifiers::NONE, 1);
+    h.run_steps(3);
+}
+
+#[test]
+fn a_constraint_is_set_up_in_the_attribute_manager_without_anything_moving() {
+    use grid4d_scene::{Constraint, Node, Tag, TagKind};
+    let mut h = harness();
+    let cube = id_of(h.state(), "Cube");
+    let mut hand = Node::new("Hand", ObjectKindTag::Null.default_kind()).with_position(Vec3::new(120.0, 40.0, -30.0));
+    hand.data.transform.rotation.x = 0.7;
+    let hand = h.state_mut().doc.scene.insert(hand);
+    h.state_mut()
+        .editor
+        .commands
+        .push(EditorCommand::AddTag(TagKind::Constraint.default_tag()));
+    h.run_steps(3);
+    let shown = |h: &Harness<'_, Shell>| {
+        let shell = h.state();
+        let frame = f64::from(shell.doc.time.frame());
+        grid4d_eval::Poses::at(&shell.doc.scene, frame).world(&shell.doc.scene, cube)
+    };
+    let tag = |h: &Harness<'_, Shell>| -> Constraint {
+        let tags = &h.state().doc.scene.get(cube).unwrap().data.tags;
+        let constraint = tags.iter().find_map(|t| match t {
+            Tag::Constraint(c) => Some(c.clone()),
+            _ => None,
+        });
+        constraint.unwrap()
+    };
+    let before = shown(&h);
+    let steps = h.state().editor.history.undo_len();
+    choose_object(&mut h, "Target 1", "Hand");
+    assert_eq!(tag(&h).targets[0].object, Some(hand));
+    assert!(shown(&h).abs_diff_eq(before, 1e-3), "choosing a target moves nothing");
+    assert_eq!(h.state().editor.history.undo_len(), steps + 1);
+
+    // The hand moves and takes it along like a child.
+    let carry = |h: &mut Harness<'_, Shell>, by: Vec3| {
+        h.state_mut().doc.scene.get_mut(hand).unwrap().data.transform.position += by;
+        h.run_steps(2);
+    };
+    carry(&mut h, Vec3::Y * 30.0);
+    let place = |h: &Harness<'_, Shell>| shown(h).w_axis.truncate();
+    let lifted = before.w_axis.truncate() + Vec3::Y * 30.0;
+    assert!(place(&h).abs_diff_eq(lifted, 1e-3));
+
+    // Right onto it, away again, and kept there.
+    h.get_by_role_and_label(Role::Button, "Snap to Target").click();
+    h.run_steps(3);
+    let on = h.state().doc.scene.get(hand).unwrap().data.transform.position;
+    assert!(place(&h).abs_diff_eq(on, 1e-3));
+    undo(&mut h);
+    assert!(place(&h).abs_diff_eq(lifted, 1e-3));
+
+    // A second target: the object stays, and leaves its keys with its row.
+    h.get_by_role_and_label(Role::Button, "Add Target").click();
+    h.run_steps(3);
+    choose_object(&mut h, "Target 2", "Sphere");
+    assert_eq!(tag(&h).targets.len(), 2);
+    assert!(place(&h).abs_diff_eq(lifted, 1e-2), "{}", place(&h));
+    h.state_mut().doc.scene.get_mut(cube).unwrap().data.insert_key(
+        grid4d_scene::Param::ConstraintWeight(0, 1),
+        grid4d_scene::Key::new(0.0, 0.5),
+    );
+    h.run_steps(2);
+    let scene = &h.state().doc.scene;
+    let param = grid4d_scene::Param::ConstraintWeight(0, 1);
+    let named = grid4d_ui::keys::track_name(scene, &scene.get(cube).unwrap().data, param);
+    assert_eq!(named, "Weight of Sphere");
+    let removes: Vec<_> = h
+        .query_all_by_role_and_label(Role::Button, "Remove Target")
+        .map(|n| n.rect())
+        .collect();
+    assert_eq!(removes.len(), 2);
+    click_at(&mut h, removes[1].center(), Modifiers::NONE, 1);
+    h.run_steps(3);
+    assert_eq!(tag(&h).targets.len(), 1);
+    assert!(h.state().doc.scene.get(cube).unwrap().data.tracks.is_empty());
+
+    // Its own place is still there.
+    assert!(h.state().doc.scene.world_matrix(cube).abs_diff_eq(before, 1e-4));
+}
+
+#[test]
+fn an_ik_goal_is_clicked_and_dragged_in_the_view_and_the_tag_says_what_is_missing() {
+    use grid4d_scene::{Node, Tag, TagKind};
+    let mut h = harness();
+    // A leg on its own, away from the demo's objects.
+    let ids: Vec<_> = h.state().doc.scene.roots().to_vec();
+    for id in ids {
+        h.state_mut().doc.scene.remove(id);
+    }
+    h.state_mut().editor.selection.clear();
+    let mut above = None;
+    let mut joints = Vec::new();
+    for at in [Vec3::Y * 90.0, Vec3::new(0.0, -42.0, 6.0), Vec3::new(0.0, -40.0, -6.0)] {
+        let node = Node::new("Joint", ObjectKindTag::Joint.default_kind()).with_position(at);
+        let scene = &mut h.state_mut().doc.scene;
+        above = Some(match above {
+            Some(above) => scene.insert_child(above, node).unwrap(),
+            None => scene.insert(node),
+        });
+        joints.extend(above);
+    }
+    h.state_mut().editor.selection.set_single(joints[0]);
+    h.state_mut()
+        .editor
+        .commands
+        .push(EditorCommand::AddTag(TagKind::Ik.default_tag()));
+    h.run_steps(3);
+    h.get_by_label_contains("Choose the last joint of the chain as End");
+    undo(&mut h);
+    h.state_mut().editor.commands.push(EditorCommand::AddIk);
+    h.run_steps(3);
+    let goal = h.state().editor.selection.active().unwrap();
+    let place = |h: &Harness<'_, Shell>, id| {
+        let scene = &h.state().doc.scene;
+        grid4d_eval::Poses::at(scene, 0.0).world(scene, id).w_axis.truncate()
+    };
+    assert!(place(&h, goal).abs_diff_eq(Vec3::Y * 8.0, 1e-3));
+
+    // A click on the handle selects the goal, not the joint it lies on.
+    h.state_mut().editor.selection.set_single(joints[0]);
+    h.run_steps(2);
+    let at = h.state().panels.viewport.screen_position(place(&h, goal)).unwrap();
+    click_at(&mut h, at, Modifiers::NONE, 1);
+    h.run_steps(2);
+    assert_eq!(h.state().editor.selection.active(), Some(goal));
+
+    // The goal moves, the foot with it; the joints' own rotations stay.
+    let own = h.state().doc.scene.get(joints[1]).unwrap().data.transform;
+    h.state_mut().doc.scene.get_mut(goal).unwrap().data.transform.position = Vec3::new(10.0, 25.0, 12.0);
+    h.run_steps(2);
+    assert!(place(&h, joints[2]).abs_diff_eq(Vec3::new(10.0, 25.0, 12.0), 1e-2));
+    assert_eq!(h.state().doc.scene.get(joints[1]).unwrap().data.transform, own);
+    let tags = &h.state().doc.scene.get(joints[0]).unwrap().data.tags;
+    assert!(matches!(tags[..], [Tag::Ik(_)]));
+}
+
 #[test]
 fn the_sound_is_set_on_the_project_page_and_turned_off_beside_the_loop_button() {
     use grid4d_scene::{Sound, TextureSource};

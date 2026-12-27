@@ -36,6 +36,7 @@ pub mod field;
 pub mod follow;
 pub mod formula;
 pub mod fracture;
+pub mod ik;
 pub mod joints;
 pub mod loops;
 mod mesh;

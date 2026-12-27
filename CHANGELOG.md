@@ -22,11 +22,29 @@ may grow in a minor version and change only in a major one.
   Character ▸ Paint Weights. Every point keeps a total of 100 %, joints can be locked,
   Mirror X paints both sides, and Mirror Weights and Clear Small Weights do a whole mesh
   at once.
+- IK for legs, arms and tails: Character ▸ Add IK gives a chain of joints a goal its end
+  reaches for and a pole its knee points to, both with handles in the view. Feet stay
+  on the floor while the hips move. Strength is animated to change between IK and
+  posing by hand. Mirror Joints copies the goal and the pole too.
+- The Constraint tag: an object follows up to eight others like a child, or only their
+  place or their rotation, without being inside them. The shares are animated, so
+  that an object passes from one hand to the other. Choosing what to follow moves
+  nothing.
+- The Target tag has an Axis, for joints and models that look along another side, and
+  an animated Strength.
 - Documents are saved as version 10 of `.g4d`. Files of every earlier version
   still open; Grid4D 1.7 and older cannot open the new ones.
 
 ### Changed
 
+- What tags do to an object is known before anything is built from it. Generators,
+  deformers, skins, Cloners' objects and paths now see objects where Along Path and
+  Target tags put them, wherever they are in the Object Manager.
+- A hidden target works: an object with a Target tag faces it, where it used to
+  ignore it. Documents that relied on hiding a target to switch it off need the tag's
+  Strength at 0 %.
+- Move and Rotate are not offered where a tag decides an object's place or rotation.
+- Trails can no longer be the path of an Along Path tag. Make them editable first.
 - Meshes that change shape while playing (under a deformer or a Skin) are drawn
   much faster: only their points are sent to the graphics card again.
 

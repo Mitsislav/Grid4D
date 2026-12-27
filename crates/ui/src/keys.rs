@@ -5,13 +5,17 @@
 //! document edits are built here and committed by `commands::apply`, one undo
 //! step each.
 
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use grid4d_scene::{
-    Curve, Document, Interpolation, Key, NodeData, NodeId, Param, Scene, SceneEdit, TangentPreset, Track, scaled_frame,
+    Curve, Document, Interpolation, Key, NodeData, NodeId, Param, Scene, SceneEdit, Tag, TangentPreset, Track,
+    scaled_frame,
 };
 
-use crate::{AnimationSettings, CurveKey, EditorState, FrameCurves, Selection};
+use crate::{
+    AnimationSettings, CurveKey, EditorState, FrameCurves, Selection,
+    i18n::{tr, trf},
+};
 
 /// Where edits of what is shown land: the current (whole) frame, and whether
 /// changes to animated parameters become keys there.
@@ -29,6 +33,22 @@ impl Keying {
             autokey: editor.animation.autokey,
         }
     }
+}
+
+/// The name of `param`'s curve on an object with `data`: a Constraint's weight
+/// says whose it is, since there are several.
+#[must_use]
+pub fn track_name<'a>(scene: &Scene, data: &'a NodeData, param: Param) -> Cow<'a, str> {
+    if let Param::ConstraintWeight(tag, target) = param {
+        let object = data.tags.iter().find_map(|t| match t {
+            Tag::Constraint(c) if c.id == tag => c.targets.iter().find(|t| t.id == target)?.object,
+            _ => None,
+        });
+        if let Some(node) = object.and_then(|id| scene.get(id)) {
+            return Cow::Owned(trf("Weight of {0}", &[&node.data.name]));
+        }
+    }
+    Cow::Borrowed(tr(data.param_label(param)))
 }
 
 /// Fills `out` with the frames that hold a key of any selected object, sorted,

@@ -570,6 +570,17 @@ pub fn show(ui: &mut Ui, doc: &mut Document, editor: &mut EditorState) {
                 editor.show_mirror_joints = true;
                 ui.close();
             }
+            let ends = crate::skeleton::ik_ends(&doc.scene, editor.selection.as_slice());
+            let ik = ui
+                .add_enabled(ends.is_some(), Button::new(tr("Add IK")))
+                .on_hover_text(tr(
+                    "The joints between the two selected ones bend so that the last one stays on a goal you can move",
+                ))
+                .on_disabled_hover_text(tr("Select the first and the last joint of a chain without an IK tag"));
+            if ik.clicked() {
+                editor.commands.push(EditorCommand::AddIk);
+                ui.close();
+            }
             ui.separator();
             let bind = ui
                 .add_enabled(

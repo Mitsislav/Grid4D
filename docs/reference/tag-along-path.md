@@ -20,7 +20,7 @@ moved at any time; the object stays on it.
 
 | Name | Type / range | Default | Effect |
 |------|--------------|---------|--------|
-| Spline | an object or none | none | The path: any object that shows a curve (a spline primitive, an editable spline, a Text, a Spline Boolean, Trails). Its first segment is used |
+| Spline | an object or none | none | The path: a spline primitive, an editable spline, a Text or a Spline Boolean. Its first segment is used |
 | Position | percent, any value | 0 % | Where on the path, as a share of its length: 0 % its start, 100 % its end. Animatable, with a key button |
 | Offset | percent, any value | 0 % | Added to Position. Objects that share the same Position keys keep their distance by it |
 | Tangential | bool | on | Turns the object along the path. Off: it keeps its own rotation |
@@ -47,15 +47,18 @@ The rail spline and the choice of a segment are *later*.
   runs along, such as the axis the looping turns about.
 - **Scale** stays the object's own.
 - **Children** follow the object.
-- **With a Target tag:** the path decides where the object is, the Target tag
-  where it looks (it is applied after the path).
-- **Order:** the path is read where animation puts it. A spline may itself be
-  animated, or be inside an object that rides another path, as long as that
-  object is above in the Object Manager.
+- **With other tags:** a [Constraint](tag-constraint.md) acts after the path, then
+  [IK](tag-ik.md), then Target: the path decides where a camera is, its Target
+  tag where it looks.
+- **Order:** the path is read where it is shown. A spline may be animated, ride
+  another path or follow something, wherever it is in the Object Manager
+  (since 22.5; before, only things above it were seen).
 - **Ignored:** a missing spline, an object without a curve, a path of no length,
-  and a spline inside the object itself.
-- **A hidden spline** still works as a path (a Spline Boolean or Trails must
-  be visible, their curves only exist while shown).
+  and a spline that moves with the object itself (inside it, or in a circle of
+  tags): the tag's page says so.
+- **A hidden spline** still works as a path. Deformers do not bend it.
+- **Trails** are no path: they are drawn from where objects have been, after
+  everything has its place. *Make Editable* turns them into a spline that is one.
 - **Layers:** with a layer's Animation off, Position has its unanimated value.
 - **Viewport:** the Move gizmo is not offered for an object on a path (nor
   Rotate with Tangential), as with a Protection tag; navigating through a
@@ -70,10 +73,10 @@ The rail spline and the choice of a segment are *later*.
 - **Simulation:** a Collider Body on a path pushes what it meets as it moves
   along; a Rigid Body starts from the path and is then the simulation's.
 
-Like the Target tag's result, the place on the path is not seen by what is
-computed from the document alone: generators' inputs and deformers inside a
-moved object, the coordinates shown in the managers, and the world plane of
-the Plane Cut and Extrude Along Spline tools. Put the whole generator on the path instead of its input.
+Since step 22.5 the place on the path is known before anything is built:
+generators, deformers and skins take their inputs from where they are shown.
+The Coordinate Manager and the Coordinates page keep showing the object's own
+values.
 
 ## Grid4D mapping
 
@@ -82,7 +85,7 @@ the Plane Cut and Extrude Along Spline tools. Put the whole generator on the pat
 | Point and smooth direction at a share of a curve, the turn along it | `grid4d_geom::path` (`path_point`, `path_rotation`) |
 | `Tag::AlongPath(AlongPath)`, `Tags::along_path`, `NodeData::along_path_at` | `grid4d-scene` (`tag.rs`, `anim.rs`) |
 | `Param::PathPosition` | `grid4d-scene` (`anim.rs`); label "Path Position", shown in percent |
-| Placement | `grid4d-eval`: `apply_paths` after animation, before `apply_aims`; buffers reused |
+| Placement | `grid4d_eval::Poses` (`poses.rs`), before the walk; buffers reused |
 | Colliders on a path | `grid4d-sim`: the scene evaluated at each sub-step, only when one rides a path |
 | Page, icon, Tags menu | `panels/attributes.rs`, `icons.rs` |
 | File | `.g4d` v9: tag type `along_path`, track parameter `path_position` |

@@ -7,6 +7,7 @@ mod deformer_tools;
 mod frame_time;
 mod gizmo;
 mod gpu_view;
+mod ik_handles;
 mod join_tools;
 mod joint_tool;
 mod mesh_tools;
@@ -522,23 +523,21 @@ impl ViewportPanel {
 
     pub fn frame_scene(&mut self, scene: &Scene) {
         let shown = self.evaluated_bounds();
-        let riding = self.riding(scene);
+        let posed = self.posed();
         let mut bounds = Aabb::EMPTY;
         scene.walk(&mut self.walk_stack, |id, node, world, _| {
-            bounds = bounds.union(framing_bounds(&shown, id, node, riding.get(&id).unwrap_or(world)));
+            bounds = bounds.union(framing_bounds(&shown, id, node, posed.get(&id).unwrap_or(world)));
             true
         });
         self.frame_bounds(bounds);
     }
 
-    /// Where the objects a path moves are shown.
-    fn riding(&self, scene: &Scene) -> HashMap<NodeId, Mat4> {
-        self.evaluated
-            .nodes()
-            .iter()
-            .filter(|n| rides(scene, Some(n.id)))
-            .map(|n| (n.id, n.world))
-            .collect()
+    /// Where objects are shown when tags pose any (else the document says).
+    fn posed(&self) -> HashMap<NodeId, Mat4> {
+        if self.evaluated.poses().is_empty() {
+            return HashMap::new();
+        }
+        self.evaluated.nodes().iter().map(|n| (n.id, n.world)).collect()
     }
 
     /// Each evaluated node's world bounds: what was built for it this frame (a
@@ -559,7 +558,7 @@ impl ViewportPanel {
             return;
         }
         let shown = self.evaluated_bounds();
-        let riding = self.riding(scene);
+        let posed = self.posed();
         let mut bounds = Aabb::EMPTY;
         let mut selected_depth: Option<u32> = None;
         scene.walk(&mut self.walk_stack, |id, node, world, depth| {
@@ -570,7 +569,7 @@ impl ViewportPanel {
                 selected_depth = Some(depth);
             }
             if selected_depth.is_some() {
-                bounds = bounds.union(framing_bounds(&shown, id, node, riding.get(&id).unwrap_or(world)));
+                bounds = bounds.union(framing_bounds(&shown, id, node, posed.get(&id).unwrap_or(world)));
             }
             true
         });
@@ -839,8 +838,12 @@ impl ViewportPanel {
         // Built once per frame (after navigation moved the camera) and shared by
         // interaction and painting; rebuilt only if a drag just moved the object.
         let keying = crate::keys::Keying::of(doc, editor);
-        if rides(&doc.scene, editor.selection.active()) {
-            self.evaluate(doc); // where the path has it at this frame
+        if doc
+            .scene
+            .iter()
+            .any(|(_, n)| n.data.tags.iter().any(grid4d_scene::Tag::poses))
+        {
+            self.evaluate(doc); // where the tags have it at this frame
         }
         let mut gizmo_geo = GizmoGeometry::new(
             &doc.scene,
@@ -906,7 +909,7 @@ impl ViewportPanel {
                 && !self.join_tools(ui, &response, rect, editor)
                 && !self.selection_tools(ui, &response, rect, doc, editor)
             {
-                self.pick_on_click(ui, &response, rect, editor);
+                self.pick_on_click(ui, &response, rect, doc, editor);
             }
         } else if matches!(editor.tool, Tool::Sculpt | Tool::Paint) {
             self.pause_sculpt(doc);
@@ -1099,6 +1102,7 @@ impl ViewportPanel {
             .is_some_and(|view| view.key.view == index && view.picture.has_pixels());
         if !rendered {
             self.paint_joints(painter, rect, doc, editor, interactive);
+            self.paint_ik(painter, rect, doc, editor);
         }
         overlay::view_label(painter, rect, &label);
         if editor.animation.autokey {
@@ -1169,10 +1173,9 @@ impl ViewportPanel {
         self.times.add(Part::Evaluation, start);
     }
 
-    /// Where the active object is shown when a path moves it.
+    /// Where the active object is shown when tags pose something.
     fn placed(&self, doc: &Document, editor: &EditorState) -> Option<Placed> {
-        let id = editor.selection.active().filter(|&id| rides(&doc.scene, Some(id)))?;
-        Placed::of(&self.evaluated, &doc.scene, id, f64::from(doc.time.frame()))
+        Placed::of(self.evaluated.poses(), &doc.scene, editor.selection.active()?)
     }
 
     /// The active object's deformed mesh when a Point Offsets deformer edits
@@ -1372,13 +1375,13 @@ impl ViewportPanel {
         self.evaluated.set_frame(frame);
         self.evaluated.set_fps(doc.time.fps());
         self.evaluated.update(&doc.scene);
-        // Where the object is drawn (animation, Target tags); a hidden one from the scene.
+        // Where the object is drawn (animation, simulation, tags); a hidden one too.
         let world = self
             .evaluated
             .nodes()
             .iter()
             .find(|n| n.id == id)
-            .map_or_else(|| doc.scene.world_matrix_at(id, frame), |n| n.world);
+            .map_or_else(|| self.evaluated.poses().world(&doc.scene, id), |n| n.world);
         let fov = match doc.scene.get(id).map(|n| &n.data.kind) {
             Some(ObjectKind::Camera { fov_y_deg, .. }) => fov_y_deg.to_radians(),
             _ => self.camera.fov_y,
@@ -1393,10 +1396,9 @@ impl ViewportPanel {
         self.synced = Some(self.camera);
         let Some(node) = doc.scene.get(id) else { return };
         let protection = node.data.tags.protection();
-        let placed = rides(&doc.scene, Some(id))
-            .then(|| Placed::of(&self.evaluated, &doc.scene, id, f64::from(doc.time.frame())))
-            .flatten();
-        // On a path only its turn is its own, and that only without Tangential.
+        let placed = Placed::of(self.evaluated.poses(), &doc.scene, id);
+        // On a path only its turn is its own, and that only without Tangential;
+        // so with the other tags that pose it.
         if protection.position || protection.rotation || placed.is_some_and(|p| p.turned) {
             return; // the next frame follows the object again
         }
@@ -1411,7 +1413,7 @@ impl ViewportPanel {
         );
         let local = Transform::from_matrix(&(parent.inverse() * self.camera.eye_matrix()));
         let mut shown = node.data.transform_at(keying.frame);
-        if !placed.is_some_and(|p| p.on_path) {
+        if !placed.is_some_and(|p| p.held) {
             shown.position = local.position;
         }
         // Continuous angles (no jump from 180° to −180°), as with the gizmo.
@@ -1669,7 +1671,7 @@ impl ViewportPanel {
         active
     }
 
-    fn pick_on_click(&self, ui: &Ui, response: &Response, rect: Rect, editor: &mut EditorState) {
+    fn pick_on_click(&self, ui: &Ui, response: &Response, rect: Rect, doc: &Document, editor: &mut EditorState) {
         if !response.clicked_by(PointerButton::Primary) {
             return;
         }
@@ -1721,6 +1723,11 @@ impl ViewportPanel {
             return;
         }
         let mode = SelectMode::from_modifiers(modifiers);
+        // An IK goal lies on the end of its chain.
+        if let Some(id) = self.ik_handle_at(rect, doc, pointer) {
+            editor.commands.push(EditorCommand::Select { id, mode });
+            return;
+        }
         // Joints lie inside meshes: they are chosen before them.
         if let Some(hit) = self.joint_at(rect, pointer) {
             editor.commands.push(EditorCommand::Select { id: hit.joint(), mode });
@@ -2036,12 +2043,6 @@ fn looks_through_the_view(doc: &Document) -> bool {
                 if t.projection == grid4d_geom::uv::Projection::Camera && t.camera.is_none())
         })
     })
-}
-/// Whether `id` or an object above it has an Along Path tag that names a path.
-fn rides(scene: &Scene, id: Option<NodeId>) -> bool {
-    std::iter::successors(id, |&at| scene.get(at)?.parent())
-        .filter_map(|at| scene.get(at))
-        .any(|node| node.data.tags.along_path().is_some_and(|path| path.spline.is_some()))
 }
 
 #[cfg(test)]

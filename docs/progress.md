@@ -14,9 +14,9 @@ solved them. Newest steps at the bottom of each phase.
 |-|-|
 | Current phase | 22 — Characters (v1.8), started 2026-12-26 |
 | Last release | 1.7.0, tag `v1.7.0` (2026-12-26): all checks passed, packages built for Windows, macOS and Linux and sent to itch.io |
-| Current step | 22.4 — painting the weights of joints on the bent mesh, locked joints, both sides at once. R12 and R13 remain open |
-| Next implementation | 22.5, poses: IK, constraints and more for the Target tag ([plan](IMPLEMENTATION_PLAN.md#phase-22--characters-v18)) |
-| Tests | 1465 workspace tests passed, 80 ignored. Of the ignored checks, the manual's pictures of the skin and its weights and the measurement of painting them ran for 22.4, those of a changing mesh, reused buffers and a bound mesh on both graphics cards for 22.3; the others with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
+| Current step | 22.5 — poses worked out before shapes: IK, the Constraint tag, an axis and a strength for the Target tag. R12 and R13 remain open |
+| Next implementation | 22.6, Morph ([plan](IMPLEMENTATION_PLAN.md#phase-22--characters-v18)) |
+| Tests | 1502 workspace tests passed, 82 ignored. Of the ignored checks, the manual's pictures of IK, constraints and tags and the measurements of posed characters ran for 22.5, the measurement of painting weights for 22.4, those of a changing mesh, reused buffers and a bound mesh on both graphics cards for 22.3; the others with the graphics card last ran for 21.7. Clippy, rustfmt and the documents' links clean. |
 
 ---
 
@@ -4823,6 +4823,44 @@ after them ([plan](IMPLEMENTATION_PLAN.md)).
   Clippy, rustfmt and the documents' links.
 - **Not checked:** a pen on a real tablet; the weights of a real character, made by an
   artist; macOS and Linux.
+
+**22.5 — Poses: IK, constraints and the new Target (2026-12-27)**
+
+- **Built:** IK for chains of joints with a goal and a pole, and *Character ▸ Add IK* that
+  makes them; a Constraint tag that follows up to eight objects like a child, or only their
+  place or rotation; an axis and a strength for the Target tag. All strengths and weights
+  are keyed. Goals and poles have handles in the views, and *Mirror Joints* copies them.
+  Manual: [18.8](manual.md#188-constraint) and
+  [24.8](manual.md#248-ik-feet-that-stay-on-the-floor).
+- **What tags do is known before anything is built.** Along Path and Target were applied
+  after generators and deformers had read their inputs, so an arm moved by IK would have
+  left its skin behind (D77). Now one place, `grid4d_eval::Poses`, works out every tag first,
+  each after what it refers to, wherever that is in the Object Manager. Everything else asks
+  it: the viewport, renders, exports, the simulation, snapping, painting, plugins.
+- **Two bones are solved exactly, more by bending the pose they have.** The usual ways for
+  long chains (step by step from joint to joint) depend on the frame before or crumple a tail
+  into a zigzag. Here every bend of the joints' own pose is made stronger or weaker by the
+  same share until the end is as far away as the goal. The same frame always gives the same
+  pose, and an even curve stays even.
+- **Problem: circles.** Two objects can follow each other, and a goal can lie inside its own
+  chain. Such tags do nothing, and their pages say so. A target with 0 % is not waited for,
+  so a cup may follow a hand that followed the cup a moment before.
+- **Problem: a numbered row that is deleted.** Weights are animated per target. By place in
+  the list, deleting the first would have handed its keys to the second, so tags and rows
+  carry numbers they keep.
+- **Changed on purpose:** a hidden target counts. Before, a Target tag ignored it, but aims
+  are nearly always Nulls nobody wants to see.
+- **Nothing else moved (R22).** Every place in all starter scenes and in the reference files
+  of the format, every fifth frame, was written down before the change and again after it:
+  32 407 lines, the shapes of deformed meshes among them. All are the same within rounding.
+- **A name for each weight.** With two hands holding a cup, the F-Curve editor listed two
+  curves called the same. They now say whose they are: *Weight of Left Hand*.
+- **Measured:** all tags of one character with 60 joints take 0.02 ms a frame, those of a
+  hundred characters 1.7 ms, and 10 000 objects without tags 0.015 ms
+  ([numbers](performance.md#poses-ik-constraints-and-target-tags-step-225)). Playing them allocates
+  nothing.
+- **Tried in the program:** *Add IK* on a hip from the menu, the goal dragged up by its arrow
+  while the knee bent, then the joint and its tag's page chosen by clicking.
 
 ---
 

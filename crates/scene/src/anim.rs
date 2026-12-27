@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 
-use crate::{AlongPath, NodeData, ObjectKind, ObjectParam, Tag, Tags, Transform};
+use crate::{AlongPath, Constraint, NodeData, ObjectKind, ObjectParam, Tag, Tags, Transform};
 
 /// An axis of a vector parameter (H, P, B for rotations).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -45,6 +45,14 @@ pub enum Param {
     Object(ObjectParam),
     /// Its Along Path tag's Position (a share of the path's length).
     PathPosition,
+    /// Its Target tag's Strength (1 = 100 %).
+    TargetStrength,
+    /// Its IK tag's Strength.
+    IkStrength,
+    /// The Strength of its Constraint tag with this number.
+    ConstraintStrength(u8),
+    /// The Weight of a target of a Constraint tag, by both their numbers.
+    ConstraintWeight(u8, u8),
 }
 
 impl Param {
@@ -75,6 +83,10 @@ impl Param {
             Self::Scale(Axis::Z) => "Scale . Z",
             Self::Object(param) => param.label(),
             Self::PathPosition => "Path Position",
+            Self::TargetStrength => "Target Strength",
+            Self::IkStrength => "IK Strength",
+            Self::ConstraintStrength(_) => "Constraint Strength",
+            Self::ConstraintWeight(..) => "Constraint Weight",
         }
     }
 
@@ -87,7 +99,31 @@ impl Param {
             Self::Rotation(axis) => 3 + axis.index(),
             Self::Scale(axis) => 6 + axis.index(),
             Self::Object(param) => 9 + param.index(),
-            Self::PathPosition => 9 + ObjectParam::COUNT + ObjectParam::PLUGIN_PARAMS,
+            Self::PathPosition => Self::OF_TAGS,
+            Self::TargetStrength => Self::OF_TAGS + 1,
+            Self::IkStrength => Self::OF_TAGS + 2,
+            Self::ConstraintStrength(tag) => Self::OF_TAGS + 3 + tag as usize * Self::OF_CONSTRAINT,
+            Self::ConstraintWeight(tag, target) => {
+                Self::OF_TAGS + 4 + tag as usize * Self::OF_CONSTRAINT + target as usize
+            }
+        }
+    }
+
+    /// The first number of the tags' parameters.
+    const OF_TAGS: usize = 9 + ObjectParam::COUNT + ObjectParam::PLUGIN_PARAMS;
+    /// Numbers a Constraint tag takes: its strength and its targets' weights.
+    const OF_CONSTRAINT: usize = 1 + Constraint::MAX_TARGETS as usize;
+
+    /// One of a tag's numbers.
+    #[must_use]
+    pub const fn is_of_tag(self) -> bool {
+        match self {
+            Self::PathPosition
+            | Self::TargetStrength
+            | Self::IkStrength
+            | Self::ConstraintStrength(_)
+            | Self::ConstraintWeight(..) => true,
+            Self::Position(_) | Self::Rotation(_) | Self::Scale(_) | Self::Object(_) => false,
         }
     }
 
@@ -98,7 +134,7 @@ impl Param {
             Self::Position(axis) => Some(transform.position[axis.index()]),
             Self::Rotation(axis) => Some(transform.rotation[axis.index()]),
             Self::Scale(axis) => Some(transform.scale[axis.index()]),
-            Self::Object(_) | Self::PathPosition => None,
+            _ => None,
         }
     }
 
@@ -108,7 +144,7 @@ impl Param {
             Self::Position(axis) => transform.position[axis.index()] = value,
             Self::Rotation(axis) => transform.rotation[axis.index()] = value,
             Self::Scale(axis) => transform.scale[axis.index()] = value,
-            Self::Object(_) | Self::PathPosition => {}
+            _ => {}
         }
     }
 }
@@ -512,32 +548,40 @@ impl Tracks for [Track] {
 
 /// A set of [`Param`]s.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ParamSet(u128);
+pub struct ParamSet([u128; 2]);
 
 impl ParamSet {
-    /// `param`'s bit (none past the 128 a set holds: plugins' values beyond
-    /// [`ObjectParam::PLUGIN_PARAMS`] are never animated).
-    const fn bit(param: Param) -> u128 {
+    /// Which half holds `param`, and its bit there (none past the 256 a set
+    /// holds: plugins' values beyond [`ObjectParam::PLUGIN_PARAMS`] are never
+    /// animated).
+    const fn bit(param: Param) -> (usize, u128) {
         let index = param.index();
-        if index < 128 { 1 << index } else { 0 }
+        if index < 256 {
+            (index / 128, 1 << (index % 128))
+        } else {
+            (0, 0)
+        }
     }
 
     #[must_use]
     pub const fn contains(self, param: Param) -> bool {
-        self.0 & Self::bit(param) != 0
+        let (half, bit) = Self::bit(param);
+        self.0[half] & bit != 0
     }
 
-    pub fn insert(&mut self, param: Param) {
-        self.0 |= Self::bit(param);
+    pub const fn insert(&mut self, param: Param) {
+        let (half, bit) = Self::bit(param);
+        self.0[half] |= bit;
     }
 
-    pub fn remove(&mut self, param: Param) {
-        self.0 &= !Self::bit(param);
+    pub const fn remove(&mut self, param: Param) {
+        let (half, bit) = Self::bit(param);
+        self.0[half] &= !bit;
     }
 
     #[must_use]
     pub const fn is_empty(self) -> bool {
-        self.0 == 0
+        self.0[0] == 0 && self.0[1] == 0
     }
 }
 
@@ -569,7 +613,7 @@ impl NodeData {
     pub fn param_label(&self, param: Param) -> &str {
         match param {
             Param::Object(p) => self.kind.param_label(p),
-            Param::Position(_) | Param::Rotation(_) | Param::Scale(_) | Param::PathPosition => param.label(),
+            _ => param.label(),
         }
     }
 
@@ -579,22 +623,16 @@ impl NodeData {
     pub fn base_value(&self, param: Param) -> f32 {
         match param {
             Param::Object(p) => self.kind.param(p).unwrap_or(0.0),
-            Param::PathPosition => self.tags.along_path().map_or(0.0, |path| path.position),
             Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => param.get(&self.transform).unwrap_or(0.0),
+            _ => self.tags.iter().find_map(|tag| tag.param(param)).unwrap_or(0.0),
         }
     }
 
     fn set_base_value(&mut self, param: Param, value: f32) {
         match param {
             Param::Object(p) => self.kind.set_param(p, value),
-            Param::PathPosition => {
-                for tag in &mut self.tags {
-                    if let Tag::AlongPath(path) = tag {
-                        path.position = value;
-                    }
-                }
-            }
             Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => param.set(&mut self.transform, value),
+            _ => self.tags.iter_mut().for_each(|tag| tag.set_param(param, value)),
         }
     }
 
@@ -657,22 +695,50 @@ impl NodeData {
         })
     }
 
-    /// Writes `edited`, its Along Path tag's settings as edited at `frame`,
-    /// back like [`set_transform_at`](Self::set_transform_at): an animated
-    /// Position becomes a key or a temporary value, the rest is set for all
+    /// Its tag number `index` with the values its animated numbers have at
+    /// `frame`.
+    #[must_use]
+    pub fn tag_at(&self, index: usize, frame: f64) -> Option<Tag> {
+        let mut tag = self.tags.get(index)?.clone();
+        for param in tag.params() {
+            tag.set_param(param, self.value_at(param, frame));
+        }
+        Some(tag)
+    }
+
+    /// Writes `edited`, its tag number `index` as edited at `frame`, back like
+    /// [`set_transform_at`](Self::set_transform_at): animated numbers that
+    /// changed become keys or temporary values, the rest is set for all
     /// frames.
-    pub fn set_along_path_at(&mut self, edited: AlongPath, frame: f64, autokey: bool) {
-        let shown = self.value_at(Param::PathPosition, frame);
-        for tag in &mut self.tags {
-            if let Tag::AlongPath(path) = tag {
-                *path = AlongPath {
-                    position: path.position,
-                    ..edited
-                };
+    pub fn set_tag_at(&mut self, index: usize, edited: Tag, frame: f64, autokey: bool) {
+        let Some(shown) = self.tag_at(index, frame) else {
+            return;
+        };
+        let params = edited.params();
+        let mut base = edited.clone();
+        for &param in &params {
+            // A number the tag had keeps its base value; what changed goes
+            // through keys below. A new target's weight comes as it is.
+            if let Some(value) = self.tags.get(index).and_then(|tag| tag.param(param)) {
+                base.set_param(param, value);
             }
         }
-        if edited.position != shown {
-            self.set_value_at(Param::PathPosition, edited.position, frame, autokey);
+        if let Some(tag) = self.tags.get_mut(index) {
+            *tag = base;
+        }
+        for param in params {
+            if let (Some(value), Some(before)) = (edited.param(param), shown.param(param))
+                && value != before
+            {
+                self.set_value_at(param, value, frame, autokey);
+            }
+        }
+    }
+
+    /// [`set_tag_at`](Self::set_tag_at) for its Along Path tag.
+    pub fn set_along_path_at(&mut self, edited: AlongPath, frame: f64, autokey: bool) {
+        if let Some(index) = self.tags.iter().position(|t| matches!(t, Tag::AlongPath(_))) {
+            self.set_tag_at(index, Tag::AlongPath(edited), frame, autokey);
         }
     }
 
@@ -702,7 +768,7 @@ impl NodeData {
             .iter()
             .filter_map(|t| match t.param {
                 Param::Object(p) => Some(p),
-                Param::Position(_) | Param::Rotation(_) | Param::Scale(_) | Param::PathPosition => None,
+                _ => None,
             })
             .collect();
         let mut base = edited.clone();
@@ -819,8 +885,8 @@ impl NodeData {
     pub fn has_param(&self, param: Param) -> bool {
         match param {
             Param::Object(p) => self.kind.param(p).is_some(),
-            Param::PathPosition => self.tags.along_path().is_some(),
             Param::Position(_) | Param::Rotation(_) | Param::Scale(_) => true,
+            _ => self.tags.iter().any(|tag| tag.param(param).is_some()),
         }
     }
 
@@ -924,6 +990,65 @@ mod tests {
             "9.6 rounds; 12 is replaced"
         );
         assert!(scaled_frame(1.0, 0.0, -0.1).is_sign_positive(), "no negative zero");
+    }
+
+    #[test]
+    fn every_parameter_has_a_number_of_its_own() {
+        let mut params: Vec<Param> = Axis::ALL
+            .into_iter()
+            .flat_map(|a| [Param::Position(a), Param::Rotation(a), Param::Scale(a)])
+            .chain(ObjectParam::ALL.map(Param::Object))
+            .chain([Param::PathPosition, Param::TargetStrength, Param::IkStrength])
+            .collect();
+        for tag in 0..Constraint::MAX {
+            params.push(Param::ConstraintStrength(tag));
+            params.extend((0..Constraint::MAX_TARGETS).map(|t| Param::ConstraintWeight(tag, t)));
+        }
+        let mut set = ParamSet::default();
+        for &param in &params {
+            assert!(!set.contains(param), "{param:?} shares its number");
+            set.insert(param);
+            assert!(set.contains(param), "{param:?}");
+        }
+        for &param in &params {
+            set.remove(param);
+            assert!(!set.contains(param));
+        }
+        assert!(set.is_empty());
+    }
+
+    #[test]
+    fn a_tags_numbers_are_keyed_apart() {
+        let mut data = NodeData::new("a", ObjectKind::Null);
+        let constraint = |id| Constraint {
+            id,
+            targets: vec![
+                crate::ConstraintTarget::new(0, None),
+                crate::ConstraintTarget::new(3, None),
+            ],
+            ..Constraint::default()
+        };
+        data.tags = vec![Tag::Constraint(constraint(0)), Tag::Constraint(constraint(1))];
+        let weight = Param::ConstraintWeight(1, 3);
+        assert!(data.has_param(weight) && !data.has_param(Param::ConstraintWeight(1, 1)));
+        data.insert_key(weight, Key::new(0.0, 0.0));
+        data.insert_key(weight, Key::new(10.0, 1.0));
+        let shown = |data: &NodeData, tag: usize| match data.tag_at(tag, 5.0) {
+            Some(Tag::Constraint(c)) => c.targets[1].weight,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((shown(&data, 0), shown(&data, 1)), (1.0, 0.5));
+        // An edit of the tag keys the animated number it changed, no other.
+        let Some(Tag::Constraint(mut edited)) = data.tag_at(1, 5.0) else {
+            panic!()
+        };
+        edited.targets[1].weight = 0.75;
+        edited.strength = 0.5;
+        data.set_tag_at(1, Tag::Constraint(edited), 5.0, true);
+        assert_eq!(shown(&data, 1), 0.75);
+        assert_eq!(data.value_at(Param::ConstraintStrength(1), 90.0), 0.5, "for all frames");
+        assert_eq!(data.value_at(Param::ConstraintStrength(0), 90.0), 1.0);
+        assert_eq!(data.tracks.len(), 1);
     }
 
     #[test]

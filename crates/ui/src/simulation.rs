@@ -6,8 +6,8 @@
 use std::time::{Duration, Instant};
 
 use glam::Mat4;
-use grid4d_eval::Overrides;
-use grid4d_scene::{Document, NodeData, NodeId, Scene, SimulationCache, SimulationSettings, Tag, Tags, Track};
+use grid4d_eval::{Overrides, Poses};
+use grid4d_scene::{Document, NodeData, NodeId, Scene, SimulationCache, SimulationSettings, Tag, Track};
 use grid4d_sim::{Replay, SimCache, Simulation};
 
 /// Time spent simulating per refresh.
@@ -50,17 +50,7 @@ struct BodyInputs {
     subtree: Vec<NodeData>,
     above: Vec<(Vec<Track>, bool, bool)>,
     links: Vec<(Mat4, NodeData)>,
-    paths: Vec<PathInputs>,
-}
-
-/// What a path puts a body where it is: the tag, the spline's place at the
-/// start, its data (with what is below it) and what moves it.
-#[derive(Clone, Debug, PartialEq)]
-struct PathInputs {
-    tag: grid4d_scene::AlongPath,
-    start: Mat4,
-    spline: Vec<NodeData>,
-    above: Vec<(Vec<Track>, bool, bool)>,
+    posed_by: Vec<NodeData>,
 }
 
 impl Sim {
@@ -212,15 +202,17 @@ impl Key {
         let scene = &doc.scene;
         let start = doc.time.start();
         let mut bodies = Vec::new();
+        let mut poses: Option<Poses> = None;
         scene.walk(&mut Vec::new(), |id, node, _, _| {
             if node.data.tags.iter().any(|t| matches!(t, Tag::Dynamics(_))) {
+                let poses = poses.get_or_insert_with(|| Poses::at(scene, f64::from(start)));
                 bodies.push(BodyInputs {
                     id,
-                    start: scene.world_matrix_at(id, f64::from(start)),
+                    start: poses.world(scene, id),
                     subtree: subtree(scene, id),
                     above: above(scene, id),
-                    links: links(scene, &node.data, start),
-                    paths: paths(scene, id, start),
+                    links: links(scene, &node.data, poses),
+                    posed_by: posed_by(scene, id),
                 });
             }
             true
@@ -267,7 +259,7 @@ fn subtree(scene: &Scene, id: NodeId) -> Vec<NodeData> {
 /// A Cloner's (Matrix's, Text Clones', Fracture's) effectors (and the field
 /// objects their field lists name) and linked object: where each is at `start` and its data; nothing for
 /// other objects.
-fn links(scene: &Scene, data: &NodeData, start: i32) -> Vec<(Mat4, NodeData)> {
+fn links(scene: &Scene, data: &NodeData, poses: &Poses) -> Vec<(Mat4, NodeData)> {
     use grid4d_scene::ObjectKind;
     let Some(effectors) = data.kind.effector_list() else {
         return Vec::new();
@@ -288,23 +280,25 @@ fn links(scene: &Scene, data: &NodeData, start: i32) -> Vec<(Mat4, NodeData)> {
         .chain(fields)
         .filter_map(|id| {
             let node = scene.get(id)?;
-            Some((scene.world_matrix_at(id, f64::from(start)), node.data.clone()))
+            Some((poses.world(scene, id), node.data.clone()))
         })
         .collect()
 }
 
-/// The paths `id` and the objects above it ride.
-fn paths(scene: &Scene, id: NodeId, start: i32) -> Vec<PathInputs> {
-    std::iter::successors(scene.get(id), |node| scene.get(node.parent()?))
-        .filter_map(|node| {
-            let tag = *node.data.tags.along_path()?;
-            let spline = tag.spline?;
-            Some(PathInputs {
-                tag,
-                start: scene.world_matrix_at(spline, f64::from(start)),
-                spline: subtree(scene, spline),
-                above: above(scene, spline),
-            })
+/// The data (names left out) of everything the tags on `id` and above it
+/// follow, look at or reach for, with their own; nothing without such tags.
+fn posed_by(scene: &Scene, id: NodeId) -> Vec<NodeData> {
+    let objects = scene.posed_by(id);
+    let posed = |&id: &NodeId| scene.get(id).is_some_and(|n| n.data.tags.iter().any(Tag::poses));
+    if !objects.iter().any(posed) {
+        return Vec::new();
+    }
+    objects
+        .iter()
+        .filter_map(|&id| {
+            let mut data = scene.get(id)?.data.clone();
+            data.name.clear();
+            Some(data)
         })
         .collect()
 }

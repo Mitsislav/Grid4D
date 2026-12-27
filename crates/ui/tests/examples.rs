@@ -179,7 +179,7 @@ fn examples_are_whole_and_survive_a_file() {
             assert!(names.insert(node.data.name.clone()), "{example:?}: {}", node.data.name);
             for tag in &node.data.tags {
                 match tag {
-                    Tag::Target { target, .. } => assert!(doc.scene.contains(target.unwrap())),
+                    Tag::Target(target) => assert!(doc.scene.contains(target.target.unwrap())),
                     Tag::AlongPath(path) => assert!(doc.scene.contains(path.spline.unwrap())),
                     Tag::Material(tag) => assert!(doc.scene.materials().contains(tag.material.unwrap())),
                     _ => {}

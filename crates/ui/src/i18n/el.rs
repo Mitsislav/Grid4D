@@ -216,6 +216,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Προσθήκη Θραύσης: τα μέρη ή τα κελιά των παιδιών της γίνονται κλώνοι (Alt: γύρω από το επιλεγμένο αντικείμενο)",
     ),
     ("Add Helix", "Προσθήκη Έλικας"),
+    ("Add IK", "Προσθήκη IK"),
     (
         "Add Instance: shows the selected object again, without a copy",
         "Προσθήκη στιγμιότυπου: δείχνει ξανά το επιλεγμένο αντικείμενο, χωρίς αντίγραφο",
@@ -323,6 +324,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Add Taper (Shift: under the selected object, fitted to it)",
         "Προσθήκη Κωνικότητας (Shift: κάτω από το επιλεγμένο αντικείμενο, προσαρμοσμένη σε αυτό)",
     ),
+    ("Add Target", "Προσθήκη στόχου"),
     ("Add Text", "Προσθήκη Κειμένου"),
     (
         "Add Text Clones: extruded text whose letters effectors move one by one",
@@ -445,6 +447,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Animation: animated (off: shown unanimated)",
         "Κίνηση: με κίνηση (ανενεργό: χωρίς κίνηση)",
+    ),
+    (
+        "Another object to follow; the weights say how much each counts",
+        "Ακόμη ένα αντικείμενο να ακολουθεί· τα βάρη λένε πόσο μετράει το καθένα",
     ),
     ("Apply", "Εφαρμογή"),
     ("Apply Coordinates", "Εφαρμογή συντεταγμένων"),
@@ -666,6 +672,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Choose pictures to use as textures",
         "Επιλέξτε εικόνες για χρήση ως υφές",
     ),
+    (
+        "Choose the last joint of the chain as End, and the object it should stay on as Goal",
+        "Διάλεξε την τελευταία άρθρωση της αλυσίδας ως Τέλος, και το αντικείμενο πάνω στο οποίο θα μένει ως Προορισμό",
+    ),
     ("Choose where to save", "Επιλέξτε πού θα αποθηκευτεί"),
     ("Choose…", "Επιλογή…"),
     ("Circle", "Κύκλος"),
@@ -768,6 +778,9 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Constant Shading / Hidden Line / Lines",
         "Σταθερή σκίαση / Κρυφές γραμμές / Γραμμές",
     ),
+    ("Constraint", "Περιορισμός"),
+    ("Constraint Strength", "Ισχύς περιορισμού"),
+    ("Constraint Weight", "Βάρος στόχου περιορισμού"),
     ("Contour", "Περίγραμμα"),
     ("Conversion", "Μετατροπή"),
     ("Convert Selection", "Μετατροπή επιλογής"),
@@ -1068,6 +1081,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("End Scale", "Τελική κλίμακα"),
     ("End Size", "Τελικό μέγεθος"),
     (
+        "End is not inside this object any more: choose a joint below it",
+        "Το Τέλος δεν είναι πια μέσα σε αυτό το αντικείμενο: διάλεξε μια άρθρωση κάτω από αυτό",
+    ),
+    (
         "End the document's range where the sound ends",
         "Το εύρος του εγγράφου τελειώνει εκεί που τελειώνει ο ήχος",
     ),
@@ -1184,6 +1201,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Focal Length", "Εστιακή απόσταση"),
     ("Focus Distance", "Απόσταση εστίασης"),
     ("Focus Object", "Αντικείμενο εστίασης"),
+    ("Follow", "Ακολουθεί"),
     ("Follow Path", "Ακολουθία διαδρομής"),
     ("Follow Spline", "Ακολούθηση καμπύλης"),
     ("Font", "Γραμματοσειρά"),
@@ -1263,6 +1281,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Go to Previous Frame (F)", "Προηγούμενο καρέ (F)"),
     ("Go to Previous Key", "Προηγούμενο κλειδί"),
     ("Go to Start", "Μετάβαση στην αρχή"),
+    ("Goal", "Προορισμός"),
     ("Gouraud Shading", "Σκίαση Gouraud"),
     ("Gouraud Shading (Lines)", "Σκίαση Gouraud (γραμμές)"),
     (
@@ -1368,6 +1387,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "How often light bounces between surfaces (0: direct light only)",
         "Πόσες φορές αναπηδά το φως ανάμεσα στις επιφάνειες (0: μόνο άμεσο φως)",
     ),
+    ("IK", "IK"),
+    ("IK Strength", "Ισχύς IK"),
     ("IOR", "Δείκτης διάθλασης"),
     (
         "In component modes, the points around the selection follow it less the farther they are",
@@ -1481,6 +1502,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Keep a recovery copy of unsaved work, offered after a crash",
         "Διατήρηση αντιγράφου ανάκτησης της μη αποθηκευμένης δουλειάς, που προσφέρεται μετά από κατάρρευση",
     ),
+    ("Keep in Place", "Κράτα τη θέση"),
     (
         "Keep the background transparent; off: black",
         "Διαφανές φόντο· ανενεργό: μαύρο",
@@ -1551,6 +1573,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Lights with the same group name make one group (its own render pass)",
         "Τα φώτα με το ίδιο όνομα ομάδας κάνουν μία ομάδα (με δικό της πέρασμα απόδοσης)",
     ),
+    ("Like a Child", "Σαν παιδί"),
     ("Limit", "Όριο"),
     ("Limited", "Περιορισμένο"),
     ("Line", "Γραμμή"),
@@ -2171,6 +2194,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Points: drag the gizmo to transform the selection · click selects · Shift adds · Ctrl removes",
         "Σημεία: σύρετε το gizmo για μετασχηματισμό της επιλογής · κλικ επιλέγει · Shift προσθέτει · Ctrl αφαιρεί",
     ),
+    ("Pole", "Πόλος"),
     ("Polygon", "Πολύγωνο"),
     ("Polygon Center", "Κέντρο πολυγώνου"),
     ("Polygon Pen", "Πένα πολυγώνων"),
@@ -2255,6 +2279,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Puts the joints back where they were when the mesh was bound",
         "Επαναφέρει τις αρθρώσεις εκεί που ήταν όταν συνδέθηκε το πλέγμα",
+    ),
+    (
+        "Puts the object right on the target, turned like it",
+        "Βάζει το αντικείμενο ακριβώς πάνω στον στόχο, στραμμένο όπως αυτός",
     ),
     ("Quantize", "Κβάντωση"),
     ("Quick Shading", "Γρήγορη σκίαση"),
@@ -2346,6 +2374,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Remove Sculpt Layer", "Αφαίρεση στρώσης γλυπτικής"),
     ("Remove Selected Objects", "Αφαίρεση επιλεγμένων αντικειμένων"),
     ("Remove Sound", "Αφαίρεση ήχου"),
+    ("Remove Target", "Αφαίρεση στόχου"),
     ("Remove Unused", "Αφαίρεση αχρησιμοποίητων"),
     ("Remove Unused Textures", "Αφαίρεση αχρησιμοποίητων υφών"),
     ("Remove from Layer", "Αφαίρεση από στρώμα"),
@@ -2372,6 +2401,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     (
         "Removes the noise left in finished renders, keeping edges and textures",
         "Αφαιρεί τον θόρυβο που μένει στα τελικά render, κρατώντας ακμές και υφές",
+    ),
+    (
+        "Removes this target and its keys",
+        "Αφαιρεί αυτόν τον στόχο και τα κλειδιά του",
     ),
     ("Rename", "Μετονομασία"),
     (
@@ -2701,6 +2734,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Επιλέξτε το αντικείμενο πεδίου για να αλλάξετε το σχήμα του",
     ),
     (
+        "Select the first and the last joint of a chain without an IK tag",
+        "Επίλεξε την πρώτη και την τελευταία άρθρωση μιας αλυσίδας χωρίς ετικέτα IK",
+    ),
+    (
         "Select the objects to copy as they are shown",
         "Επιλέξτε τα αντικείμενα για αντιγραφή όπως φαίνονται",
     ),
@@ -2841,6 +2878,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Snap", "Έλξη"),
     ("Snap Distance", "Απόσταση έλξης"),
     ("Snap Radius", "Ακτίνα έλξης"),
+    ("Snap to Target", "Πάνω στον στόχο"),
     (
         "Snapping on / off (right-click the snap button: settings)",
         "Έλξη ναι / όχι (δεξί κλικ στο κουμπί έλξης: ρυθμίσεις)",
@@ -2979,6 +3017,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Target", "Στόχος"),
     ("Target Level", "Επίπεδο στόχου"),
     ("Target Object", "Αντικείμενο στόχος"),
+    ("Target Strength", "Ισχύς στόχου"),
+    ("Target {0}", "Στόχος {0}"),
     ("Teeth", "Δόντια"),
     ("Text", "Κείμενο"),
     ("Text Clones", "Κλώνοι κειμένου"),
@@ -3091,6 +3131,14 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Η κάρτα γραφικών σταμάτησε να λειτουργεί στη διάρκεια μιας απόδοσης. Ο επεξεργαστής αποδίδει ξανά το frame και συνεχίζει με τα υπόλοιπα, οπότε δεν χάνεται τίποτα.",
     ),
     (
+        "The joints between the two selected ones bend so that the last one stays on a goal you can move",
+        "Οι αρθρώσεις ανάμεσα στις δύο επιλεγμένες λυγίζουν ώστε η τελευταία να μένει σε έναν προορισμό που μετακινείς εσύ",
+    ),
+    (
+        "The joints from this one to End bend so that End stays on Goal; the middle ones point to Pole. The joints' own rotations are kept",
+        "Οι αρθρώσεις από αυτήν ως το Τέλος λυγίζουν ώστε το Τέλος να μένει στον Προορισμό· οι μεσαίες δείχνουν προς τον Πόλο. Οι δικές τους περιστροφές διατηρούνται",
+    ),
+    (
         "The joints' present places become those the mesh was bound in: it shows its own shape again",
         "Οι τωρινές θέσεις των αρθρώσεων γίνονται εκείνες όπου συνδέθηκε το πλέγμα: δείχνει ξανά το δικό του σχήμα",
     ),
@@ -3134,6 +3182,10 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Το αντικείμενο και τα παιδιά του χωρίς δική τους ετικέτα υλικού δείχνουν αυτό το υλικό· οι επόμενες ετικέτες υλικού μπαίνουν πάνω από τις προηγούμενες. Σύρετε ένα υλικό σε αντικείμενο για ανάθεση (Shift: ως νέο στρώμα)",
     ),
     (
+        "The object follows its targets, wherever it is in the Object Manager. Its own place is kept: Strength 0 % shows it again",
+        "Το αντικείμενο ακολουθεί τους στόχους του, όπου κι αν βρίσκεται στον Διαχειριστή Αντικειμένων. Η δική του θέση διατηρείται: με Ισχύ 0 % φαίνεται ξανά",
+    ),
+    (
         "The object rides the spline: 0 % is its start, 100 % its end; a closed one goes round. Offset keeps objects with the same Position keys apart. A Target tag still turns it",
         "Το αντικείμενο κινείται πάνω στη spline: 0 % είναι η αρχή της, 100 % το τέλος της· σε κλειστή συνεχίζει γύρω γύρω. Η Μετατόπιση κρατά σε απόσταση αντικείμενα με τα ίδια κλειδιά Θέσης. Μια ετικέτα Στόχος εξακολουθεί να το στρέφει",
     ),
@@ -3142,8 +3194,8 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Το αντικείμενο που επιλέχθηκε τελευταίο δεν έχει πολύγωνα για διασπορά",
     ),
     (
-        "The object turns its forward axis (−Z) towards the target; Pitch off keeps it level",
-        "Το αντικείμενο στρέφει τον μπροστινό άξονά του (−Z) προς τον στόχο· χωρίς Κλίση μένει οριζόντιο",
+        "The object turns the chosen axis towards the target: −Z for cameras and lights, +Z for joints. Pitch off keeps it level",
+        "Το αντικείμενο στρέφει τον άξονα που διάλεξες προς τον στόχο: −Z για κάμερες και φώτα, +Z για αρθρώσεις. Χωρίς Κλίση μένει οριζόντιο",
     ),
     (
         "The picture whose brightness scales the change",
@@ -3329,6 +3381,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Triangles", "Τρίγωνα"),
     ("Tube", "Σωλήνας"),
     ("Turbidity", "Θολότητα"),
+    ("Turn End", "Στροφή τέλους"),
     (
         "Turning them would break their animation: they, or objects directly below them, have keys. Joints left: {0}",
         "Η στροφή τους θα χαλούσε την κίνησή τους: έχουν κλειδιά οι ίδιες ή αντικείμενα ακριβώς κάτω από αυτές. Αρθρώσεις που έμειναν: {0}",
@@ -3469,6 +3522,7 @@ pub(super) static TABLE: &[(&str, &str)] = &[
     ("Wavefront OBJ (.obj + .mtl)", "Wavefront OBJ (.obj + .mtl)"),
     ("Wavelength", "Μήκος κύματος"),
     ("Weight", "Βάρος"),
+    ("Weight of {0}", "Βάρος: {0}"),
     ("Weighted Normals", "Σταθμισμένες κάθετες"),
     ("Weights", "Βάρη"),
     (
@@ -3499,8 +3553,16 @@ pub(super) static TABLE: &[(&str, &str)] = &[
         "Με τι αποδίδονται οι τελικές εικόνες και η Προβολή απόδοσης. Αυτόματη: με την κάρτα γραφικών όταν μπορεί να αποδώσει τη σκηνή, αλλιώς με τον επεξεργαστή. Η εικόνα είναι η ίδια",
     ),
     (
+        "What the tag refers to moves with this object, or waits for it in a circle: until that changes the tag does nothing",
+        "Αυτό στο οποίο αναφέρεται η ετικέτα κινείται μαζί με αυτό το αντικείμενο, ή το περιμένει κυκλικά: μέχρι να αλλάξει αυτό, η ετικέτα δεν κάνει τίποτα",
+    ),
+    (
         "Where it works: its Fields tab (empty: everywhere)",
         "Πού δρα: η καρτέλα Πεδία (κενή: παντού)",
+    ),
+    (
+        "Where the object is now becomes the distance it keeps from the target",
+        "Εκεί που είναι τώρα το αντικείμενο γίνεται η απόσταση που κρατά από τον στόχο",
     ),
     (
         "Where the surface is, in world space",

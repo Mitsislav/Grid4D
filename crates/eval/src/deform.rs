@@ -19,7 +19,10 @@ use grid4d_scene::{
     FieldList, MeshHandle, NodeData, NodeId, ObjectKind, PluginObject, Scene, Skin, SplineHandle, TextureId, Weights,
 };
 
-use crate::skin::{Carried, Skins};
+use crate::{
+    Poses,
+    skin::{Carried, Skins},
+};
 
 /// What the editor hands evaluation (see
 /// [`crate::EvaluatedScene::set_pictures`]): the grey pictures Displace
@@ -240,12 +243,12 @@ impl Deformer {
         }
     }
 
-    /// The deformer `kind` is (placed at `frame` with `world_inverse`), with
+    /// The deformer `kind` is (placed by `world_inverse`), with
     /// what it links to resolved: a path in its space, a picture, a target.
     fn resolved(
         scene: &Scene,
         kind: &ObjectKind,
-        frame: f64,
+        poses: &Poses,
         world_inverse: Mat4,
         pictures: &Pictures,
     ) -> Option<Self> {
@@ -257,8 +260,8 @@ impl Deformer {
                     spline: Some(spline), ..
                 },
             ) => {
-                *path = path_of(scene, *spline, frame).map(|mut line| {
-                    let into = world_inverse * scene.world_matrix_at(*spline, frame);
+                *path = path_of(scene, *spline, poses.frame()).map(|mut line| {
+                    let into = world_inverse * poses.world(scene, *spline);
                     line.points.iter_mut().for_each(|p| *p = into.transform_point3(*p));
                     Arc::new(line)
                 });
@@ -272,14 +275,14 @@ impl Deformer {
                 *picture = pictures.0.get(texture).cloned();
             }
             (Self::Project(_, target), ObjectKind::ProjectToSurface { target: Some(node), .. }) => {
-                let shape = scene.get(*node).and_then(|n| match &*n.data.kind_at(frame) {
+                let shape = scene.get(*node).and_then(|n| match &*n.data.kind_at(poses.frame()) {
                     ObjectKind::Polygon { mesh, .. } => Some(TargetShape::Mesh(mesh.clone())),
                     kind => crate::generator::editable_mesh_exists(kind)
                         .then(|| TargetShape::Primitive(Box::new(kind.clone()))),
                 });
                 *target = shape.map(|shape| Target {
                     shape,
-                    into: scene.world_matrix_at(*node, frame).inverse() * world_inverse.inverse(),
+                    into: poses.world(scene, *node).inverse() * world_inverse.inverse(),
                 });
             }
             _ => {}
@@ -337,6 +340,15 @@ impl Deformer {
     }
 }
 
+/// The curve an object rides along: a spline's ([`path_of`]) or an enabled
+/// Spline Boolean's, in its own space.
+pub(crate) fn path_curve(scene: &Scene, id: NodeId, poses: &Poses) -> Option<Polyline> {
+    path_of(scene, id, poses.frame()).or_else(|| {
+        scene.get(id).filter(|n| n.data.enabled)?;
+        crate::generator::curve_with(scene, id, poses)
+    })
+}
+
 /// The curve of spline object `id` at `frame`, in its own space: a spline
 /// primitive's, a text's or an editable spline's; `None` for other objects.
 pub(crate) fn path_of(scene: &Scene, id: NodeId, frame: f64) -> Option<Polyline> {
@@ -366,7 +378,7 @@ pub(crate) struct Weighting {
     frame: f32,
 }
 
-/// A deformer's own field list (on its node) resolved at `frame`: field
+/// A deformer's own field list (on its node) resolved with `poses`: field
 /// objects where they are then (a Picture field with its picture), inline
 /// ones in the deformer's space; `None` for an empty list, so an unweighted
 /// deformer works exactly as before. The second value: a field reads the time.
@@ -374,7 +386,7 @@ pub(crate) fn weighting(
     scene: &Scene,
     fields: &FieldList,
     deformer_world: Mat4,
-    frame: f64,
+    poses: &Poses,
     pictures: &Pictures,
 ) -> (Option<Weighting>, bool) {
     if fields.layers.is_empty() {
@@ -385,13 +397,13 @@ pub(crate) fn weighting(
     let timed = resolve_layers(
         scene,
         fields,
-        (deformer_world, frame, pictures),
-        |id| scene.world_matrix_at(id, frame),
+        (deformer_world, poses.frame(), pictures),
+        |id| poses.world(scene, id),
         &mut layers,
         Some(&mut maps),
     );
     let (time, at) = if timed {
-        (pictures.seconds(frame), frame as f32)
+        (pictures.seconds(poses.frame()), poses.frame() as f32)
     } else {
         (0.0, 0.0)
     };
@@ -471,7 +483,8 @@ pub(crate) struct Object<'a> {
     pub(crate) tags: &'a [grid4d_scene::Tag],
     /// Its Weights tag, and the shares of the points it is deformed with.
     pub(crate) weights: Option<(&'a Weights, Arc<grid4d_geom::skin::Table>)>,
-    pub(crate) frame: f64,
+    /// Where everything is, and at which frame.
+    pub(crate) poses: &'a Poses,
     pub(crate) pictures: &'a Pictures,
 }
 
@@ -517,8 +530,8 @@ impl Weighting {
                     resolve_layers(
                         object.scene,
                         list,
-                        (world, object.frame, object.pictures),
-                        |id| object.scene.world_matrix_at(id, object.frame),
+                        (world, object.poses.frame(), object.pictures),
+                        |id| object.poses.world(object.scene, id),
                         &mut inner,
                         Some(&mut inputs),
                     );
@@ -603,7 +616,7 @@ impl Link {
             return Some(deformer.clone());
         };
         let (weights, table) = object.weights.as_ref()?;
-        let pose = skins.pose(object.scene, weights, skin.method, (world, object.frame));
+        let pose = skins.pose(object.scene, weights, skin.method, (world, object.poses));
         let table = Arc::clone(table);
         pose.moves()
             .then(|| Deformer::Skin(*skin, Some(Carried { table, pose })))
@@ -692,7 +705,7 @@ impl Weightings {
         scene: &Scene,
         (id, data): (NodeId, &NodeData),
         world: Mat4,
-        frame: f64,
+        poses: &Poses,
         pictures: &Pictures,
     ) -> (Option<Weighting>, bool) {
         if data.fields.layers.is_empty() {
@@ -704,13 +717,13 @@ impl Weightings {
         let timed = resolve_layers(
             scene,
             &data.fields,
-            (world, frame, pictures),
-            |f| scene.world_matrix_at(f, frame),
+            (world, poses.frame(), pictures),
+            |f| poses.world(scene, f),
             &mut self.scratch,
             Some(&mut self.names),
         );
         let (time, at) = if timed {
-            (pictures.seconds(frame), frame as f32)
+            (pictures.seconds(poses.frame()), poses.frame() as f32)
         } else {
             (0.0, 0.0)
         };
@@ -734,12 +747,12 @@ impl Weightings {
 }
 
 /// Pushes the switched-on deformer children of `id` (at `depth`), in Object
-/// Manager order, placed as they are at `frame`, each with its field list.
+/// Manager order, placed as `poses` say, each with its field list.
 /// Returns whether a field list reads the time.
 pub(crate) fn push_children(
     scene: &Scene,
     (id, depth): (NodeId, u32),
-    frame: f64,
+    poses: &Poses,
     pictures: &Pictures,
     weightings: &mut Weightings,
     active: &mut Vec<Active>,
@@ -754,10 +767,11 @@ pub(crate) fn push_children(
         else {
             continue;
         };
-        let world = scene.world_matrix_at(child, frame);
+        let world = poses.world(scene, child);
         let world_inverse = world.inverse();
-        if let Some(deformer) = Deformer::resolved(scene, &data.kind_at(frame), frame, world_inverse, pictures) {
-            let (weighting, reads) = weightings.of(scene, (child, data), world, frame, pictures);
+        if let Some(deformer) = Deformer::resolved(scene, &data.kind_at(poses.frame()), poses, world_inverse, pictures)
+        {
+            let (weighting, reads) = weightings.of(scene, (child, data), world, poses, pictures);
             timed |= reads;
             active.push(Active {
                 depth,
@@ -799,18 +813,18 @@ pub(crate) fn chain(active: &[Active], (world, object): (Mat4, Object<'_>), skin
 }
 
 /// The chain for `node` inside generator `generator`'s input: the deformers
-/// below the generator on the way up from `node` (deepest first), placed at
-/// `frame`, as seen from `node`.
+/// below the generator on the way up from `node` (deepest first), placed by
+/// `poses`, as seen from `node`.
 pub(crate) fn input_chain(
     scene: &Scene,
     node: NodeId,
     generator: NodeId,
-    frame: f64,
+    poses: &Poses,
     pictures: &Pictures,
 ) -> Vec<Link> {
     use grid4d_scene::Tags;
     let mut links = Vec::new();
-    let world = scene.world_matrix_at(node, frame);
+    let world = poses.world(scene, node);
     let tags = scene.get(node).map_or(&[][..], |n| &n.data.tags);
     let mut skins = Skins::default();
     let mut at = Some(node);
@@ -823,15 +837,17 @@ pub(crate) fn input_chain(
             else {
                 continue;
             };
-            let deformer_world = scene.world_matrix_at(child, frame);
+            let deformer_world = poses.world(scene, child);
             let world_inverse = deformer_world.inverse();
-            if let Some(deformer) = Deformer::resolved(scene, &data.kind_at(frame), frame, world_inverse, pictures) {
-                let (weighting, _) = weighting(scene, &data.fields, deformer_world, frame, pictures);
+            if let Some(deformer) =
+                Deformer::resolved(scene, &data.kind_at(poses.frame()), poses, world_inverse, pictures)
+            {
+                let (weighting, _) = weighting(scene, &data.fields, deformer_world, poses, pictures);
                 let object = Object {
                     scene,
                     tags,
                     weights: tags.weights().map(|w| (&**w, Arc::clone(w.table()))),
-                    frame,
+                    poses,
                     pictures,
                 };
                 let Some(deformer) = Link::deformer_for(&deformer, &object, world, &mut skins) else {

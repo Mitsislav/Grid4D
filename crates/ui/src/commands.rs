@@ -5,7 +5,7 @@
 //! [`EditorState::history`]. Selection and view changes are not undo steps, but
 //! each step restores the selection it was made with.
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use grid4d_geom::{
     BitSet, Component, MeshError, PolyMesh, Topology, ops,
     selection::{self, corners_from_edges, edges_from_corners},
@@ -321,6 +321,9 @@ pub enum EditorCommand {
     AlignJoints,
     /// Character ▸ Mirror Joints…, with its options. One undo step.
     MirrorJoints,
+    /// Character ▸ Add IK: the chain between the selected joints gets an IK
+    /// tag, a goal on its end and a pole. One undo step.
+    AddIk,
     /// Character ▸ Bind to Joints…, with its options: the selected meshes to
     /// the selected joints. One undo step (once the weights are found).
     BindToJoints,
@@ -843,6 +846,11 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                     if !kind.repeats() && data.tags.iter().any(|t| t.kind() == kind) {
                         return None;
                     }
+                    if kind == grid4d_scene::TagKind::Constraint
+                        && grid4d_scene::Constraint::free_id(&data.tags).is_none()
+                    {
+                        return None; // as many as it can carry
+                    }
                     let mut data = data.clone();
                     data.tags.push(new_tag(tag.clone(), &data));
                     Some(SceneEdit::SetData { id, data })
@@ -1043,7 +1051,7 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
         }
         EditorCommand::LineCut { node, eye, from, to } => {
             let settings = editor.modeling_settings.line_cut;
-            let world = doc.scene.world_matrix(node);
+            let world = posed(doc).world(&doc.scene, node);
             let data = doc.scene.get(node).and_then(|n| {
                 let ObjectKind::Polygon { mesh, .. } = &n.data.kind else {
                     return None;
@@ -1393,6 +1401,13 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
                 record_done(doc, editor, "Mirror Joints", done);
             }
         }
+        EditorCommand::AddIk => {
+            let ends = crate::skeleton::ik_ends(&doc.scene, editor.selection.as_slice());
+            if let Some((root, end)) = ends {
+                let done = crate::skeleton::add_ik(doc, root, end);
+                record_done(doc, editor, "Add IK", done);
+            }
+        }
         EditorCommand::Optimize => {
             let options = editor.modeling_settings.optimize;
             let component = editor.mode.component();
@@ -1731,10 +1746,17 @@ fn apply(command: EditorCommand, doc: &mut Document, editor: &mut EditorState, v
             editor.selection.set_all(ids);
         }
         EditorCommand::Reparent { node, new_parent } => {
-            let current_parent = doc.scene.get(node).map(Node::parent);
-            if current_parent.is_some_and(|parent| parent != new_parent)
-                && let Some(transform) = doc.scene.transform_keeping_world(node, new_parent)
-            {
+            if let Some(own) = doc.scene.get(node).filter(|n| n.parent() != new_parent) {
+                // It stays where it is, between its parents as they are shown.
+                let poses = posed(doc);
+                let above = new_parent.map_or(Mat4::IDENTITY, |id| poses.world(&doc.scene, id));
+                let place = above.inverse() * poses.parent_world(&doc.scene, node) * own.data.transform.matrix();
+                // In something without size there is no such place.
+                let transform = if place.is_finite() {
+                    Transform::from_matrix(&place)
+                } else {
+                    own.data.transform
+                };
                 let edit = SceneEdit::Move {
                     id: node,
                     parent: new_parent,
@@ -2394,10 +2416,12 @@ fn delete_tag(doc: &mut Document, editor: &mut EditorState, tag: crate::TagRef) 
         let mut data = n.data.clone();
         let index = tag.index_in(&data.tags)?;
         let removed = data.tags.remove(index);
-        // The path's keys go with it; tracks are every take's, so a take
-        // without the tag keeps them for the others.
-        if matches!(removed, grid4d_scene::Tag::AlongPath(_)) && doc.takes.active().is_none() {
-            data.delete_track(Param::PathPosition, f64::from(doc.time.frame()));
+        // The keys of its numbers go with it; tracks are every take's, so a
+        // take without the tag keeps them for the others.
+        if doc.takes.active().is_none() {
+            for param in removed.params() {
+                data.delete_track(param, f64::from(doc.time.frame()));
+            }
         }
         Some(SceneEdit::SetData { id: tag.node, data })
     });
@@ -2612,7 +2636,9 @@ pub(crate) fn unique_tag_name(data: &NodeData, kind: grid4d_scene::TagKind, base
             Tag::CloneSelection(selection) => selection.name == name,
             Tag::Phong { .. }
             | Tag::Protection { .. }
-            | Tag::Target { .. }
+            | Tag::Target(_)
+            | Tag::Ik(_)
+            | Tag::Constraint(_)
             | Tag::Material(_)
             | Tag::AlongPath(_)
             | Tag::Dynamics(_) => false,
@@ -2637,6 +2663,16 @@ fn new_tag(tag: grid4d_scene::Tag, data: &NodeData) -> grid4d_scene::Tag {
         Tag::AlongPath(path) => {
             let axis = grid4d_scene::AlongPath::for_kind(&data.kind).axis;
             return Tag::AlongPath(grid4d_scene::AlongPath { axis, ..path });
+        }
+        // What points along a joint is its bone.
+        Tag::Target(target) => {
+            let axis = grid4d_scene::Target::for_kind(&data.kind).axis;
+            return Tag::Target(grid4d_scene::Target { axis, ..target });
+        }
+        // Keys find it by its number.
+        Tag::Constraint(constraint) => {
+            let id = grid4d_scene::Constraint::free_id(&data.tags).unwrap_or(constraint.id);
+            return Tag::Constraint(grid4d_scene::Constraint { id, ..constraint });
         }
         Tag::Sculpt(_) => {
             if let ObjectKind::Polygon { mesh, .. } = &data.kind {
@@ -2664,7 +2700,7 @@ fn new_tag(tag: grid4d_scene::Tag, data: &NodeData) -> grid4d_scene::Tag {
         }
         Tag::Phong { .. }
         | Tag::Protection { .. }
-        | Tag::Target { .. }
+        | Tag::Ik(_)
         | Tag::Material(_)
         | Tag::Weights(_)
         | Tag::Dynamics(_) => {
@@ -2838,7 +2874,7 @@ fn spline_command(doc: &mut Document, editor: &mut EditorState, op: SplineOp) {
 /// last is closed), or the first point of a new spline, which becomes active.
 fn pen_point(doc: &mut Document, editor: &mut EditorState, position: Vec3, tangent: Vec3) {
     if let Some(id) = pen_spline(doc, editor) {
-        let world = doc.scene.world_matrix_at(id, f64::from(doc.time.frame()));
+        let world = posed(doc).world(&doc.scene, id);
         if world.determinant().abs() <= f32::EPSILON {
             return;
         }
@@ -3087,13 +3123,16 @@ fn run_plugin(doc: &mut Document, editor: &mut EditorState, type_id: &str, optio
     let frame = f64::from(doc.time.frame());
     let result = {
         let shapes = |id: NodeId| shape_of(&doc.scene, id, frame);
+        let poses = posed(doc);
+        let places = |id: NodeId| poses.world(&doc.scene, id);
         let context = grid4d_plugin::Context::new(
             doc,
             editor.selection.as_slice(),
             editor.selection.active(),
             frame,
             &shapes,
-        );
+        )
+        .with_places(&places);
         plugin.run(&context, &grid4d_plugin::Values::new(plugin.params(), &options))
     };
     match result {
@@ -3564,12 +3603,19 @@ fn fit_to_parent(doc: &Document, parent: NodeId, data: &mut NodeData) -> bool {
     true
 }
 
+/// Where every object is shown at the current frame (simulated ones: where
+/// they would be without the simulation).
+pub(crate) fn posed(doc: &Document) -> grid4d_eval::Poses {
+    grid4d_eval::Poses::at(&doc.scene, f64::from(doc.time.frame()))
+}
+
 /// `data` without the tracks of parameters its (new) kind does not have.
 pub(crate) fn without_lost_tracks(mut data: NodeData) -> NodeData {
     let kept = data.kind.params();
     data.tracks.retain(|t| match t.param {
         Param::Object(p) => kept.contains(&p),
-        Param::Position(_) | Param::Rotation(_) | Param::Scale(_) | Param::PathPosition => true,
+        // Tags stay when the kind changes, and so do their numbers.
+        _ => true,
     });
     data
 }
@@ -7691,5 +7737,177 @@ mod tests {
             data.along_path_at(0.0).is_none() && data.tracks.is_empty(),
             "it stays put"
         );
+    }
+
+    /// A cup that follows a moving hand, and a camera aimed at it.
+    fn handed() -> (Document, EditorState, ViewportPanel, [NodeId; 2]) {
+        let (mut doc, mut editor, mut vp) = demo();
+        let cup = id_of(&doc, "Cube");
+        let mut hand = Node::new("Hand", ObjectKind::Null).with_position(Vec3::X * 200.0);
+        hand.data.transform.rotation.x = 0.5;
+        let hand = doc.scene.insert(hand);
+        editor.selection.set_single(cup);
+        let add = EditorCommand::AddTag(grid4d_scene::TagKind::Constraint.default_tag());
+        run(&mut doc, &mut editor, &mut vp, &[add]);
+        let data = &mut doc.scene.get_mut(cup).unwrap().data;
+        let Some(grid4d_scene::Tag::Constraint(constraint)) = data.tags.last_mut() else {
+            panic!("no Constraint tag");
+        };
+        constraint.targets[0].object = Some(hand);
+        (doc, editor, vp, [cup, hand])
+    }
+
+    #[test]
+    fn constraint_tags_get_numbers_of_their_own_and_take_their_keys_along() {
+        use grid4d_scene::{Constraint, Key, Tag, TagKind};
+        let (mut doc, mut editor, mut vp, [cup, _]) = handed();
+        let add = EditorCommand::AddTag(TagKind::Constraint.default_tag());
+        let ids = |doc: &Document| -> Vec<u8> {
+            let tags = &doc.scene.get(cup).unwrap().data.tags;
+            tags.iter()
+                .filter_map(|t| match t {
+                    Tag::Constraint(c) => Some(c.id),
+                    _ => None,
+                })
+                .collect()
+        };
+        for _ in 0..12 {
+            run(&mut doc, &mut editor, &mut vp, std::slice::from_ref(&add));
+        }
+        assert_eq!(
+            ids(&doc),
+            (0..Constraint::MAX).collect::<Vec<_>>(),
+            "as many as it can carry"
+        );
+
+        // Its own keys go with a tag, not the others'.
+        let data = &mut doc.scene.get_mut(cup).unwrap().data;
+        for param in [
+            Param::ConstraintStrength(2),
+            Param::ConstraintWeight(2, 0),
+            Param::ConstraintStrength(3),
+        ] {
+            data.insert_key(param, Key::new(0.0, 0.5));
+        }
+        let at = data
+            .tags
+            .iter()
+            .position(|t| matches!(t, Tag::Constraint(c) if c.id == 2))
+            .unwrap();
+        let tag = crate::TagRef::at(cup, &data.tags, at).unwrap();
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::DeleteTag(tag)]);
+        let data = &doc.scene.get(cup).unwrap().data;
+        let left: Vec<Param> = data.tracks.iter().map(|t| t.param).collect();
+        assert_eq!(left, [Param::ConstraintStrength(3)]);
+        run(&mut doc, &mut editor, &mut vp, &[add]);
+        assert_eq!(ids(&doc), [0, 1, 3, 4, 5, 6, 7, 2], "the free number again");
+        run(
+            &mut doc,
+            &mut editor,
+            &mut vp,
+            &[EditorCommand::Undo, EditorCommand::Undo],
+        );
+        assert_eq!(doc.scene.get(cup).unwrap().data.tracks.len(), 3);
+    }
+
+    #[test]
+    fn a_target_tag_points_a_joints_bone_and_a_cameras_lens() {
+        use grid4d_geom::deformers::AxisDirection;
+        use grid4d_scene::{Tag, TagKind};
+        let (mut doc, mut editor, mut vp) = demo();
+        let joint = doc.scene.insert(Node::new("Eye", ObjectKindTag::Joint.default_kind()));
+        for (id, wanted) in [
+            (joint, AxisDirection::PlusZ),
+            (id_of(&doc, "Camera"), AxisDirection::MinusZ),
+        ] {
+            editor.selection.set_single(id);
+            let add = EditorCommand::AddTag(TagKind::Target.default_tag());
+            run(&mut doc, &mut editor, &mut vp, &[add]);
+            let tags = &doc.scene.get(id).unwrap().data.tags;
+            assert!(matches!(tags.last(), Some(Tag::Target(t)) if t.axis == wanted));
+        }
+    }
+
+    #[test]
+    fn what_is_put_into_an_object_that_follows_another_stays_where_it_is() {
+        let (mut doc, mut editor, mut vp, [cup, hand]) = handed();
+        let sphere = id_of(&doc, "Sphere");
+        let shown = |doc: &Document, id| posed(doc).world(&doc.scene, id);
+        assert!(shown(&doc, cup).abs_diff_eq(shown(&doc, hand), 1e-3));
+        let before = shown(&doc, sphere);
+        let into = |new_parent| EditorCommand::Reparent {
+            node: sphere,
+            new_parent,
+        };
+        run(&mut doc, &mut editor, &mut vp, &[into(Some(cup))]);
+        assert_eq!(doc.scene.get(sphere).unwrap().parent(), Some(cup));
+        assert!(shown(&doc, sphere).abs_diff_eq(before, 1e-2));
+        run(&mut doc, &mut editor, &mut vp, &[into(None)]);
+        assert!(shown(&doc, sphere).abs_diff_eq(before, 1e-2));
+        // Nothing can stay where it is in an object without size.
+        let flat = Node::new("Flat", ObjectKind::Null).with_transform(Transform {
+            scale: Vec3::ZERO,
+            ..Transform::default()
+        });
+        let flat = doc.scene.insert(flat);
+        run(&mut doc, &mut editor, &mut vp, &[into(Some(flat))]);
+        assert!(doc.scene.get(sphere).unwrap().data.transform.matrix().is_finite());
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert!(shown(&doc, sphere).abs_diff_eq(before, 1e-2));
+        // The follower itself keeps its own place.
+        let own = posed(&doc).own_world(&doc.scene, cup);
+        let into = EditorCommand::Reparent {
+            node: cup,
+            new_parent: Some(sphere),
+        };
+        run(&mut doc, &mut editor, &mut vp, &[into]);
+        assert!(posed(&doc).own_world(&doc.scene, cup).abs_diff_eq(own, 1e-2));
+        assert!(shown(&doc, cup).abs_diff_eq(shown(&doc, hand), 1e-3));
+    }
+
+    #[test]
+    fn copies_and_exports_of_a_follower_are_where_it_shows() {
+        use grid4d_scene::Tag;
+        let (mut doc, mut editor, mut vp, [cup, _]) = handed();
+        let shown = posed(&doc).world(&doc.scene, cup);
+        let place = shown.w_axis.truncate();
+        let exported = file::exportable(&doc);
+        let named = exported.nodes.iter().find(|n| n.data.name == "Cube").unwrap();
+        assert!(named.data.transform.position.abs_diff_eq(place, 1e-2));
+        editor.selection.set_single(cup);
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::CurrentStateToObject]);
+        let copy = editor.selection.active().unwrap();
+        let data = &doc.scene.get(copy).unwrap().data;
+        assert!(data.transform.position.abs_diff_eq(place, 1e-2));
+        assert!(!data.tags.iter().any(Tag::poses), "it stays put");
+    }
+
+    #[test]
+    fn add_ik_is_one_step_that_selects_the_goal() {
+        let (mut doc, mut editor, mut vp) = demo();
+        let place = |place| EditorCommand::PlaceJoint { place, above: None };
+        run(&mut doc, &mut editor, &mut vp, &[place(Vec3::Y * 90.0)]);
+        for at in [Vec3::new(0.0, 50.0, 6.0), Vec3::new(0.0, 8.0, 0.0)] {
+            let above = editor.selection.active();
+            run(
+                &mut doc,
+                &mut editor,
+                &mut vp,
+                &[EditorCommand::PlaceJoint { place: at, above }],
+            );
+        }
+        let end = editor.selection.active().unwrap();
+        let name = doc.scene.get(end).unwrap().data.name.clone();
+        editor.selection.set_single(id_of(&doc, "Joint"));
+        let steps = editor.history.undo_len();
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::AddIk]);
+        assert_eq!(editor.history.undo_len(), steps + 1);
+        let goal = editor.selection.active().unwrap();
+        assert_eq!(doc.scene.get(goal).unwrap().data.name, format!("{name} Goal"));
+        assert!(posed(&doc).decides_rotation(end));
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::AddIk]);
+        assert_eq!(editor.history.undo_len(), steps + 1, "a goal is no chain");
+        run(&mut doc, &mut editor, &mut vp, &[EditorCommand::Undo]);
+        assert!(!doc.scene.contains(goal) && posed(&doc).is_empty());
     }
 }

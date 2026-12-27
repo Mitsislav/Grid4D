@@ -1451,6 +1451,28 @@ fn paint_tag(c: &Canvas<'_>, kind: TagKind, soft: Color32) {
                 c.line(a, b);
             }
         }
+        TagKind::Ik => {
+            // A bent leg, its foot on the goal.
+            let leg = [(0.3, 0.12), (0.66, 0.44), (0.4, 0.8)];
+            c.polyline_stroke(&leg, false, Stroke::new(c.stroke.width * 1.6, c.color));
+            c.disc(leg[0], 0.09);
+            c.disc(leg[1], 0.09);
+            let at = leg[2];
+            c.circle(at, 0.15);
+            c.disc(at, 0.06);
+        }
+        TagKind::Constraint => {
+            // Two links of a chain.
+            for x in [0.33, 0.67] {
+                let link: Vec<P> = (0..=20)
+                    .map(|i| {
+                        let a = 2.0 * PI * i as f32 / 20.0;
+                        (x + 0.26 * a.cos(), 0.5 + 0.17 * a.sin())
+                    })
+                    .collect();
+                c.polyline_stroke(&link, false, Stroke::new(c.stroke.width * 1.4, c.color));
+            }
+        }
         TagKind::AlongPath => {
             // A winding path with the object on it, both ends marked.
             let path: Vec<P> = (0..=20)

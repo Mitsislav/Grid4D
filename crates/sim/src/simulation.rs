@@ -2,10 +2,8 @@
 //! stepped frame by frame into a [`SimCache`].
 
 use glam::{Mat4, Quat, Vec3};
-use grid4d_eval::{EvaluatedInstance, EvaluatedScene, MeshKey, Overrides};
-use grid4d_scene::{
-    Body, CachedBody, Document, Inherit, Motion, NodeId, ObjectKind, Scene, SimulationCache, Tag, Tags,
-};
+use grid4d_eval::{EvaluatedInstance, EvaluatedScene, MeshKey, Overrides, Poses};
+use grid4d_scene::{Body, CachedBody, Document, Inherit, Motion, NodeId, ObjectKind, Scene, SimulationCache, Tag};
 
 use crate::{BodyId, World, shape};
 
@@ -178,9 +176,8 @@ pub struct Simulation {
     cache: SimCache,
     /// The scene's animation, for animated colliders.
     scene: Scene,
-    /// Where Along Path tags put animated colliders, evaluated at each
-    /// sub-step; `None` when none is on a path.
-    paths: Option<EvaluatedScene>,
+    /// Where keys and tags put animated colliders, at each sub-step.
+    poses: Poses,
 }
 
 impl Simulation {
@@ -202,13 +199,8 @@ impl Simulation {
         }
         // The start state is the first frame.
         record(&world, &bodies, &mut cache);
-        let on_path = |id| ancestry(&doc.scene, id).any(|n| path_of(n).is_some());
-        let paths = bodies
-            .iter()
-            .any(|body| body.follows.is_some_and(on_path))
-            .then(EvaluatedScene::new);
         Self {
-            paths,
+            poses: Poses::default(),
             world,
             bodies,
             fps,
@@ -242,17 +234,12 @@ impl Simulation {
             // Animated colliders where their animation puts them at the
             // sub-step's end.
             let at = from + f64::from(step) / f64::from(steps);
-            if let Some(paths) = &mut self.paths {
-                paths.set_frame(at);
-                paths.update(&self.scene);
+            if self.bodies.iter().any(|b| b.follows.is_some()) {
+                self.poses.evaluate(&self.scene, at);
             }
             for body in &self.bodies {
                 if let Some(node) = body.follows {
-                    let world = self
-                        .paths
-                        .as_ref()
-                        .and_then(|p| p.nodes().iter().find(|n| n.id == node))
-                        .map_or_else(|| self.scene.world_matrix_at(node, at), |n| n.world);
+                    let world = self.poses.world(&self.scene, node);
                     let (_, rotation, position) = world.to_scale_rotation_translation();
                     self.world.move_kinematic(body.id, position, rotation);
                 }
@@ -453,7 +440,9 @@ fn dynamics(tags: &[Tag]) -> Option<Body> {
         Tag::Dynamics(body) => Some(*body),
         Tag::Phong { .. }
         | Tag::Protection { .. }
-        | Tag::Target { .. }
+        | Tag::Target(_)
+        | Tag::Ik(_)
+        | Tag::Constraint(_)
         | Tag::AlongPath(_)
         | Tag::Material(_)
         | Tag::VertexColour(_)
@@ -479,20 +468,14 @@ fn shown_mesh(
     }
 }
 
-/// `id`'s node and those above it.
-fn ancestry(scene: &Scene, id: NodeId) -> impl Iterator<Item = &grid4d_scene::Node> {
-    std::iter::successors(scene.get(id), |node| scene.get(node.parent()?))
-}
-
-/// The spline an Along Path tag puts `node` on.
-fn path_of(node: &grid4d_scene::Node) -> Option<NodeId> {
-    node.data.tags.along_path()?.spline
-}
-
-/// Whether `id` or an object above it is animated, or on a path that is.
+/// Whether `id` moves by itself: it, an object above it, or one a tag on them
+/// follows, looks at or reaches for is animated.
 fn animated(scene: &Scene, id: NodeId) -> bool {
-    let moves = |id| ancestry(scene, id).any(|n| !n.data.tracks.is_empty());
-    moves(id) || ancestry(scene, id).filter_map(path_of).any(moves)
+    scene
+        .posed_by(id)
+        .iter()
+        .filter_map(|&id| scene.get(id))
+        .any(|node| !node.data.tracks.is_empty())
 }
 
 #[cfg(test)]
@@ -661,14 +644,35 @@ mod tests {
             param: Param::PathPosition,
             curve: Curve::from_keys([Key::new(0.0, 0.0), Key::new(30.0, 1.0)]),
         });
-        doc.scene.insert(paddle);
+        let paddle = doc.scene.insert(paddle);
         doc.scene
             .insert(tagged("Box", cube(50.0), Vec3::new(0.0, 25.0, 0.0), Body::rigid()));
-        let simulation = simulate(&doc, 30);
-        let at = |frame, body| simulation.cache().world(frame, body).unwrap().w_axis.truncate();
-        assert!(at(0, 1).abs_diff_eq(Vec3::new(-300.0, 50.0, 0.0), 0.5), "{}", at(0, 1));
-        assert!(at(30, 1).abs_diff_eq(Vec3::new(300.0, 50.0, 0.0), 1.0), "{}", at(30, 1));
-        assert!(at(30, 2).x > 200.0, "pushed along: {}", at(30, 2));
+        let pushes = |doc: &Document, collider: usize| {
+            let simulation = simulate(doc, 30);
+            let at = |frame, body| simulation.cache().world(frame, body).unwrap().w_axis.truncate();
+            let (from, to) = (at(0, collider), at(30, collider));
+            assert!(from.abs_diff_eq(Vec3::new(-300.0, 50.0, 0.0), 0.5), "{from}");
+            assert!(to.abs_diff_eq(Vec3::new(300.0, 50.0, 0.0), 1.0), "{to}");
+            assert!(at(30, 2).x > 200.0, "pushed along: {}", at(30, 2));
+        };
+        pushes(&doc, 1);
+
+        // The same paddle, following a Null that rides the path instead.
+        let mut rider = Node::new("Rider", ObjectKind::Null);
+        let data = &mut doc.scene.get_mut(paddle).unwrap().data;
+        rider.data.tracks = std::mem::take(&mut data.tracks);
+        rider.data.tags = data.tags.split_off(1);
+        let rider = doc.scene.insert(rider);
+        doc.scene
+            .get_mut(paddle)
+            .unwrap()
+            .data
+            .tags
+            .push(Tag::Constraint(grid4d_scene::Constraint {
+                targets: vec![grid4d_scene::ConstraintTarget::new(0, Some(rider))],
+                ..grid4d_scene::Constraint::default()
+            }));
+        pushes(&doc, 1);
     }
 
     #[test]

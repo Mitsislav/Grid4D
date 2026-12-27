@@ -208,7 +208,9 @@ Each tag has a `type`:
 |--------|--------|
 | `phong` | `angle_limit` (bool), `angle` |
 | `protection` | `position`, `scale`, `rotation` (bools) |
-| `target` | `target`, `up` (object indices; none), `pitch` (bool) |
+| `target` | `target`, `up` (object indices; none), `pitch` (bool); version 10 adds `axis` (the object's axis that faces the target: `plus_x`, `minus_x`, `plus_y`, `minus_y`, `plus_z`, `minus_z`; `minus_z`) and `strength` (0 – 1; 1) |
+| `ik` | Version 10: `end` (the last joint of the chain, below the tag's object), `goal`, `pole` (object indices; none), `turn_end` (the end takes the goal's rotation; true), `strength` (0 – 1; 1) |
+| `constraint` | Version 10: `id` (its number among the object's Constraint tags, 0 – 7, by which keys name it; 0), `mode` (`parent`, `position`, `rotation`), `strength` (0 – 1; 1), `targets` (at most 8; none): `id` (its number in the tag, 0 – 7; 0), `object` (index; none), `weight` (0 – 1; 1), `offset_position` ([x, y, z]; 0: in the target's space for `parent`, along the world's axes for `position`), `offset_rotation` (a quaternion [x, y, z, w]; no turn). An object may carry several, each with its own `id` |
 | `weights` | Version 10: `joints` (the objects that carry the mesh's points: `object` (index; absent: gone), `bind` (the X, Y and Z axes and the shift of the matrix from the mesh's space into the joint's when it was bound, [x, y, z] each), `points` (how many it carries), `locked` (painting leaves its weights alone; false)), `entry`: the number of its file `weights/<n>.bin`. On a polygon object |
 | `along_path` | Version 9: `spline` (object index; none), `position`, `offset` (shares of the path's length, 1 = 100 %; 0), `tangential` (true), `axis` (`plus_x`, `minus_x`, `plus_y`, `minus_y`, `plus_z`, `minus_z`), `up` (the same; `plus_y`) |
 | `material` | `material` (index into `materials`; none); version 4 adds, each left out at its default: `projection` (`uv` (default), `box`, `spherical`, `cylindrical`, `flat`, `camera`), `offset` ([u, v]; [0, 0]), `tiling` ([u, v]; [1, 1], a 0 reads as 1), `rotation` (radians; 0), `placement` (`position`, `rotation` (heading, pitch, bank in radians), `size` (full size, cm); none: fitted to the object's bounding box), `camera` (object index; none: the view's camera). An object may carry several Material tags, in order (each over the ones before) |
@@ -285,7 +287,9 @@ Each track of `tracks`:
   `end_rotation`, `start_growth`, `end_growth`, `strength`, `amount`,
   `curvature`; version 5: `elevation`, `azimuth`, `turbidity`,
   `picture_rotation`, `focus_distance`, `f_stop`, `blade_rotation`; version 6:
-  `keep`, `path_offset`; version 9: `path_position`, on the Along Path tag); or
+  `keep`, `path_offset`; version 9: `path_position`, on the Along Path tag; version 10: `target_strength`,
+  `ik_strength` on those tags, `{"constraint_strength": id}` and
+  `{"constraint_weight": [id, target's id]}`); or
   a plugin value by name, `{"plugin": "Phase"}`.
 - `keys`, ascending by frame: `frame` (may be fractional), `value` (in the
   parameter's stored unit), `interpolation`: `spline` (default), `linear`,
@@ -372,6 +376,8 @@ step by step, and this table lists it as it comes.
 | objects | the kind `joint` (*new*) | step 22.2 |
 | objects, tags | the kind `skin` and the tag `weights` with its entry `weights/<n>.bin` (both *new*) | step 22.3 |
 | tag `weights` | `joints[].locked` | step 22.4 |
+| tags, tracks | the tags `ik` and `constraint`; the track parameters `target_strength`, `ik_strength`, `constraint_strength` and `constraint_weight` (all *new*) | step 22.5 |
+| tag `target` | `axis`, `strength` | step 22.5 |
 
 See the [version 10 specification](reference/app-format-v10.md).
 

@@ -126,6 +126,48 @@ const SCRIPTS: [&str; 3] = [
     "let x = find(\"Nothing here\");\nx.position = [1, 2, 3];",
 ];
 
+/// Links a posing tag of some object to any objects — itself, its children
+/// and circles among them — or gives one a Constraint; as the tags' pages do.
+fn link_poses(rng: &mut Rng, doc: &mut Document, ids: &[NodeId]) -> EditorCommand {
+    use grid4d_scene::{Constraint, ConstraintMode, ConstraintTarget, Tag};
+    let tagged: Vec<NodeId> = ids
+        .iter()
+        .copied()
+        .filter(|&id| doc.scene.get(id).is_some_and(|n| n.data.tags.iter().any(Tag::poses)))
+        .collect();
+    let Some(id) = rng.pick(&tagged) else {
+        return EditorCommand::AddTag(TagKind::Constraint.default_tag());
+    };
+    let before = doc.scene.get(id).unwrap().data.clone();
+    let mut data = before.clone();
+    for tag in &mut data.tags {
+        match tag {
+            Tag::Target(target) => target.target = rng.pick(ids),
+            Tag::Ik(ik) => {
+                (ik.end, ik.goal, ik.pole) = (rng.pick(ids), rng.pick(ids), rng.pick(ids));
+                ik.strength = rng.range(0.0, 1.0);
+            }
+            Tag::Constraint(constraint) => {
+                constraint.mode = ConstraintMode::ALL[rng.below(3)];
+                let targets = u8::try_from(rng.below(usize::from(Constraint::MAX_TARGETS))).unwrap();
+                constraint.targets = (0..targets)
+                    .map(|id| ConstraintTarget {
+                        offset_position: rng.vec(50.0),
+                        weight: rng.range(0.0, 1.0),
+                        ..ConstraintTarget::new(id, rng.pick(ids))
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    doc.scene.get_mut(id).unwrap().data = data;
+    EditorCommand::CommitLive {
+        inverse: SceneEdit::SetData { id, data: before },
+        label: "Edit Tag",
+    }
+}
+
 /// One random command for the current state, like a click somewhere in the
 /// interface. Editor state a click would change first (the mode, the tool,
 /// the timeline's key selection) is changed here.
@@ -200,7 +242,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                 .collect();
             let joint = (!joints.is_empty()).then(|| joints[rng.below(joints.len())]);
             editor.joint_settings.align = rng.chance(2);
-            match (joint, rng.below(6)) {
+            match (joint, rng.below(7)) {
                 (Some(below), 0) => EditorCommand::InsertJoint {
                     below,
                     place: rng.vec(300.0),
@@ -214,6 +256,10 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
                     editor.mirror_joints.axis = grid4d_scene::Axis::ALL[rng.below(3)];
                     editor.mirror_joints.world = rng.chance(2);
                     EditorCommand::MirrorJoints
+                }
+                (Some(id), 3) => {
+                    editor.selection.set_single(id);
+                    EditorCommand::AddIk
                 }
                 (above, _) => EditorCommand::PlaceJoint {
                     place: rng.vec(300.0),
@@ -478,6 +524,7 @@ fn random_command(rng: &mut Rng, doc: &mut Document, editor: &mut EditorState) -
             Some(material) if rng.chance(3) => EditorCommand::DeleteMaterial(material),
             _ => EditorCommand::NewMaterial,
         },
+        23 if rng.chance(2) => link_poses(rng, doc, &ids),
         23 => EditorCommand::AddTag(TagKind::ALL[rng.below(TagKind::ALL.len())].default_tag()),
         24 => match active {
             Some(node) if rng.chance(4) => EditorCommand::BakeMaterialTag(crate::TagRef {

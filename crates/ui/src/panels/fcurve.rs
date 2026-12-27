@@ -43,7 +43,11 @@ fn display_scale(data: Option<&NodeData>, param: Param) -> f64 {
         Param::Position(_) | Param::Scale(_) => 1.0,
         Param::Object(p @ ObjectParam::Plugin(_)) => data.map_or(1.0, |d| plugin_scale(&d.kind, p)),
         Param::Object(p) => p.unit().display_scale(),
-        Param::PathPosition => ParamUnit::Fraction.display_scale(),
+        Param::PathPosition
+        | Param::TargetStrength
+        | Param::IkStrength
+        | Param::ConstraintStrength(_)
+        | Param::ConstraintWeight(..) => ParamUnit::Fraction.display_scale(),
     }
 }
 
@@ -260,7 +264,7 @@ impl FCurvePanel {
                     return;
                 };
                 ui.label(
-                    RichText::new(tr(data.param_label(key.param)))
+                    RichText::new(crate::keys::track_name(&doc.scene, &data, key.param))
                         .color(p().text_dim)
                         .size(11.5),
                 );
@@ -956,7 +960,7 @@ fn track_list(ui: &mut Ui, rect: Rect, doc: &Document, editor: &mut EditorState)
                         ui.painter().text(
                             pos2(row.left() + 26.0, row.center().y),
                             Align2::LEFT_CENTER,
-                            tr(n.data.param_label(param)),
+                            crate::keys::track_name(&doc.scene, &n.data, param),
                             FontId::proportional(12.0),
                             p().text,
                         );

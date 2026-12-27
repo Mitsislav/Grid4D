@@ -157,3 +157,4 @@ edge cases) and acceptance criteria that can become tests. The matching phase in
 | 22.2 | [Joints and the Joint tool](object-joint.md) | implemented 2026-12-26 |
 | 22.3 | [Skin: weights, the deformer, automatic weights](deformer-skin.md) | implemented 2026-12-27 |
 | 22.4 | [Painting the weights of joints](paint-joint-weights.md) | implemented 2026-12-27 |
+| 22.5 | [IK tag](tag-ik.md), [Constraint tag](tag-constraint.md), and the Target tag's Axis and Strength in [Tags](tag-basics.md) | implemented 2026-12-27 |

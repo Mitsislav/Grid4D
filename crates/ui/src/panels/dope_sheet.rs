@@ -545,14 +545,15 @@ impl DopeSheetPanel {
                 continue;
             }
             let response = ui.interact(hit, egui::Id::unique("grid4d.dope.row").with(of), Sense::click());
+            let track;
             let (name, indent, strong) = match of {
                 RowOf::All => (tr("All Objects"), 20.0, true),
                 RowOf::Object(id) => (doc.scene.get(id).map_or("", |n| n.data.name.as_str()), 20.0, true),
-                RowOf::Track(id, param) => (
-                    doc.scene.get(id).map_or("", |n| tr(n.data.param_label(param))),
-                    46.0,
-                    false,
-                ),
+                RowOf::Track(id, param) => {
+                    let data = doc.scene.get(id).map(|n| &n.data);
+                    track = data.map(|data| crate::keys::track_name(&doc.scene, data, param));
+                    (track.as_deref().unwrap_or(""), 46.0, false)
+                }
             };
             response.widget_info(|| {
                 let mut info = egui::WidgetInfo::new(egui::accesskit::Role::ListItem);

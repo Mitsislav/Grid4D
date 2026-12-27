@@ -200,9 +200,19 @@ pub(crate) enum Look {
 pub fn remap_objects(data: &mut NodeData, map: impl Fn(NodeId) -> Option<NodeId>) {
     for tag in &mut data.tags {
         match tag {
-            Tag::Target { target, up, .. } => {
-                *target = target.and_then(&map);
-                *up = up.and_then(&map);
+            Tag::Target(target) => {
+                target.target = target.target.and_then(&map);
+                target.up = target.up.and_then(&map);
+            }
+            Tag::Ik(ik) => {
+                for link in [&mut ik.end, &mut ik.goal, &mut ik.pole] {
+                    *link = link.and_then(&map);
+                }
+            }
+            Tag::Constraint(constraint) => {
+                for target in &mut constraint.targets {
+                    target.object = target.object.and_then(&map);
+                }
             }
             Tag::Material(tag) => tag.camera = tag.camera.and_then(&map),
             Tag::AlongPath(path) => path.spline = path.spline.and_then(&map),
@@ -271,11 +281,15 @@ pub fn refers_to_objects(data: &NodeData) -> bool {
     let tags = data.tags.iter().any(|t| {
         matches!(
             t,
-            Tag::Target { target: Some(_), .. }
-                | Tag::Target { up: Some(_), .. }
+            Tag::Target(grid4d_scene::Target { target: Some(_), .. })
+                | Tag::Target(grid4d_scene::Target { up: Some(_), .. })
+                | Tag::Ik(grid4d_scene::Ik { end: Some(_), .. })
+                | Tag::Ik(grid4d_scene::Ik { goal: Some(_), .. })
+                | Tag::Ik(grid4d_scene::Ik { pole: Some(_), .. })
                 | Tag::AlongPath(grid4d_scene::AlongPath { spline: Some(_), .. })
                 | Tag::Material(MaterialTag { camera: Some(_), .. })
-        ) || matches!(t, Tag::Weights(w) if w.influences().iter().any(|i| i.object.is_some()))
+        ) || matches!(t, Tag::Constraint(c) if c.targets.iter().any(|t| t.object.is_some()))
+            || matches!(t, Tag::Weights(w) if w.influences().iter().any(|i| i.object.is_some()))
             || matches!(t, Tag::VertexMap(grid4d_scene::VertexMap {
             source: grid4d_scene::MapSource::Fields(list),
             ..
@@ -475,11 +489,10 @@ mod tests {
         let (group, cube, boxed) = (id(&doc, "Group"), id(&doc, "Cube"), id(&doc, "Box"));
         doc.scene.get_mut(group).unwrap().data.tags = vec![Tag::Material(MaterialTag::new(Some(red)))];
         // The Cube aims at the Box: an object reference.
-        doc.scene.get_mut(cube).unwrap().data.tags = vec![Tag::Target {
+        doc.scene.get_mut(cube).unwrap().data.tags = vec![Tag::Target(grid4d_scene::Target {
             target: Some(boxed),
-            up: None,
-            pitch: true,
-        }];
+            ..grid4d_scene::Target::default()
+        })];
         let objects = Objects::from_document(&doc);
         let effective = objects.effective_materials();
         for (node, material) in objects.nodes.iter().zip(&effective) {
@@ -492,9 +505,9 @@ mod tests {
         assert_eq!(copy.scene.effective_material(id(&copy, "Box")), Some(red));
         assert_eq!(copy.scene.materials().get(red).unwrap().name, "Red");
         assert_eq!(copy.scene.get(copy_group).unwrap().data.tags.len(), 1);
-        let aim = grid4d_scene::Tags::aim(copy.scene.get(id(&copy, "Cube")).unwrap().data.tags.as_slice());
+        let aim = grid4d_scene::Tags::target(copy.scene.get(id(&copy, "Cube")).unwrap().data.tags.as_slice());
         assert_eq!(
-            aim.map(|a| a.target),
+            aim.and_then(|a| a.target),
             Some(id(&copy, "Box")),
             "the reference follows its object"
         );

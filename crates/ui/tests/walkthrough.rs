@@ -2000,6 +2000,147 @@ fn skin_picture() {
     }
 }
 
+/// A cup without a handle, open at the top.
+fn cup_mesh() -> grid4d_geom::PolyMesh {
+    use glam::Vec3;
+    let sides = 48_u32;
+    let rings = [(6.5, -9.0), (8.0, 9.0), (7.2, 9.0), (5.8, -8.0)];
+    let (mut points, mut faces) = (Vec::new(), Vec::new());
+    for (radius, y) in rings {
+        for k in 0..sides {
+            let turn = k as f32 / sides as f32 * std::f32::consts::TAU;
+            points.push(Vec3::new(turn.sin() * radius, y, turn.cos() * radius));
+        }
+    }
+    for ring in 0..u32::try_from(rings.len()).unwrap() - 1 {
+        for k in 0..sides {
+            let at = |ring: u32, k: u32| ring * sides + k % sides;
+            faces.push(vec![at(ring, k), at(ring, k + 1), at(ring + 1, k + 1), at(ring + 1, k)]);
+        }
+    }
+    faces.push((0..sides).rev().collect());
+    faces.push((sides * 3..sides * 4).collect());
+    grid4d_geom::PolyMesh::from_faces(points, faces).unwrap()
+}
+
+/// The manual's pictures of IK and of a Constraint: the bound leg with its hips
+/// lowered, the goal and the pole in the view, the IK tag's page open; and a
+/// cup between two hands.
+/// `GRID4D_WALKTHROUGH=<folder> cargo test -p grid4d-ui --test walkthrough -- --ignored poses`
+#[test]
+#[ignore = "renders a picture for the manual; needs a graphics adapter"]
+fn poses_pictures() {
+    use glam::Vec3;
+    use grid4d_scene::{Constraint, ConstraintMode, ConstraintTarget, Joint, Lens, MeshHandle, Node, ObjectKind, Tag};
+    use grid4d_ui::EditorCommand;
+
+    let dir = std::env::var_os("GRID4D_WALKTHROUGH")
+        .map_or_else(|| std::env::temp_dir().join("grid4d-walkthrough"), PathBuf::from);
+    std::fs::create_dir_all(&dir).unwrap();
+    let camera = |doc: &mut Document, eye: Vec3, at: Vec3| {
+        let look = glam::camera::rh::view::look_at_mat4(eye, at, Vec3::Y).inverse();
+        let kind = ObjectKind::Camera {
+            fov_y_deg: 36.0,
+            lens: Lens::default(),
+        };
+        let camera = Node::new("Camera", kind).with_transform(grid4d_scene::Transform::from_matrix(&look));
+        doc.scene.insert(camera)
+    };
+    let chain = |doc: &mut Document, places: &[(Vec3, &str)]| {
+        let mut joints: Vec<NodeId> = Vec::new();
+        for (i, &(place, name)) in places.iter().enumerate() {
+            let mut joint = Node::new(name, ObjectKind::Joint(Joint::default()));
+            joint.data.transform.position = place - if i > 0 { places[i - 1].0 } else { Vec3::ZERO };
+            joints.push(match joints.last() {
+                Some(&above) => doc.scene.insert_child(above, joint).unwrap(),
+                None => doc.scene.insert(joint),
+            });
+        }
+        joints
+    };
+    let open_tag = |h: &mut Harness<'_, Shell>, id: NodeId| {
+        let shell = h.state_mut();
+        shell.editor.selection.set_single(id);
+        let tags = &shell.doc.scene.get(id).unwrap().data.tags;
+        shell.editor.tag_selection = grid4d_ui::TagRef::at(id, tags, 0);
+        h.hover_at(egui::pos2(5.0, 895.0));
+        h.run_steps(4);
+    };
+    for (tag, language, theme) in [
+        ("en-dark", Language::English, ColorTheme::Dark),
+        ("el-light", Language::Greek, ColorTheme::Light),
+    ] {
+        let mut doc = Document::new("Leg");
+        let leg = doc
+            .scene
+            .insert(Node::new("Leg", ObjectKind::polygon(MeshHandle::new(leg_mesh()))));
+        let joints = chain(
+            &mut doc,
+            &[
+                (Vec3::new(0.0, 93.0, 0.5), "Left Hip"),
+                (Vec3::new(0.0, 51.0, 6.0), "Left Knee"),
+                (Vec3::new(0.0, 9.0, 1.0), "Left Ankle"),
+                (Vec3::new(0.0, 4.0, 18.0), "Left Toes"),
+            ],
+        );
+        let eye = camera(&mut doc, Vec3::new(190.0, 65.0, 60.0), Vec3::new(0.0, 42.0, 26.0));
+        let mut h = harness_with(doc, language, theme);
+        h.state_mut().editor.view_camera = Some(eye);
+        h.state_mut().editor.selection.set_all([leg, joints[0]]);
+        h.run_steps(3);
+        h.state_mut().editor.commands.push(EditorCommand::BindToJoints);
+        h.run_steps(3);
+        h.state_mut().editor.selection.set_all([joints[0], joints[2]]);
+        h.state_mut().editor.commands.push(EditorCommand::AddIk);
+        h.run_steps(3);
+        let shell = h.state_mut();
+        shell.doc.scene.get_mut(joints[0]).unwrap().data.transform.position -= Vec3::new(0.0, 24.0, 6.0);
+        open_tag(&mut h, joints[0]);
+        save(&mut h, &dir, &format!("ik-{tag}"));
+
+        // A cup half-way from one hand to the other.
+        let mut doc = Document::new("Hands");
+        let hands = [("Left", -1.0), ("Right", 1.0)].map(|(side, x)| {
+            let name = |what: &str| format!("{side} {what}");
+            let (shoulder, elbow, hand) = (name("Shoulder"), name("Elbow"), name("Hand"));
+            let arm = chain(
+                &mut doc,
+                &[
+                    (Vec3::new(x * 42.0, 60.0, -20.0), shoulder.as_str()),
+                    (Vec3::new(x * 48.0, 28.0, -8.0), elbow.as_str()),
+                    (Vec3::new(x * 9.0, 25.0, 17.0), hand.as_str()),
+                ],
+            );
+            arm[2]
+        });
+        let cup = Vec3::new(0.0, 24.0, 18.0);
+        let mut cup = Node::new("Cup", ObjectKind::polygon(MeshHandle::new(cup_mesh()))).with_position(cup);
+        cup.data.display_color = [0.75, 0.3, 0.12];
+        cup.data.tags = vec![Tag::Constraint(Constraint {
+            targets: Vec::new(),
+            ..Constraint::default()
+        })];
+        let cup = doc.scene.insert(cup);
+        let world = doc.scene.world_matrix(cup);
+        let targets = hands.iter().zip(0..).map(|(&hand, id)| {
+            let mut target = ConstraintTarget::new(id, Some(hand));
+            target.keep(ConstraintMode::Parent, world, doc.scene.world_matrix(hand));
+            target
+        });
+        let targets: Vec<_> = targets.collect();
+        let data = &mut doc.scene.get_mut(cup).unwrap().data;
+        if let Some(Tag::Constraint(constraint)) = data.tags.first_mut() {
+            constraint.targets = targets;
+        }
+        let eye = camera(&mut doc, Vec3::new(35.0, 78.0, 150.0), Vec3::new(0.0, 36.0, 0.0));
+        let mut h = harness_with(doc, language, theme);
+        h.state_mut().editor.view_camera = Some(eye);
+        h.run_steps(3);
+        open_tag(&mut h, cup);
+        save(&mut h, &dir, &format!("constraint-{tag}"));
+    }
+}
+
 /// The manual's picture of the Along Path tag: a camera on a circle round the
 /// demo scene, looking at the cube, its tag's page open (and the same in
 /// Greek, Light, to check that the texts fit):
@@ -2031,11 +2172,10 @@ fn along_path_picture() {
                 spline: Some(rail),
                 ..AlongPath::for_kind(&data.kind)
             }),
-            Tag::Target {
+            Tag::Target(grid4d_scene::Target {
                 target: Some(cube),
-                up: None,
-                pitch: true,
-            },
+                ..grid4d_scene::Target::default()
+            }),
         ];
         data.insert_key(Param::PathPosition, Key::new(0.0, 0.0));
         data.insert_key(Param::PathPosition, Key::new(90.0, 1.0));
@@ -2048,6 +2188,17 @@ fn along_path_picture() {
         shell.editor.commands.push(grid4d_ui::EditorCommand::FrameScene);
         h.run_steps(4);
         save(&mut h, &dir, &format!("along-path-{tag}"));
+
+        // Its Target tag's page, and the menu they come from.
+        let shell = h.state_mut();
+        let tags = &shell.doc.scene.get(camera).unwrap().data.tags;
+        shell.editor.tag_selection = grid4d_ui::TagRef::at(camera, tags, 1);
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("target-{tag}"));
+        let menu = grid4d_ui::i18n::tr("Tags");
+        h.get_by_role_and_label(Role::Button, menu).click();
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("tags-menu-{tag}"));
     }
 }
 

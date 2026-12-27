@@ -20,7 +20,7 @@ use std::{
     io::{Cursor, Write as _},
 };
 
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use grid4d_geom::spline_boolean::{SplineBoolean, SplineBooleanMode};
 use grid4d_geom::symmetry::{MirrorPlane, Symmetry};
 use grid4d_geom::{
@@ -71,6 +71,7 @@ use grid4d_scene::{
     MapSource, MaterialTag, MatrixShow, PictureChannel, Placement, Projection, Sound, TextClones, TextPieces, Texture,
     TextureId, TextureSlot, TextureSource, TrailMode, Trails, VertexMap,
 };
+use grid4d_scene::{Constraint, ConstraintMode, ConstraintTarget, Ik, Target};
 use serde::{Deserialize, Serialize};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 
@@ -1513,6 +1514,14 @@ enum ParamDto {
     PathOffset,
     /// An Along Path tag's Position (version 9, step 20.4).
     PathPosition,
+    /// The tags of step 22.5 (version 10): a Target's, an IK's.
+    TargetStrength,
+    IkStrength,
+    /// A Constraint tag's, by the tag's number: `{"constraint_strength": 0}`.
+    ConstraintStrength(u8),
+    /// The weight of one of its targets, by both numbers:
+    /// `{"constraint_weight": [0, 1]}`.
+    ConstraintWeight([u8; 2]),
     /// A plugin object's number, by its name (added in step 13.2):
     /// `{"plugin": "Phase"}`.
     Plugin(String),
@@ -1528,10 +1537,15 @@ impl ParamDto {
     }
 
     /// The parameter of an object of `kind` this names; `None` for a plugin's
-    /// number the object has no value of.
+    /// number the object has no value of, and a constraint's no object can have.
     fn into_param(self, kind: &ObjectKind) -> Option<Param> {
-        let Self::Plugin(name) = self else {
-            return Some(self.into());
+        let name = match self {
+            Self::Plugin(name) => name,
+            Self::ConstraintStrength(tag) if tag >= Constraint::MAX => return None,
+            Self::ConstraintWeight([tag, target]) if tag >= Constraint::MAX || target >= Constraint::MAX_TARGETS => {
+                return None;
+            }
+            _ => return Some(self.into()),
         };
         let ObjectKind::Plugin(object) = kind else {
             return None;
@@ -1609,6 +1623,10 @@ impl From<Param> for ParamDto {
             Param::Object(ObjectParam::Keep) => Self::Keep,
             Param::Object(ObjectParam::PathOffset) => Self::PathOffset,
             Param::PathPosition => Self::PathPosition,
+            Param::TargetStrength => Self::TargetStrength,
+            Param::IkStrength => Self::IkStrength,
+            Param::ConstraintStrength(tag) => Self::ConstraintStrength(tag),
+            Param::ConstraintWeight(tag, target) => Self::ConstraintWeight([tag, target]),
             // Named by `ParamDto::new`, which has the object.
             Param::Object(ObjectParam::Plugin(_)) => Self::Plugin(String::new()),
         }
@@ -1679,6 +1697,10 @@ impl From<ParamDto> for Param {
             ParamDto::Keep => Self::Object(ObjectParam::Keep),
             ParamDto::PathOffset => Self::Object(ObjectParam::PathOffset),
             ParamDto::PathPosition => Self::PathPosition,
+            ParamDto::TargetStrength => Self::TargetStrength,
+            ParamDto::IkStrength => Self::IkStrength,
+            ParamDto::ConstraintStrength(tag) => Self::ConstraintStrength(tag),
+            ParamDto::ConstraintWeight([tag, target]) => Self::ConstraintWeight(tag, target),
             ParamDto::Curvature => Self::Object(ObjectParam::Curvature),
             // Resolved by `ParamDto::into_param`; never reached from there.
             ParamDto::Plugin(_) => Self::Object(ObjectParam::Plugin(u8::MAX)),
@@ -2074,11 +2096,11 @@ impl SimCacheDto {
 /// A saved rotation as a unit quaternion: kept bit for bit when it is one
 /// already (so a file saves back unchanged), normalised when it is off, and no
 /// rotation when it has no length (normalising that would give NaNs).
-fn unit_rotation(x: f32, y: f32, z: f32, w: f32) -> glam::Quat {
-    let q = glam::Quat::from_xyzw(x, y, z, w);
+fn unit_rotation(x: f32, y: f32, z: f32, w: f32) -> Quat {
+    let q = Quat::from_xyzw(x, y, z, w);
     let length = q.length_squared();
     if !(length > 1e-12 && length.is_finite()) {
-        glam::Quat::IDENTITY
+        Quat::IDENTITY
     } else if (length - 1.0).abs() > 1e-5 {
         q.normalize()
     } else {
@@ -2168,6 +2190,40 @@ enum TagDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         up: Option<usize>,
         pitch: bool,
+        /// The axis that faces the target, −Z when absent, and how strongly
+        /// (version 10, step 22.5).
+        #[serde(
+            default = "AxisDirectionDto::minus_z",
+            skip_serializing_if = "AxisDirectionDto::is_minus_z"
+        )]
+        axis: AxisDirectionDto,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        strength: f32,
+    },
+    /// On a chain's first joint (version 10, step 22.5); the others by their
+    /// indices in `objects`.
+    Ik {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pole: Option<usize>,
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        turn_end: bool,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        strength: f32,
+    },
+    /// Follows other objects (version 10, step 22.5). Keys name a tag and its
+    /// targets by their numbers.
+    Constraint {
+        #[serde(default, skip_serializing_if = "is_zero_level")]
+        id: u8,
+        mode: ConstraintModeDto,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        strength: f32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        targets: Vec<ConstraintTargetDto>,
     },
     /// The joints that carry a polygon object's points (version 10, step
     /// 22.3).
@@ -2533,10 +2589,35 @@ impl TagDto {
                 scale,
                 rotation,
             },
-            Tag::Target { target, up, pitch } => Self::Target {
-                target: index(target),
-                up: index(up),
-                pitch,
+            Tag::Target(target) => Self::Target {
+                target: index(target.target),
+                up: index(target.up),
+                pitch: target.pitch,
+                axis: target.axis.into(),
+                strength: target.strength,
+            },
+            Tag::Ik(ik) => Self::Ik {
+                end: index(ik.end),
+                goal: index(ik.goal),
+                pole: index(ik.pole),
+                turn_end: ik.turn_end,
+                strength: ik.strength,
+            },
+            Tag::Constraint(ref constraint) => Self::Constraint {
+                id: constraint.id,
+                mode: constraint.mode.into(),
+                strength: constraint.strength,
+                targets: constraint
+                    .targets
+                    .iter()
+                    .map(|t| ConstraintTargetDto {
+                        id: t.id,
+                        object: index(t.object),
+                        weight: t.weight,
+                        offset_position: t.offset_position.to_array(),
+                        offset_rotation: t.offset_rotation.to_array(),
+                    })
+                    .collect(),
             },
             Tag::Weights(ref weights) => Self::Weights {
                 joints: weights
@@ -2731,11 +2812,60 @@ impl TagDto {
                 scale,
                 rotation,
             },
-            Self::Target { target, up, pitch } => Tag::Target {
+            Self::Target {
+                target,
+                up,
+                pitch,
+                axis,
+                strength,
+            } => Tag::Target(Target {
                 target: id(target),
                 up: id(up),
                 pitch,
-            },
+                axis: axis.into(),
+                strength: strength.clamp(0.0, 1.0),
+            }),
+            Self::Ik {
+                end,
+                goal,
+                pole,
+                turn_end,
+                strength,
+            } => Tag::Ik(Ik {
+                end: id(end),
+                goal: id(goal),
+                pole: id(pole),
+                turn_end,
+                strength: strength.clamp(0.0, 1.0),
+            }),
+            Self::Constraint {
+                id: number,
+                mode,
+                strength,
+                targets,
+            } => {
+                let constraint = Constraint {
+                    id: number,
+                    mode: mode.into(),
+                    strength: strength.clamp(0.0, 1.0),
+                    targets: targets
+                        .into_iter()
+                        .map(|t| ConstraintTarget {
+                            id: t.id,
+                            object: id(t.object),
+                            weight: t.weight.clamp(0.0, 1.0),
+                            offset_position: Vec3::from_array(t.offset_position),
+                            offset_rotation: rotation_of(t.offset_rotation),
+                        })
+                        .collect(),
+                };
+                if !constraint.is_valid() {
+                    return Err(IoError::Invalid(
+                        "a Constraint tag's targets share a number, or it is out of range".to_owned(),
+                    ));
+                }
+                Tag::Constraint(constraint)
+            }
             Self::Weights { joints, entry } => {
                 let points = match base {
                     ObjectKind::Polygon { mesh, .. } => mesh.mesh().point_count(),
@@ -2853,7 +2983,15 @@ impl TagDto {
                 .chain(layers.iter().map(|l| l.strength))
                 .collect(),
             Self::Phong { angle, .. } => vec![*angle],
-            Self::Protection { .. } | Self::Target { .. } => Vec::new(),
+            Self::Protection { .. } => Vec::new(),
+            Self::Target { strength, .. } | Self::Ik { strength, .. } => vec![*strength],
+            Self::Constraint { strength, targets, .. } => std::iter::once(*strength)
+                .chain(targets.iter().flat_map(|t| {
+                    std::iter::once(t.weight)
+                        .chain(t.offset_position)
+                        .chain(t.offset_rotation)
+                }))
+                .collect(),
             Self::Weights { joints, .. } => joints.iter().flat_map(|j| j.bind).flatten().collect(),
             Self::AlongPath { position, offset, .. } => vec![*position, *offset],
             Self::Material {
@@ -2877,6 +3015,78 @@ impl TagDto {
             }
             Self::VertexColour { .. } | Self::CloneSelection { .. } => Vec::new(),
         }
+    }
+}
+
+/// What a Constraint tag takes from its targets (version 10, step 22.5).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ConstraintModeDto {
+    Parent,
+    Position,
+    Rotation,
+}
+
+impl From<ConstraintMode> for ConstraintModeDto {
+    fn from(mode: ConstraintMode) -> Self {
+        match mode {
+            ConstraintMode::Parent => Self::Parent,
+            ConstraintMode::Position => Self::Position,
+            ConstraintMode::Rotation => Self::Rotation,
+        }
+    }
+}
+
+impl From<ConstraintModeDto> for ConstraintMode {
+    fn from(mode: ConstraintModeDto) -> Self {
+        match mode {
+            ConstraintModeDto::Parent => Self::Parent,
+            ConstraintModeDto::Position => Self::Position,
+            ConstraintModeDto::Rotation => Self::Rotation,
+        }
+    }
+}
+
+/// One of a Constraint tag's targets (version 10, step 22.5).
+#[derive(Debug, Serialize, Deserialize)]
+struct ConstraintTargetDto {
+    #[serde(default, skip_serializing_if = "is_zero_level")]
+    id: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    object: Option<usize>,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    weight: f32,
+    /// In the target's space (Parent) or along the world's axes (Position).
+    #[serde(default, skip_serializing_if = "is_origin")]
+    offset_position: [f32; 3],
+    /// A unit quaternion: x, y, z, w.
+    #[serde(default = "no_turn", skip_serializing_if = "is_no_turn")]
+    offset_rotation: [f32; 4],
+}
+
+fn is_origin(value: &[f32; 3]) -> bool {
+    *value == [0.0; 3]
+}
+
+const fn no_turn() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+fn is_no_turn(value: &[f32; 4]) -> bool {
+    *value == no_turn()
+}
+
+/// A stored quaternion, made one of length 1 if it is not.
+fn rotation_of(stored: [f32; 4]) -> Quat {
+    let rotation = Quat::from_array(stored);
+    if rotation.is_normalized() {
+        return rotation;
+    }
+    let length = rotation.length();
+    if length.is_normal() {
+        rotation / length
+    } else {
+        Quat::IDENTITY
     }
 }
 
@@ -5975,6 +6185,19 @@ impl AxisDirectionDto {
     fn is_plus_y(&self) -> bool {
         *self == Self::PlusY
     }
+
+    /// What faces a Target tag's target when the file does not say.
+    const fn minus_z() -> Self {
+        Self::MinusZ
+    }
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_minus_z(&self) -> bool {
+        *self == Self::MinusZ
+    }
 }
 
 impl From<AxisDirection> for AxisDirectionDto {
@@ -6776,6 +6999,19 @@ fn read_tags(
 ) -> Result<Vec<Tag>, IoError> {
     if tags.iter().filter(|t| matches!(t, TagDto::Sculpt { .. })).count() > 1 {
         return Err(IoError::Invalid("Duplicate Sculpt tag".into()));
+    }
+    // Keys find a Constraint tag by its number.
+    let mut numbers = [false; Constraint::MAX as usize];
+    for tag in &tags {
+        if let TagDto::Constraint { id, .. } = tag
+            && numbers
+                .get_mut(usize::from(*id))
+                .is_none_or(|taken| std::mem::replace(taken, true))
+        {
+            return Err(IoError::Invalid(
+                "an object's Constraint tags share a number, or it is out of range".to_owned(),
+            ));
+        }
     }
     tags.into_iter()
         .map(|tag| tag.into_tag(ids, materials, archive, base))
@@ -9309,7 +9545,7 @@ mod tests {
             .insert(Node::new("Joint", ObjectKind::Joint(Joint::default())));
         let influence = |object, weights: Vec<f32>| Influence {
             object,
-            bind: Mat4::from_rotation_translation(glam::Quat::from_rotation_y(0.4), Vec3::new(1.0, -2.0, 0.1)),
+            bind: Mat4::from_rotation_translation(Quat::from_rotation_y(0.4), Vec3::new(1.0, -2.0, 0.1)),
             weights: weights.as_slice().into(),
             locked: object.is_some(),
         };
@@ -9530,11 +9766,12 @@ mod tests {
             rotation: true,
         }];
         // Aims at an object written before it and names one written after it as up.
-        doc.scene.get_mut(camera).unwrap().data.tags = vec![Tag::Target {
+        doc.scene.get_mut(camera).unwrap().data.tags = vec![Tag::Target(Target {
             target: Some(cube),
             up: Some(sphere),
             pitch: false,
-        }];
+            ..Target::default()
+        })];
         let json = String::from_utf8(entries(&to_bytes(&doc).unwrap())[0].1.clone()).unwrap();
         assert!(json.contains("\"tags\""));
 
@@ -9551,11 +9788,12 @@ mod tests {
         assert_eq!(tags("Sphere"), doc.scene.get(sphere).unwrap().data.tags);
         assert_eq!(
             tags("Camera"),
-            [Tag::Target {
+            [Tag::Target(Target {
                 target: Some(id(&back, "Cube")),
                 up: Some(id(&back, "Sphere")),
-                pitch: false
-            }],
+                pitch: false,
+                ..Target::default()
+            })],
             "references follow the objects"
         );
         assert!(tags("Box").is_empty());
@@ -9563,7 +9801,7 @@ mod tests {
         // A reference to an object that is not saved (deleted) is dropped.
         let detached = doc.scene.detach(sphere).unwrap();
         let back = round_trip(&doc);
-        let Tag::Target { up, target, .. } = tags_of(&back, "Camera")[0] else {
+        let Tag::Target(Target { up, target, .. }) = tags_of(&back, "Camera")[0] else {
             panic!("the Target tag is kept")
         };
         assert_eq!((target.is_some(), up), (true, None));
@@ -10161,7 +10399,7 @@ mod tests {
             poses: (0..6)
                 .map(|i| {
                     let i = f32::from(u8::try_from(i).unwrap());
-                    (Vec3::new(i, -i, 2.0 * i), glam::Quat::from_rotation_y(i * 0.1))
+                    (Vec3::new(i, -i, 2.0 * i), Quat::from_rotation_y(i * 0.1))
                 })
                 .collect(),
         };
@@ -10190,12 +10428,12 @@ mod tests {
 
     #[test]
     fn saved_rotations_stay_exact_and_never_become_nan() {
-        let unit = glam::Quat::from_rotation_y(0.3);
+        let unit = Quat::from_rotation_y(0.3);
         assert_eq!(unit_rotation(unit.x, unit.y, unit.z, unit.w), unit, "bit for bit");
-        assert_eq!(unit_rotation(0.0, 0.0, 0.0, 0.0), glam::Quat::IDENTITY);
+        assert_eq!(unit_rotation(0.0, 0.0, 0.0, 0.0), Quat::IDENTITY);
         let long = unit_rotation(0.0, 0.0, 0.0, 2.0);
         assert!((long.length() - 1.0).abs() < 1e-6);
-        assert_eq!(unit_rotation(1e30, 1e30, 0.0, 0.0), glam::Quat::IDENTITY, "overflowing");
+        assert_eq!(unit_rotation(1e30, 1e30, 0.0, 0.0), Quat::IDENTITY, "overflowing");
     }
 
     #[test]

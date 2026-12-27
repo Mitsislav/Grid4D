@@ -255,7 +255,7 @@ What a command can read, through `Context`:
 | `context.active` | the active object (usually the one selected last) |
 | `context.frame` | the current frame |
 | `context.mesh(id)` | an object's shape in its own space at the frame — a primitive's, a polygon object's at the Sculpt View level, a generator's result or a plugin's mesh, before deformers |
-| `context.world_matrix(id)` | an object's placement in the world at the frame |
+| `context.world_matrix(id)` | where an object is shown in the world at the frame, with what its tags do (Along Path, Constraint, IK, Target); in a script's command, where its keys put it |
 
 What it can return, in `Changes` (applied in order):
 

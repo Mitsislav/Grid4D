@@ -11,6 +11,8 @@ use grid4d_geom::{
 };
 use grid4d_scene::{MeshHandle, MeshId, NodeId, Scene, Weights};
 
+use crate::Poses;
+
 /// A mesh's joints at a frame, with every point's shares. Two are the same
 /// when the shares are the same ones and the joints in the same places.
 #[derive(Clone, Debug)]
@@ -80,18 +82,19 @@ impl Skins {
         Arc::clone(&entry.table)
     }
 
-    /// The joints of `weights` at `frame`, carrying a mesh at `world`.
+    /// The joints of `weights` where `poses` put them, carrying a mesh at
+    /// `world`.
     pub(crate) fn pose(
         &mut self,
         scene: &Scene,
         weights: &Weights,
         method: Method,
-        (world, frame): (Mat4, f64),
+        (world, poses): (Mat4, &Poses),
     ) -> Arc<Pose> {
         let places = &mut self.places;
         let mut joints = weights.influences().iter().map(|influence| {
             let id = influence.object.filter(|&id| scene.contains(id))?;
-            let now = *places.entry(id).or_insert_with(|| scene.world_matrix_at(id, frame));
+            let now = *places.entry(id).or_insert_with(|| poses.world(scene, id));
             Some((now, influence.bind))
         });
         for pose in &mut self.poses {

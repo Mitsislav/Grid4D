@@ -10,8 +10,8 @@ use glam::{Mat4, Vec3};
 use grid4d_eval::{EvaluatedScene, Overrides, Pictures};
 use grid4d_io::Objects;
 use grid4d_scene::{
-    AlongPath, Axis, Body, Curve, Document, Interpolation, Key, Node, NodeId, ObjectKind, ObjectKindTag, ObjectParam,
-    Param, Tag, Track,
+    AlongPath, Axis, Body, Constraint, ConstraintTarget, Curve, Document, Ik, Interpolation, Key, Node, NodeId,
+    ObjectKind, ObjectKindTag, ObjectParam, Param, Tag, Track,
 };
 use grid4d_sim::{Replay, Simulation};
 use grid4d_ui::file::exportable_with;
@@ -27,7 +27,8 @@ fn track(param: Param, interpolation: Interpolation, keys: &[(f64, f32)]) -> Tra
 }
 
 /// A dolly carrying a camera that looks at a ball going round a circle, a box
-/// falling, a Cloner whose clones fall, and an Instance of a spinning group.
+/// falling, a Cloner whose clones fall, an Instance of a spinning group, and
+/// an arm that reaches for the ball, holding a cup until it lets it go.
 fn scene() -> Document {
     use Interpolation::{Linear, Spline};
     let mut doc = Document::new("moving");
@@ -59,11 +60,10 @@ fn scene() -> Document {
     ];
     let dolly = doc.scene.insert(dolly);
     let mut camera = node("Eye", ObjectKindTag::Camera, Vec3::new(0.0, 50.0, 0.0));
-    camera.data.tags.push(Tag::Target {
+    camera.data.tags.push(Tag::Target(grid4d_scene::Target {
         target: Some(ball),
-        up: None,
-        pitch: true,
-    });
+        ..grid4d_scene::Target::default()
+    }));
     doc.scene.insert_child(dolly, camera).unwrap();
 
     let mut floor = node("Floor", ObjectKindTag::Plane, Vec3::ZERO);
@@ -98,6 +98,36 @@ fn scene() -> Document {
     let mut again = Node::new("Again", ObjectKind::Instance { reference: Some(group) });
     again.data.transform.position = Vec3::new(-600.0, 0.0, -500.0);
     doc.scene.insert(again);
+
+    let mut above: Option<NodeId> = None;
+    let mut arm = Vec::new();
+    for (name, at) in [
+        ("Shoulder", Vec3::new(300.0, 80.0, 150.0)),
+        ("Elbow", Vec3::new(-120.0, 30.0, 0.0)),
+        ("Hand", Vec3::new(-110.0, -20.0, 10.0)),
+        ("Finger", Vec3::new(-20.0, 0.0, 0.0)),
+    ] {
+        let joint = node(name, ObjectKindTag::Joint, at);
+        above = Some(match above {
+            Some(above) => doc.scene.insert_child(above, joint).unwrap(),
+            None => doc.scene.insert(joint),
+        });
+        arm.extend(above);
+    }
+    let data = &mut doc.scene.get_mut(arm[0]).unwrap().data;
+    data.tags.push(Tag::Ik(Ik {
+        end: Some(arm[2]),
+        goal: Some(ball),
+        ..Ik::default()
+    }));
+    data.tracks = vec![track(Param::IkStrength, Linear, &[(20.0, 1.0), (40.0, 0.25)])];
+    let mut cup = node("Cup", ObjectKindTag::Cylinder, Vec3::new(400.0, 50.0, 200.0));
+    cup.data.tags.push(Tag::Constraint(Constraint {
+        targets: vec![ConstraintTarget::new(0, Some(arm[2]))],
+        ..Constraint::default()
+    }));
+    cup.data.tracks = vec![track(Param::ConstraintStrength(0), Linear, &[(30.0, 1.0), (45.0, 0.0)])];
+    doc.scene.insert(cup);
     doc
 }
 
@@ -161,7 +191,17 @@ fn an_exported_file_moves_as_the_viewport_does() {
         }
     }
     let names: Vec<&str> = back.scene.iter().map(|(_, n)| n.data.name.as_str()).collect();
-    for name in ["Ball", "Eye", "Box", "Piece.0", "Piece.2", "Spinner.0"] {
+    for name in [
+        "Ball",
+        "Eye",
+        "Box",
+        "Piece.0",
+        "Piece.2",
+        "Spinner.0",
+        "Shoulder",
+        "Elbow",
+        "Cup",
+    ] {
         assert!(names.contains(&name), "{name} in {names:?}");
         let data = &back.scene.iter().find(|(_, n)| n.data.name == name).unwrap().1.data;
         assert!(!data.tracks.is_empty(), "{name} moves");

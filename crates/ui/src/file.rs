@@ -1008,9 +1008,9 @@ pub fn exportable(doc: &Document) -> Objects {
 
 /// What puts an exported object where it is, when not its own keys.
 enum Placement {
-    /// A Target tag turns it; its position and scale are its own.
+    /// Tags turn it (Target, IK, …); its position and scale are its own.
     Aimed(NodeId),
-    /// A simulation or an Along Path tag.
+    /// A simulation puts it there, or a tag (Along Path, Constraint).
     Placed(NodeId),
     /// One of the clones of a Cloner (or of the shapes of an Instance).
     Clone(NodeId, crate::current_state::ClonePlace),
@@ -1046,6 +1046,8 @@ pub fn exportable_with(
     evaluated.set_sculpt_level(grid4d_scene::SculptLevel::Render);
     evaluated.update(&doc.scene);
     let worlds: HashMap<NodeId, glam::Mat4> = evaluated.nodes().iter().map(|n| (n.id, n.world)).collect();
+    let poses = evaluated.poses();
+    let posed = if moving { ever_posed(doc) } else { HashMap::new() };
     while let Some(id) = stack.pop() {
         let Some(node) = doc.scene.get(id) else { continue };
         let mut data = node.data.clone();
@@ -1120,9 +1122,11 @@ pub fn exportable_with(
             data.tracks.clear();
         }
         if let Some(world) = worlds.get(&id) {
-            let elsewhere = simulated.get(id).is_some() || evaluated.on_path(id);
-            if elsewhere || data.tags.aim().is_some() {
-                let parent = parent_world(&doc.scene, &worlds, id, frame);
+            // By a tag now, or (its strength is keyed) at another frame.
+            let ever = posed.get(&id).copied();
+            let elsewhere = simulated.get(id).is_some() || poses.decides_position(id) || ever == Some(true);
+            if elsewhere || poses.decides_rotation(id) || ever.is_some() {
+                let parent = parent_world(&doc.scene, &worlds, id, poses);
                 let shown = grid4d_scene::Transform::from_matrix(&(parent.inverse() * *world));
                 if elsewhere {
                     data.transform = shown;
@@ -1185,13 +1189,27 @@ pub fn exportable_with(
     }
 }
 
-/// The world matrix of `id`'s parent: evaluated (`worlds`), or by its keys when
-/// it is hidden.
+/// The objects a tag poses at any frame of the document's range, and whether
+/// it ever puts them somewhere (else it only turns them).
+fn ever_posed(doc: &Document) -> HashMap<NodeId, bool> {
+    let mut found = HashMap::new();
+    let mut poses = grid4d_eval::Poses::default();
+    for frame in doc.time.start()..=doc.time.end() {
+        poses.evaluate(&doc.scene, f64::from(frame));
+        for id in poses.posed() {
+            *found.entry(id).or_insert(false) |= poses.decides_position(id);
+        }
+    }
+    found
+}
+
+/// The world matrix of `id`'s parent: evaluated (`worlds`), or without the
+/// simulation when it is hidden.
 fn parent_world(
     scene: &grid4d_scene::Scene,
     worlds: &HashMap<NodeId, glam::Mat4>,
     id: NodeId,
-    frame: f64,
+    poses: &grid4d_eval::Poses,
 ) -> glam::Mat4 {
     scene
         .get(id)
@@ -1200,7 +1218,7 @@ fn parent_world(
             worlds
                 .get(&parent)
                 .copied()
-                .unwrap_or_else(|| scene.world_matrix_at(parent, frame))
+                .unwrap_or_else(|| poses.world(scene, parent))
         })
 }
 
@@ -1256,7 +1274,7 @@ fn samples(
         for ((_, placement), poses) in placed.iter().zip(&mut poses) {
             let (parent, world) = match placement {
                 Placement::Aimed(id) | Placement::Placed(id) => (
-                    parent_world(&scene, &worlds, *id, f64::from(frame)),
+                    parent_world(&scene, &worlds, *id, evaluated.poses()),
                     worlds.get(id).copied(),
                 ),
                 Placement::Clone(owner, place) => (
@@ -2316,11 +2334,10 @@ mod tests {
         let (cube, boxed) = (find(&other, "Cube"), find(&other, "Box"));
         other.scene.get_mut(cube).unwrap().data.tags = vec![
             Tag::Material(grid4d_scene::MaterialTag::new(Some(red))),
-            Tag::Target {
+            Tag::Target(grid4d_scene::Target {
                 target: Some(boxed),
-                up: None,
-                pitch: true,
-            },
+                ..grid4d_scene::Target::default()
+            }),
         ];
         let path = f.dir.join("other.g4d");
         grid4d_io::save(&other, &path).unwrap();
@@ -2349,7 +2366,7 @@ mod tests {
             Some(merged),
             "its tag points at the merged material"
         );
-        let target = data.tags.aim().map(|a| a.target).unwrap();
+        let target = data.tags.target().and_then(|t| t.target).unwrap();
         assert_eq!(f.doc.scene.get(target).unwrap().data.name, "Box");
         assert_eq!(f.editor.history.undo_len(), 1, "one step");
 

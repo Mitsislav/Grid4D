@@ -125,6 +125,7 @@ fn scene(count: usize, animated: usize) -> (Document, NodeId) {
             limb.extend(above.filter(|_| i == 0));
         }
     }
+    pose(&mut doc, &limb);
     let mesh = grid4d_geom::primitives::cylinder(5.0, 200.0, 16, 40);
     let influences = limb.iter().enumerate().map(|(i, &joint)| {
         let along = i as f32 * 10.0 - 100.0;
@@ -143,6 +144,68 @@ fn scene(count: usize, animated: usize) -> (Document, NodeId) {
     let skin = Node::new("Skin", grid4d_scene::ObjectKindTag::Skin.default_kind());
     doc.scene.insert_child(bound, skin).unwrap();
     (doc, polygon)
+}
+
+/// Tags that pose objects (step 22.5): the limb that carries the mesh reaches
+/// for a moving goal, ten legs of two bones for theirs, and a row of objects
+/// follows one another, every one of them looking at the first.
+fn pose(doc: &mut Document, limb: &[NodeId]) {
+    use grid4d_scene::{Constraint, ConstraintTarget, Ik, Tag, Target};
+    let mut goal = |x: f32| {
+        let mut goal = Node::new("Goal", ObjectKind::Null).with_position(Vec3::new(x, 0.0, 60.0));
+        goal.data.tracks.push(track(Param::Position(Axis::Y), 0.0, 80.0));
+        doc.scene.insert(goal)
+    };
+    let goals: Vec<NodeId> = (0..11_u8).map(|i| goal(f32::from(i) * 20.0)).collect();
+    let reach = |doc: &mut Document, root: NodeId, end: NodeId, goal: NodeId| {
+        let ik = Ik {
+            end: Some(end),
+            goal: Some(goal),
+            pole: Some(goals[0]),
+            ..Ik::default()
+        };
+        let data = &mut doc.scene.get_mut(root).unwrap().data;
+        data.tags.push(Tag::Ik(ik));
+        data.tracks.push(track(Param::IkStrength, 0.5, 1.0));
+    };
+    reach(doc, limb[0], limb[limb.len() - 1], goals[10]);
+    for &goal in &goals[..10] {
+        let mut leg = Vec::new();
+        for i in 0..3_u8 {
+            let joint = Node::new("Leg", ObjectKind::Joint(grid4d_scene::Joint::default())).with_position(Vec3::new(
+                0.0,
+                f32::from(i % 2) * 5.0,
+                40.0,
+            ));
+            let above = leg.last().copied();
+            leg.push(match above {
+                Some(above) => doc.scene.insert_child(above, joint).unwrap(),
+                None => doc.scene.insert(joint),
+            });
+        }
+        reach(doc, leg[0], leg[2], goal);
+    }
+    let mut ahead = goals[1];
+    for _ in 0..50 {
+        let mut follower = Node::new("Follower", ObjectKind::Null);
+        let mut to = ConstraintTarget::new(0, Some(ahead));
+        to.offset_position = Vec3::Z * 5.0;
+        follower.data.tags = vec![
+            Tag::Constraint(Constraint {
+                targets: vec![to, ConstraintTarget::new(1, Some(goals[2]))],
+                ..Constraint::default()
+            }),
+            Tag::Target(Target {
+                target: Some(goals[1]),
+                ..Target::default()
+            }),
+        ];
+        follower
+            .data
+            .tracks
+            .push(track(Param::ConstraintWeight(0, 1), 0.0, 0.5));
+        ahead = doc.scene.insert(follower);
+    }
 }
 
 /// A track of `param` from `from` at frame 0 to `to` at frame 90.
@@ -223,7 +286,8 @@ fn a_steady_frame_allocates_nothing() {
     });
     assert_eq!(counted.count_total, 1, "the counter counts");
 
-    assert_eq!(view.evaluated.joints().len(), 200);
+    assert_eq!(view.evaluated.joints().len(), 230);
+    assert_eq!(view.evaluated.poses().chains().len(), 11);
 
     // The animated objects do move from frame to frame.
     let height = |view: &View| -> f32 { view.evaluated.nodes().iter().map(|n| n.world.w_axis.y).sum() };

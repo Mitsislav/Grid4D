@@ -530,6 +530,35 @@ impl Scene {
         m
     }
 
+    /// The objects whose places decide where `id` is shown: itself, those above
+    /// it, those their tags refer to, those above these, and so on; a path with
+    /// what is inside it (a Spline Boolean's shapes). `id` comes first.
+    #[must_use]
+    pub fn posed_by(&self, id: NodeId) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        let mut waiting = vec![id];
+        while let Some(id) = waiting.pop() {
+            let Some(node) = self.get(id).filter(|_| !found.contains(&id)) else {
+                continue;
+            };
+            found.push(id);
+            waiting.extend(node.parent());
+            for tag in &node.data.tags {
+                let read = tag.posed_by();
+                if matches!(tag, crate::Tag::AlongPath(_)) {
+                    waiting.extend(
+                        read.iter()
+                            .filter_map(|&r| self.get(r))
+                            .flat_map(Node::children)
+                            .copied(),
+                    );
+                }
+                waiting.extend(read);
+            }
+        }
+        found
+    }
+
     /// World matrix of the parent of `id` at `frame` (identity for roots).
     #[must_use]
     pub fn parent_world_matrix_at(&self, id: NodeId, frame: f64) -> Mat4 {

@@ -38,6 +38,7 @@ use grid4d_scene::{
     TextureSlot, TimeSettings, Weights,
 };
 
+use super::pose_tags;
 use crate::i18n::{key, tr, trf};
 use crate::{
     CommandQueue, EditorCommand, EditorState, PaintKind, Tool,
@@ -50,8 +51,8 @@ use crate::{
     widgets::{self, attr_label, section_heading},
 };
 
-const LABEL_WIDTH: f32 = 128.0;
-const FIELD_WIDTH: f32 = 96.0;
+pub(super) const LABEL_WIDTH: f32 = 128.0;
+pub(super) const FIELD_WIDTH: f32 = 96.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Tab {
@@ -420,8 +421,15 @@ impl AttributesPanel {
             });
             ui.add_space(4.0);
             let mut label = key("Edit Tag");
-            if kind == TagKind::AlongPath {
-                label = along_path_page(ui, &mut data, &doc.scene, id, keying).unwrap_or(label);
+            if data.tags.get(index).is_some_and(pose_tags::has_page) {
+                let tagged = pose_tags::Tagged {
+                    scene: &doc.scene,
+                    owner: id,
+                    index,
+                    keying,
+                    in_take: doc.takes.active().is_some(),
+                };
+                label = pose_tags::page(ui, &mut data, tagged).unwrap_or(label);
             } else if let Some(tag) = data.tags.get_mut(index) {
                 tag_ui(ui, tag, &doc.scene, id);
             }
@@ -725,7 +733,7 @@ fn coord_tab(ui: &mut Ui, data: &mut NodeData, keying: Keying) -> Option<&'stati
 
 /// What a click on a key button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KeyClick {
+pub(super) enum KeyClick {
     /// Plain click: set a key, or remove the one shown.
     Toggle,
     /// Shift+Ctrl+click: remove the whole track.
@@ -734,7 +742,7 @@ enum KeyClick {
 
 /// A parameter's key button: grey ring (not animated), red ring (animated),
 /// red disc (a key here), yellow (a temporary value).
-fn key_button(ui: &mut Ui, state: KeyState) -> Option<KeyClick> {
+pub(super) fn key_button(ui: &mut Ui, state: KeyState) -> Option<KeyClick> {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(11.0), Sense::click());
     let (color, filled) = match state {
         KeyState::Unanimated => (p().text_faint, false),
@@ -2019,13 +2027,8 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
                 check_row(ui, "Scale", scale);
                 check_row(ui, "Rotation", rotation);
             }
-            Tag::Target { target, up, pitch } => {
-                object_row(ui, "Target Object", target, scene, owner);
-                object_row(ui, "Up Vector", up, scene, owner);
-                check_row(ui, "Pitch", pitch);
-            }
-            // A page of its own ([`along_path_page`]).
-            Tag::AlongPath(_) => {}
+            // Pages of their own ([`pose_tags::page`]).
+            Tag::AlongPath(_) | Tag::Target(_) | Tag::Ik(_) | Tag::Constraint(_) => {}
             // Its joints are listed below ([`weights_page`]).
             Tag::Weights(weights) => {
                 attr_label(ui, "Joints", LABEL_WIDTH);
@@ -2058,10 +2061,7 @@ fn tag_ui(ui: &mut Ui, tag: &mut Tag, scene: &Scene, owner: NodeId) {
     let hint = match tag {
         Tag::Phong { .. } => key("Edges sharper than the angle stay hard; with Angle Limit off everything is smooth"),
         Tag::Protection { .. } => key("Protected channels cannot be changed with the gizmo or the Coordinates fields"),
-        Tag::Target { .. } => {
-            key("The object turns its forward axis (−Z) towards the target; Pitch off keeps it level")
-        }
-        Tag::AlongPath(_) => return,
+        Tag::AlongPath(_) | Tag::Target(_) | Tag::Ik(_) | Tag::Constraint(_) => return,
         Tag::Weights(_) => key(
             "What each joint moves. A Skin on the mesh or above it bends it; without weights a point stays with its object",
         ),
@@ -2219,88 +2219,8 @@ fn weights_page(
     });
 }
 
-/// An Along Path tag's settings at the current frame: Position is animatable,
-/// written back as a key, a temporary value or for all frames like any other
-/// parameter. Returns an undo label when its key button was used.
-fn along_path_page(
-    ui: &mut Ui,
-    data: &mut NodeData,
-    scene: &Scene,
-    owner: NodeId,
-    keying: Keying,
-) -> Option<&'static str> {
-    let frame = keying.frame;
-    let shown = data.along_path_at(frame)?;
-    let mut path = shown;
-    let mut clicked = None;
-    section_heading(ui, "Tag Properties");
-    Grid::new("grid4d.attr.along_path")
-        .num_columns(3)
-        .spacing([6.0, 4.0])
-        .show(ui, |ui| {
-            object_row(ui, "Spline", &mut path.spline, scene, owner);
-            path_percent(ui, "Position", &mut path.position);
-            clicked = key_button(ui, data.key_state(Param::PathPosition, frame));
-            ui.end_row();
-            path_percent(ui, "Offset", &mut path.offset);
-            ui.end_row();
-            check_row(ui, "Tangential", &mut path.tangential);
-            ui.add_enabled_ui(path.tangential, |ui| attr_label(ui, "Axis", LABEL_WIDTH));
-            axis_field(ui, "Axis", path.tangential, &mut path.axis);
-            ui.end_row();
-            ui.add_enabled_ui(path.tangential, |ui| attr_label(ui, "Up", LABEL_WIDTH));
-            axis_field(ui, "Up", path.tangential, &mut path.up);
-            ui.end_row();
-        });
-    let has_curve = path.spline.and_then(|id| scene.get(id)).is_none_or(|n| {
-        n.data.kind.is_spline() || matches!(n.data.kind, ObjectKind::SplineBoolean(_) | ObjectKind::Trails(_))
-    });
-    ui.add_space(4.0);
-    let hint = if has_curve {
-        key(
-            "The object rides the spline: 0 % is its start, 100 % its end; a closed one goes round. Offset keeps objects with the same Position keys apart. A Target tag still turns it",
-        )
-    } else {
-        key("The linked object has no curve: link a spline")
-    };
-    let color = if has_curve { p().text_dim } else { p().warning };
-    ui.label(RichText::new(tr(hint)).color(color));
-    if path != shown {
-        data.set_along_path_at(path, frame, keying.autokey);
-    }
-    clicked.map(|click| match click {
-        KeyClick::Toggle => {
-            data.toggle_key(Param::PathPosition, frame);
-            key("Set Key")
-        }
-        KeyClick::DeleteTrack => {
-            data.delete_track(Param::PathPosition, frame);
-            key("Delete Track")
-        }
-    })
-}
-
-/// A share of a path in percent, beyond 0 – 100 % too (the row's label and
-/// field).
-fn path_percent(ui: &mut Ui, label: &str, value: &mut f32) {
-    attr_label(ui, label, LABEL_WIDTH);
-    let mut percent = *value * 100.0;
-    let field = ui.add_sized(
-        [FIELD_WIDTH, 19.0],
-        DragValue::new(&mut percent)
-            .speed(0.25)
-            .range(-100_000.0..=100_000.0)
-            .max_decimals(2)
-            .suffix(" %"),
-    );
-    if field.changed() {
-        *value = percent / 100.0;
-    }
-    name_field(ui, &field, label);
-}
-
 /// A choice of the six axis directions, named `label`.
-fn axis_field(ui: &mut Ui, label: &str, enabled: bool, value: &mut AxisDirection) {
+pub(super) fn axis_field(ui: &mut Ui, label: &str, enabled: bool, value: &mut AxisDirection) {
     let combo = ui
         .add_enabled_ui(enabled, |ui| {
             egui::ComboBox::from_id_salt(("grid4d.attr.axis", label))
@@ -2380,7 +2300,7 @@ fn body_rows(ui: &mut Ui, body: &mut Body) {
 }
 
 /// A choice among `options`, shown by `label`.
-fn choice_row<T: Copy + PartialEq>(
+pub(super) fn choice_row<T: Copy + PartialEq>(
     ui: &mut Ui,
     name: &str,
     value: &mut T,
@@ -2728,6 +2648,18 @@ fn lens_rows(ui: &mut Ui, k: &mut KeyRows, lens: &mut Lens, fov_y_deg: f32, link
 /// A link to another object: a list of the document's objects, `None` first.
 fn object_row(ui: &mut Ui, label: &str, value: &mut Option<NodeId>, scene: &Scene, owner: NodeId) {
     attr_label(ui, label, LABEL_WIDTH);
+    object_combo(ui, label, value, scene, |id| id != owner);
+    ui.end_row();
+}
+
+/// The list of the scene's objects (those `offered`) to choose one from.
+pub(super) fn object_combo(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut Option<NodeId>,
+    scene: &Scene,
+    offered: impl Fn(NodeId) -> bool,
+) -> egui::Response {
     let name = value
         .and_then(|id| scene.get(id))
         .map_or(tr("None"), |n| n.data.name.as_str());
@@ -2738,14 +2670,14 @@ fn object_row(ui: &mut Ui, label: &str, value: &mut Option<NodeId>, scene: &Scen
             ui.selectable_value(value, None, tr("None"));
             // Built only while the list is open.
             scene.walk(&mut Vec::new(), |id, node, _, depth| {
-                if id != owner {
+                if offered(id) {
                     let indent = "   ".repeat(usize::try_from(depth).unwrap_or(0));
                     ui.selectable_value(value, Some(id), format!("{indent}{}", node.data.name));
                 }
                 true
             });
-        });
-    ui.end_row();
+        })
+        .response
 }
 
 /// Snapping options (Move tool; the same settings as the snap button's menu).
@@ -3109,7 +3041,7 @@ fn bounded_count_row(ui: &mut Ui, label: &str, value: &mut u32, min: u32, max: u
 
 /// Names a field for screen readers (and the interface tests) after the
 /// label beside it, which `attr_label` draws as plain text.
-fn name_field(ui: &Ui, field: &egui::Response, label: &str) {
+pub(super) fn name_field(ui: &Ui, field: &egui::Response, label: &str) {
     ui.ctx()
         .accesskit_node_builder(field.id, |node| node.set_label(tr(label)));
 }
@@ -5194,7 +5126,7 @@ fn environment_rows(ui: &mut Ui, k: &mut KeyRows, environment: &mut Environment,
     check_row(ui, "Visible to Camera", &mut environment.visible);
 }
 
-fn check_row(ui: &mut Ui, label: &str, value: &mut bool) {
+pub(super) fn check_row(ui: &mut Ui, label: &str, value: &mut bool) {
     attr_label(ui, label, LABEL_WIDTH);
     let field = ui.checkbox(value, "");
     name_field(ui, &field, label);

@@ -3272,7 +3272,7 @@ Object Manager.
 **Tags** menu (or right-click an object ▸ *Add Tag*). Every selected object gets
 the tag, in one undo step. An object has at most one tag of each kind, except
 Material tags (it can carry several, one over the other: [§19.2](#192-placing-a-material-projections-and-layers))
-and Vertex Map tags (several, by name: §18.7).
+Vertex Map tags (several, by name: §18.7) and Constraint tags (up to eight: §18.8).
 
 ![The Object Manager's Tags menu](images/manual/menu_tags.png)
 
@@ -3317,15 +3317,19 @@ be edited in the component modes.
 
 Turns the object to face another object.
 
-- **Target Object:** the object to face. The object's forward axis (−Z, the
-  direction Grid4D's cameras look) turns towards it, and its children turn along
-  with it.
+- **Target Object:** the object to face. Its children turn along with it.
+- **Axis:** the side of the object that faces the target. It starts as −Z, the way
+  cameras look and lights shine, and as +Z on a joint, the way its bone points:
+  a Target tag on an eye or a head joint makes it look at something.
 - **Up Vector:** optionally, an object the object's top turns towards (otherwise
   it keeps world up).
 - **Pitch** off: the object only turns around the vertical axis and stays level.
+- **Strength:** how far it turns, from its own rotation (0 %) to facing the target
+  (100 %). Its key button lets a head start to look somewhere, and stop again.
 - The object's own rotation values are not changed; the tag overrides them while
-  it has a target. A target that is the object itself, one of its children, or
-  hidden has no effect.
+  it has a target. The Rotate gizmo is not offered then.
+- The target can be hidden, so a Null that nobody should see will do. A target that
+  is the object itself or inside it cannot work, and the tag's page says so.
 
 ![The Target tag's settings](images/manual/tags_target.png)
 
@@ -3363,8 +3367,7 @@ Tangential), and navigating in a view that looks through a camera on a path
 does not move the camera.
 
 The coordinates in the managers are the object's own, not its place on the
-path. To send a generator along a path, tag the generator, not the objects
-inside it.
+path.
 
 ### 18.5 Material
 
@@ -3401,6 +3404,54 @@ map's **Mode** to **Fields** and its weights are made by its own field list
 instead, every frame, at the points' places in the world — move a Sphere
 field over the object and the map follows. An object without a map of the
 layer's name is bent everywhere.
+
+### 18.8 Constraint
+
+Has an object follow others without being inside them: a cup that a hand picks up
+and puts down, a lamp carried by a car, a ball held by two hands.
+
+1. Select the object that should follow and choose **Tags ▸ Constraint**.
+2. Choose what it follows in the row **Target 1**. Nothing moves: the object keeps
+   its place.
+3. Move or turn the target. The object goes with it.
+
+![A cup that follows a hand, and the Constraint tag's page](images/manual/constraint.png)
+
+| Setting | What it does |
+|---------|--------------|
+| Follow | *Like a Child*: place and rotation, as if it were inside the target. *Position*: only its place, always the same distance away. *Rotation*: only how it is turned |
+| Strength | How much the tag counts, from the object's own place (0 %) to the target's (100 %) |
+| Target 1, 2, … | What it follows |
+| Weight | How much this target counts beside the others: 100 % and 100 % is half-way between them |
+| Snap to Target | Puts the object right on the target, turned like it |
+| Keep in Place | The distance it has now becomes the one it keeps |
+| Add Target | One more row, up to eight. The **×** beside a row removes it |
+
+**From one hand to the other**
+
+1. Add both hands as targets. Give the second one a **Weight** of 0 %.
+2. Go to the frame where the hands meet and click the key buttons beside both
+   weights.
+3. A few frames later set the first to 0 % and the second to 100 %, and click
+   both again.
+
+To let an object lie on the table until a hand takes it, key **Strength** in the same
+way: 0 % while it lies there.
+
+**Good to know**
+
+- The object's own position and rotation are not changed. Remove the tag and it goes
+  back. While it follows, Move and Rotate are not offered for what the tag decides, and
+  the coordinates in the managers are still its own.
+- The object never takes the size of a target.
+- An object can have several Constraint tags. They act in the order of their icons, for
+  example one for *Position* and one for *Rotation* with different targets.
+- With other tags on the same object, Along Path acts first, then Constraints, then
+  [IK](#248-ik-feet-that-stay-on-the-floor), then Target.
+- If the tag cannot work, for example because the target is inside the object or two
+  objects follow each other in a circle, its page says why.
+- In the F-Curve editor and the Dope Sheet the strength shows as *Constraint Strength* and
+  each weight with its target's name, such as *Weight of Left Hand*.
 
 ## 19. Materials and textures
 
@@ -4492,7 +4543,8 @@ with its full text; the same list comes with Grid4D as
 
 A figure is moved by its **skeleton**: joints where it bends, with bones between
 them. A **skin** makes a mesh bend with it. This version builds skeletons and binds
-meshes to them. Painting weights, IK and stored shapes are *planned* for the next steps.
+meshes to them. **IK** bends legs and arms from their feet and hands. Stored shapes are
+*planned*.
 
 ![A leg's joints seen through its mesh, the knee selected](images/manual/joints.png)
 
@@ -4711,12 +4763,61 @@ too:
 If you model half a figure, bind it and then use the modelling tool **Mirror**: the new
 half follows the joints of the other side.
 
+### 24.8 IK: feet that stay on the floor
+
+Without IK you turn the hip, then the knee, then the ankle, until the foot is where it
+should be. With **IK** you say where the foot should be, and the leg bends by itself.
+
+![A leg with its goal and pole, the hips lowered](images/manual/ik.png)
+
+1. Select the first joint of the leg, the hip, and with **Ctrl+click** its last one, the
+   ankle.
+2. Choose **Character ▸ Add IK**. Nothing moves. Two handles appear in the view:
+   - the **goal**, a frame round the ankle: where the foot should be;
+   - the **pole**, a diamond in front of the knee: where the knee points to.
+3. Drag the goal with the Move tool: the leg follows. Now move the hips: the foot stays.
+
+Do the same for the other leg, or build one leg with its IK and then use **Mirror
+Joints…** ([24.3](#243-align-and-mirror)): the copy gets a goal and a pole of its own.
+
+Goal and pole are Nulls. Click them in the view or in the Object Manager, move them, key
+them and name them like any object. To animate a step, key the goal's position.
+
+The IK tag sits on the first joint. Its page:
+
+| Setting | What it does |
+|---------|--------------|
+| End | The last joint of the chain |
+| Goal | What the end reaches for. Any object will do |
+| Pole | What the knee points to. Without one the leg bends the way it is bent already |
+| Turn End | On: the foot is turned like the goal, so it stays flat. Turn the goal to roll the foot. Off: the foot keeps its angle to the shin |
+| Strength | From the joints' own rotations (0 %) to the goal (100 %). Its key button switches between posing by hand and IK during an animation |
+
+**Good to know**
+
+- The rotations you gave the joints are kept. Remove the tag, or set Strength to 0 %, and
+  they are back.
+- Draw knees and elbows slightly bent. A leg that is quite straight bends towards the
+  pole; without one it cannot know which way.
+- If the goal is too far, the leg stretches out towards it. Bones never get longer.
+- Tails and tentacles work too. A chain of many joints keeps the shape of its curve and
+  curls more or less.
+- A hand can hold something that moves: choose that object as the goal, or give the goal a
+  [Constraint tag](#188-constraint).
+- The Rotate tool is not offered for joints that IK bends. To turn the hips, use the joint
+  above the leg.
+- If the tag has no goal, or the goal is inside the leg, nothing happens and the page says
+  why.
+- **Filter ▸ Joint** hides the handles with the joints.
+
 ## 25. Limitations and what is planned
 
 The roadmap is in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Not there yet:
 
-- **Characters**: IK, constraints and morphs come next. glTF files keep the joints as plain objects and leave the
-  skin out.
+- **Characters**: stored shapes (morphs) come next. IK has no limits for single joints
+  yet. glTF files keep the joints as plain objects and leave the skin out.
+- **Objects that follow a simulated body** go to where it would be without the
+  simulation.
 - **Snapping**: Quantize (stepped moves, Shift+Q), per-tool settings, the workplane,
   guides and snapping for tools other than Move.
 - **Modelling**:

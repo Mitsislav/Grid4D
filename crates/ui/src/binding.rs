@@ -4,7 +4,7 @@
 //! arithmetic is in `grid4d_geom::skin_weights`.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -254,7 +254,8 @@ fn bones(scene: &Scene, joints: &[Option<NodeId>], at: impl Fn(usize) -> Vec3) -
 /// What `purpose` is about, or why there is nothing to do.
 fn parts(doc: &Document, selection: &[NodeId], purpose: Purpose) -> Result<Vec<Part>, &'static str> {
     let (scene, frame) = (&doc.scene, f64::from(doc.time.frame()));
-    let place = |id| scene.world_matrix_at(id, frame);
+    let poses = crate::commands::posed(doc);
+    let place = |id| poses.world(scene, id);
     match purpose {
         Purpose::Bind => {
             let (meshes, joints) = sorted(scene, selection);
@@ -484,11 +485,12 @@ fn has_skin(scene: &Scene, id: NodeId) -> bool {
 /// Set Bind Pose: the present places of the joints and of the mesh become
 /// those it was bound in.
 pub(crate) fn set_bind_pose(doc: &mut Document, editor: &mut EditorState, node: NodeId) {
-    let (scene, frame) = (&doc.scene, f64::from(doc.time.frame()));
+    let scene = &doc.scene;
     let Some(data) = scene.get(node).map(|n| &n.data) else {
         return;
     };
-    let world = scene.world_matrix_at(node, frame);
+    let poses = crate::commands::posed(doc);
+    let world = poses.world(scene, node);
     let mut data = data.clone();
     let mut changed = false;
     for tag in &mut data.tags {
@@ -496,7 +498,7 @@ pub(crate) fn set_bind_pose(doc: &mut Document, editor: &mut EditorState, node: 
         let mut new = (**weights).clone();
         for influence in new.influences_mut() {
             let joint = influence.object.filter(|&id| scene.contains(id));
-            let bind = joint.and_then(|id| Influence::bind_of(scene.world_matrix_at(id, frame), world));
+            let bind = joint.and_then(|id| Influence::bind_of(poses.world(scene, id), world));
             if let Some(bind) = bind.filter(|bind| *bind != influence.bind) {
                 influence.bind = bind;
                 changed = true;
@@ -525,15 +527,16 @@ pub(crate) fn go_to_bind_pose(doc: &mut Document, keying: Keying, node: NodeId) 
             .map(|i| i.bind)
     };
     let above = ancestors(scene, node).filter_map(|id| Some((id, bind_of(id)?))).last();
-    let around = above.map_or_else(
-        || scene.world_matrix_at(node, frame),
-        |(id, bind)| scene.world_matrix_at(id, frame) * bind,
-    );
+    let poses = crate::commands::posed(doc);
+    let around = above.map_or_else(|| poses.world(scene, node), |(id, bind)| poses.world(scene, id) * bind);
     let mut wanted: Vec<(usize, NodeId, Mat4)> = weights
         .influences()
         .iter()
         .filter_map(|influence| {
             let id = influence.object.filter(|&id| scene.contains(id))?;
+            if above.is_some_and(|(above, _)| above == id) {
+                return None;
+            }
             let there = around * influence.bind.inverse();
             there.is_finite().then(|| (ancestors(scene, id).count(), id, there))
         })
@@ -541,14 +544,32 @@ pub(crate) fn go_to_bind_pose(doc: &mut Document, keying: Keying, node: NodeId) 
     // From the top: a joint's place depends on those above it.
     wanted.sort_by_key(|&(depth, ..)| depth);
     let mut steps = Steps::default();
+    // Where the joints' own values have them: what tags make of these is left
+    // out below the first one.
+    let mut placed: HashMap<NodeId, Mat4> = HashMap::new();
+    let inside = |scene: &Scene, placed: &HashMap<NodeId, Mat4>, id: NodeId| {
+        let mut between = Mat4::IDENTITY;
+        for above in ancestors(scene, id).skip(1) {
+            if let Some(there) = placed.get(&above) {
+                return *there * between;
+            }
+            let local = scene.get(above).map(|n| n.data.transform_at(frame).matrix());
+            between = local.unwrap_or_default() * between;
+        }
+        poses.parent_world(scene, id)
+    };
     for (_, id, there) in wanted {
-        let parent = doc.scene.parent_world_matrix_at(id, frame);
+        let parent = inside(&doc.scene, &placed, id);
         let Some(data) = doc.scene.get(id).map(|n| &n.data) else {
             continue;
         };
         let shown = data.transform_at(frame);
         let now = parent * shown.matrix();
-        if parent.determinant().abs() <= f32::EPSILON || now.abs_diff_eq(there, 1e-3) {
+        if parent.determinant().abs() <= f32::EPSILON {
+            continue;
+        }
+        placed.insert(id, there);
+        if now.abs_diff_eq(there, 1e-3) {
             continue;
         }
         let mut data = data.clone();

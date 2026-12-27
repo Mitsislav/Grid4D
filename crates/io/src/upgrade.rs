@@ -84,7 +84,11 @@ fn refuse_new_values(value: &Value, from: u32, new_values: &[NewValue]) -> Resul
     match value {
         Value::Object(map) => {
             for new in new_values {
-                if map.get(new.field).and_then(Value::as_str) == Some(new.value) {
+                // A value with something of its own is `{"value": …}`.
+                let used = map
+                    .get(new.field)
+                    .is_some_and(|v| v.as_str() == Some(new.value) || v.get(new.value).is_some());
+                if used {
                     return Err(IoError::Invalid(format!(
                         "\"{}\": \"{}\" is not part of format version {from}",
                         new.field, new.value

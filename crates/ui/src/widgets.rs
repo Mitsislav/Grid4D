@@ -132,13 +132,13 @@ pub(crate) fn param_color(param: Param) -> Color32 {
     let axis = match param {
         Param::Position(a) | Param::Rotation(a) | Param::Scale(a) => a,
         Param::Object(param) => return p().param_curves[param.index() % p().param_curves.len()],
-        Param::PathPosition => return p().param_curves[param.index() % p().param_curves.len()],
+        _ => return p().param_curves[param.index() % p().param_curves.len()],
     };
     let base = p().axis[axis.index()];
     match param {
         Param::Rotation(_) => base.lerp_to_gamma(Color32::WHITE, 0.35),
         Param::Scale(_) => base.lerp_to_gamma(Color32::BLACK, 0.3),
-        Param::Position(_) | Param::Object(_) | Param::PathPosition => base,
+        _ => base,
     }
 }
 

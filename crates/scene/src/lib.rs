@@ -35,6 +35,7 @@ mod mograph;
 mod node;
 mod param;
 mod plugin;
+mod pose;
 mod reduce;
 mod render;
 mod scene;
@@ -77,6 +78,7 @@ pub use mograph::{CellPoints, Fracture, FractureMode, MatrixShow, TextClones, Te
 pub use node::{CAMERA_MARKER_SIZE, LIGHT_MARKER_RADIUS, Node, NodeData, NodeId, ObjectKind, ObjectKindTag};
 pub use param::{ObjectParam, ParamUnit};
 pub use plugin::{PluginObject, PluginValue};
+pub use pose::{Constraint, ConstraintMode, ConstraintTarget, Ik, Target};
 pub use reduce::Reduce;
 pub use render::{
     Denoise, FrameNaming, FrameRange, ImageFormat, NoiseThreshold, Pass, Passes, PngPasses, RenderPreset, RenderRegion,
@@ -89,8 +91,8 @@ pub use sky::{Environment, Sky, SunPlacement};
 pub use sound::Sound;
 pub use spline::{SplineHandle, SplineId};
 pub use tag::{
-    Aim, AlongPath, CloneSelection, DEFAULT_PHONG_ANGLE, MapSource, MaterialTag, Placement, Projection, Protection,
-    Tag, TagKind, Tags, VertexColour, VertexMap,
+    AlongPath, CloneSelection, DEFAULT_PHONG_ANGLE, MapSource, MaterialTag, Placement, Projection, Protection, Tag,
+    TagKind, Tags, VertexColour, VertexMap,
 };
 pub use take::{ObjectOverrides, Override, OverrideGroup, Take, TakeId, Takes, overridable};
 pub use texture::{ColorSpace, Texture, TextureId, TextureSource, Textures};

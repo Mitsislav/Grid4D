@@ -9,6 +9,7 @@
 
 use egui::{Button, ComboBox, DragValue, Grid, Margin, RichText, Ui, Vec2};
 use glam::{Mat4, Quat, Vec3};
+use grid4d_eval::Poses;
 use grid4d_geom::{Component, selection};
 use grid4d_scene::{Aabb, Document, NodeData, NodeId, ObjectKind, Scene, SceneEdit, Transform};
 
@@ -345,7 +346,8 @@ fn read(scene: &Scene, target: Target, frame: f64, mode: Mode) -> Option<Fields>
 fn read_object(scene: &Scene, id: NodeId, frame: f64, Mode { space, middle }: Mode) -> Option<Fields> {
     let data = &scene.get(id)?.data;
     let shown = data.transform_at(frame);
-    let world = scene.world_matrix_at(id, frame);
+    // Where its own values put it (what tags say aside), in the world as shown.
+    let world = Poses::at(scene, frame).own_world(scene, id);
     let (world_scale, world_rotation, world_position) = world.to_scale_rotation_translation();
     let (position, rotation, scale) = match space {
         Space::Object => (shown.position, shown.rotation, shown.scale),
@@ -407,7 +409,7 @@ fn read_components(scene: &Scene, id: NodeId, component: Component, frame: f64, 
 fn space_matrix(scene: &Scene, id: NodeId, frame: f64, space: Space) -> Mat4 {
     match space {
         Space::Object => Mat4::IDENTITY,
-        Space::World => scene.world_matrix_at(id, frame),
+        Space::World => Poses::at(scene, frame).world(scene, id),
     }
 }
 
@@ -442,7 +444,7 @@ fn write_object(
 ) -> NodeData {
     let frame = keying.frame;
     let mut shown = before.transform_at(frame);
-    let parent = scene.parent_world_matrix_at(id, frame);
+    let parent = Poses::at(scene, frame).parent_world(scene, id);
     let (parent_scale, parent_rotation, _) = parent.to_scale_rotation_translation();
     if to.position != from.position {
         shown.position = match space {

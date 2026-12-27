@@ -6,10 +6,13 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
-use grid4d_eval::joint_above;
-use grid4d_geom::joints::{self, ChainJoint, TurnedOver};
+use grid4d_eval::{Poses, ik_chain, joint_above};
+use grid4d_geom::{
+    ik,
+    joints::{self, ChainJoint, TurnedOver},
+};
 use grid4d_scene::{
-    Axis, Curve, Document, Key, NodeData, NodeId, ObjectKind, ObjectKindTag, Param, Scene, SceneEdit, SceneError, Tags,
+    Axis, Curve, Document, Key, NodeData, NodeId, ObjectKind, ObjectKindTag, Param, Scene, SceneEdit, SceneError, Tag,
     Tangents, Track, Transform,
 };
 
@@ -155,7 +158,7 @@ pub(crate) fn place_joint(
     let frame = f64::from(doc.time.frame());
     let above = above.filter(|&id| is_joint(&doc.scene, id));
     let mut data = new_joint(&doc.scene, above);
-    let parent = above.map_or(Mat4::IDENTITY, |id| doc.scene.world_matrix_at(id, frame));
+    let parent = above.map_or(Mat4::IDENTITY, |id| crate::commands::posed(doc).world(&doc.scene, id));
     data.transform.position = local_place(&parent, place);
     let mut steps = Steps::default();
     let index = usize::MAX;
@@ -188,7 +191,7 @@ pub(crate) fn insert_joint(doc: &mut Document, below: NodeId, place: Vec3, align
     let (parent, index) = (node.parent(), doc.scene.index_in_parent(below).unwrap_or(usize::MAX));
     let above = joint_above(&doc.scene, below);
     let mut data = new_joint(&doc.scene, above);
-    let at = local_place(&doc.scene.parent_world_matrix_at(below, frame), place);
+    let at = local_place(&crate::commands::posed(doc).parent_world(&doc.scene, below), place);
     data.transform.position = at;
     // The new joint is not turned: the one below only gets nearer to its parent.
     let mut moved = node.data.clone();
@@ -277,7 +280,7 @@ fn held(scene: &Scene, id: NodeId) -> bool {
         data.tracks.iter().any(|t| match t.param {
             Param::Rotation(_) => true,
             Param::Position(_) => position,
-            Param::Scale(_) | Param::Object(_) | Param::PathPosition => false,
+            _ => false,
         })
     };
     keyed(&node.data, false)
@@ -314,9 +317,10 @@ pub(crate) fn aligned_edits(scene: &Scene, chosen: &[NodeId], frame: f64) -> (Ve
         let joints_here = nodes.iter().copied().filter(|&id| is_joint(scene, id));
         for id in joint_above(scene, top).into_iter().chain(joints_here) {
             let protected = scene.protection(id).rotation;
+            // (An IK chain starts from the pose it is given: that can be turned.)
             let tagged = scene
                 .get(id)
-                .is_some_and(|n| n.data.tags.aim().is_some() || n.data.tags.along_path().is_some());
+                .is_some_and(|n| n.data.tags.iter().any(|t| t.poses() && !matches!(t, Tag::Ik(_))));
             let chosen = wanted.contains(&id);
             let held = chosen && held(scene, id);
             kept += usize::from(held);
@@ -365,7 +369,9 @@ pub(crate) fn aligned_edits(scene: &Scene, chosen: &[NodeId], frame: f64) -> (Ve
 #[derive(Debug)]
 pub(crate) struct JointMove {
     joint: NodeId,
-    start: Vec3,
+    /// Where it was shown, and what it is inside.
+    start: Mat4,
+    parent: Mat4,
     /// Joints that keep pointing along their bones (see [`chain_of`]).
     chain: Vec<NodeId>,
     /// Objects directly below the joint that stay where they are.
@@ -395,9 +401,14 @@ impl JointMove {
         }
         let mut seen = HashSet::new();
         touched.retain(|&id| seen.insert(id));
+        let poses = Poses::at(scene, frame);
+        if poses.decides_position(joint) {
+            return None; // a tag puts it where it is
+        }
         Some(Self {
             joint,
-            start: scene.world_matrix_at(joint, frame).w_axis.truncate(),
+            start: poses.world(scene, joint),
+            parent: poses.parent_world(scene, joint),
             chain,
             stay,
             before: touched
@@ -408,8 +419,8 @@ impl JointMove {
     }
 
     /// Where the joint was when the drag began (world).
-    pub const fn start(&self) -> Vec3 {
-        self.start
+    pub fn start(&self) -> Vec3 {
+        self.start.w_axis.truncate()
     }
 
     /// Everything as it was when the drag began.
@@ -427,16 +438,15 @@ impl JointMove {
     pub fn to(&self, doc: &mut Document, place: Vec3, keying: Keying) {
         let scene = &mut doc.scene;
         self.restore(scene);
-        if place == self.start {
+        if place == self.start() {
             return;
         }
         let frame = keying.frame;
-        let parent = scene.parent_world_matrix_at(self.joint, frame);
         let Some(node) = scene.get_mut(self.joint) else { return };
         let mut shown = node.data.transform_at(frame);
-        let old = parent * shown.matrix();
-        shown.position = local_place(&parent, place);
-        let new = parent * shown.matrix();
+        shown.position = local_place(&self.parent, place);
+        let (old, mut new) = (self.start, self.start);
+        new.w_axis = place.extend(1.0);
         node.data.set_transform_at(&shown, frame, keying.autokey);
         for &id in &self.stay {
             let Some(node) = scene.get_mut(id) else { continue };
@@ -488,13 +498,13 @@ pub(crate) fn joints_in(scene: &Scene, selection: &[NodeId]) -> Vec<NodeId> {
 
 /// Copies each joint of `selection` (those inside another one go with it) and
 /// all below it to the other side of `settings`' mirror, next to the
-/// original. The copies of the selected joints; `None` when none is selected.
+/// original; the Nulls their IK chains reach and point to as well. The copies
+/// of the selected joints; `None` when none is selected.
 pub(crate) fn mirror_joints(
     doc: &mut Document,
     selection: &[NodeId],
     settings: &MirrorSettings,
 ) -> Result<Option<Done>, SceneError> {
-    let frame = f64::from(doc.time.frame());
     let tops: Vec<NodeId> = selection
         .iter()
         .copied()
@@ -508,15 +518,13 @@ pub(crate) fn mirror_joints(
     if tops.is_empty() {
         return Ok(None);
     }
+    let poses = crate::commands::posed(doc);
     let mut steps = Steps::default();
     let mut copies: HashMap<NodeId, NodeId> = HashMap::new();
     let mut made = Vec::new();
-    for top in tops {
-        let across = joints::mirror(
-            settings.axis.index(),
-            &doc.scene.parent_world_matrix_at(top, frame),
-            settings.world,
-        );
+    for &top in &tops {
+        let above = poses.parent_world(&doc.scene, top);
+        let across = joints::mirror(settings.axis.index(), &above, settings.world);
         for id in subtree(&doc.scene, top) {
             let Some(node) = doc.scene.get(id) else { continue };
             let mut data = node.data.clone();
@@ -540,6 +548,30 @@ pub(crate) fn mirror_joints(
                 made.push(copy);
             }
         }
+        // Across the same plane, seen from what each goal or pole is in.
+        let plane = above * across * above.inverse();
+        for id in ik_nulls(&doc.scene, top) {
+            let own = |&other: &NodeId| other == id || doc.scene.is_ancestor_of(other, id);
+            if copies.contains_key(&id) || tops.iter().any(own) {
+                continue;
+            }
+            let Some(node) = doc.scene.get(id) else { continue };
+            let inside = poses.parent_world(&doc.scene, id);
+            let across = inside.inverse() * plane * inside;
+            if !across.is_finite() {
+                continue; // in something without size: shared
+            }
+            let mut data = node.data.clone();
+            match TurnedOver::across(&across) {
+                Some(numbers) => turn_over(&mut data, &numbers),
+                None => turn_askew(&mut data, &across),
+            }
+            let name = other_side(&data.name, &settings.find, &settings.replace);
+            data.name = doc.scene.unique_name(&name);
+            let parent = node.parent();
+            let index = doc.scene.index_in_parent(id).map_or(usize::MAX, |i| i + 1);
+            copies.insert(id, steps.apply(doc, SceneEdit::Insert { parent, index, data })?);
+        }
     }
     // Links between copied objects point to the copies.
     for &copy in copies.values() {
@@ -556,6 +588,114 @@ pub(crate) fn mirror_joints(
         nodes: made,
         inverses: steps.finish(),
     }))
+}
+
+/// The Nulls that IK tags on `top` and the joints below it reach or point to.
+fn ik_nulls(scene: &Scene, top: NodeId) -> Vec<NodeId> {
+    let mut found = Vec::new();
+    for id in subtree(scene, top) {
+        for tag in scene.get(id).map_or(&[][..], |n| &n.data.tags) {
+            let Tag::Ik(ik) = tag else { continue };
+            for id in [ik.goal, ik.pole].into_iter().flatten() {
+                let null = scene.get(id).is_some_and(|n| matches!(n.data.kind, ObjectKind::Null));
+                if null && !found.contains(&id) {
+                    found.push(id);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The first and the last joint of the chain that Add IK works on: the
+/// selected joints' topmost and lowest, all on one way down; from a single one
+/// the way goes to the end of its first branch. `None` when there is no such
+/// chain, or its first joint has an IK tag already.
+#[must_use]
+pub(crate) fn ik_ends(scene: &Scene, selection: &[NodeId]) -> Option<(NodeId, NodeId)> {
+    let mut joints: Vec<NodeId> = selection.iter().copied().filter(|&id| is_joint(scene, id)).collect();
+    let depth = |id: NodeId| std::iter::successors(Some(id), |&id| scene.get(id)?.parent()).count();
+    joints.sort_by_key(|&id| depth(id));
+    let root = *joints.first()?;
+    let end = if joints.len() == 1 {
+        let mut end = root;
+        while let Some(below) = joint_below(scene, end) {
+            end = below;
+        }
+        end
+    } else {
+        *joints.last()?
+    };
+    let one_way = joints.windows(2).all(|pair| scene.is_ancestor_of(pair[0], pair[1]));
+    let tagged = scene.get(root)?.data.tags.iter().any(|t| matches!(t, Tag::Ik(_)));
+    (root != end && one_way && !tagged).then_some((root, end))
+}
+
+/// Gives the chain from joint `root` down to `end` an IK tag, a goal (a Null
+/// where the end is, turned like it) and, with a joint between them, a pole in
+/// front of the middle one. Nothing that is shown moves.
+pub(crate) fn add_ik(doc: &mut Document, root: NodeId, end: NodeId) -> Result<Done, SceneError> {
+    let scene = &doc.scene;
+    let poses = crate::commands::posed(doc);
+    let chain = ik_chain(scene, root, end);
+    let name = scene.get(end).ok_or(SceneError::NodeNotFound)?.data.name.clone();
+    let places: Vec<Vec3> = chain
+        .iter()
+        .map(|&id| poses.world(scene, id).w_axis.truncate())
+        .collect();
+    let null = |name: String, place: Vec3| {
+        let mut data = NodeData::new(name, ObjectKind::Null);
+        data.transform.position = place;
+        data
+    };
+    let there = poses.world(scene, end);
+    let mut goal = null(format!("{name} Goal"), there.w_axis.truncate());
+    goal.transform.set_rotation_quat(rotation_of(&there));
+    let pole = places
+        .get(places.len() / 2)
+        .filter(|_| places.len() > 2)
+        .and_then(|&middle| {
+            let (from, to) = (*places.first()?, *places.last()?);
+            let side = ik::side(&places, rotation_of(&poses.world(scene, root)) * Vec3::X)?;
+            // In front of the middle joint, seen from the line between the ends.
+            let along = (to - from).normalize_or_zero();
+            let on_line = from + along * (middle - from).dot(along);
+            let length: f32 = places.windows(2).map(|p| p[0].distance(p[1])).sum();
+            Some(null(
+                format!("{name} Pole"),
+                on_line + side * ((middle - on_line).dot(side).max(0.0) + length * 0.5),
+            ))
+        });
+    // At the top of the tree, after what the chain is in: a goal inside the
+    // chain would move with it.
+    let mut top = root;
+    while let Some(above) = scene.get(top).and_then(grid4d_scene::Node::parent) {
+        top = above;
+    }
+    let index = scene.index_in_parent(top).map_or(usize::MAX, |i| i + 1);
+    let mut steps = Steps::default();
+    let mut insert = |doc: &mut Document, mut data: NodeData, index: usize| {
+        data.name = doc.scene.unique_name(&data.name);
+        let parent = None;
+        steps.apply(doc, SceneEdit::Insert { parent, index, data })
+    };
+    let goal = insert(doc, goal, index)?;
+    let pole = match pole {
+        Some(pole) => Some(insert(doc, pole, index.saturating_add(1))?),
+        None => None,
+    };
+    let mut data = doc.scene.get(root).ok_or(SceneError::NodeNotFound)?.data.clone();
+    data.tags.push(Tag::Ik(grid4d_scene::Ik {
+        end: Some(end),
+        goal: Some(goal),
+        pole,
+        ..grid4d_scene::Ik::default()
+    }));
+    steps.apply(doc, SceneEdit::SetData { id: root, data })?;
+    Ok(Done {
+        nodes: vec![goal],
+        inverses: steps.finish(),
+    })
 }
 
 /// The name of a joint's mirror image: `find` and `replace` exchanged,
@@ -589,7 +729,7 @@ fn turn_tracks_over(tracks: &mut [Track], numbers: &TurnedOver) {
         let (factor, plus) = match track.param {
             Param::Position(axis) => numbers.position[axis.index()],
             Param::Rotation(axis) => numbers.rotation[axis.index()],
-            Param::Scale(_) | Param::Object(_) | Param::PathPosition => continue,
+            _ => continue,
         };
         track.curve = Curve::from_keys(track.curve.keys().iter().map(|key| Key {
             value: key.value * factor + plus,
@@ -868,16 +1008,26 @@ mod tests {
             curve: Curve::from_keys([Key::new(0.0, 0.2), Key::new(20.0, 1.2)]),
         });
         // A tag that names another joint of the leg.
-        doc.scene.get_mut(hips).unwrap().data.tags.push(Tag::Target {
-            target: None,
-            up: Some(ids[4]),
-            pitch: true,
-        });
-        doc.scene.get_mut(ids[3]).unwrap().data.tags.push(Tag::Target {
-            target: None,
-            up: Some(ids[4]),
-            pitch: true,
-        });
+        doc.scene
+            .get_mut(hips)
+            .unwrap()
+            .data
+            .tags
+            .push(Tag::Target(grid4d_scene::Target {
+                target: None,
+                up: Some(ids[4]),
+                ..grid4d_scene::Target::default()
+            }));
+        doc.scene
+            .get_mut(ids[3])
+            .unwrap()
+            .data
+            .tags
+            .push(Tag::Target(grid4d_scene::Target {
+                target: None,
+                up: Some(ids[4]),
+                ..grid4d_scene::Target::default()
+            }));
 
         for (world, axis) in [(false, Axis::X), (true, Axis::X), (true, Axis::Z)] {
             let settings = MirrorSettings {
@@ -921,7 +1071,7 @@ mod tests {
                 doc.scene.get_mut(id).unwrap().data.transform.rotation.y -= 0.7;
             }
             let up = |id: NodeId| match doc.scene.get(id).unwrap().data.tags.first() {
-                Some(&Tag::Target { up, .. }) => up,
+                Some(Tag::Target(target)) => target.up,
                 _ => None,
             };
             assert_eq!((up(copies[2]), up(ids[3])), (Some(copies[3]), Some(ids[4])));
@@ -970,5 +1120,134 @@ mod tests {
         points_along_bones(&doc, &ids);
         moved.restore(&mut doc.scene);
         assert_eq!(grid4d_io::to_bytes(&doc).unwrap(), before);
+    }
+
+    /// Hip, knee, ankle and toes, bent, inside a moved group.
+    fn leg(doc: &mut Document) -> Vec<NodeId> {
+        chain(
+            doc,
+            &[
+                Vec3::new(10.0, 90.0, 0.0),
+                Vec3::new(10.0, 48.0, 5.0),
+                Vec3::new(10.0, 8.0, 0.0),
+                Vec3::new(10.0, 0.0, 14.0),
+            ],
+        )
+    }
+
+    #[test]
+    fn add_ik_takes_the_joints_from_the_first_selected_to_the_last() {
+        let mut doc = Document::new("Leg");
+        let joints = leg(&mut doc);
+        let scene = &doc.scene;
+        assert_eq!(ik_ends(scene, &[joints[2], joints[0]]), Some((joints[0], joints[2])));
+        assert_eq!(ik_ends(scene, &joints[1..]), Some((joints[1], joints[3])));
+        assert_eq!(ik_ends(scene, &joints[..1]), Some((joints[0], joints[3])), "to its end");
+        assert_eq!(ik_ends(scene, &joints[3..]), None, "nothing below");
+        assert_eq!(ik_ends(scene, &[]), None);
+        let other = place_joint(&mut doc, Vec3::X * 40.0, Some(joints[0]), false)
+            .unwrap()
+            .nodes[0];
+        assert_eq!(ik_ends(&doc.scene, &[joints[2], other]), None, "two branches");
+    }
+
+    #[test]
+    fn add_ik_moves_nothing_and_the_foot_then_stays_on_its_goal() {
+        let mut doc = Document::new("Leg");
+        let joints = leg(&mut doc);
+        let group = doc
+            .scene
+            .insert(Node::new("Body", ObjectKind::Null).with_position(Vec3::new(-20.0, 3.0, 8.0)));
+        doc.scene.get_mut(group).unwrap().data.transform.rotation.x = 0.4;
+        doc.scene.reparent(joints[0], Some(group), false).unwrap();
+        let shown = |doc: &Document| {
+            let poses = Poses::at(&doc.scene, FRAME);
+            joints
+                .iter()
+                .map(|&id| poses.world(&doc.scene, id))
+                .collect::<Vec<Mat4>>()
+        };
+        let before = shown(&doc);
+        let start = doc.scene.len();
+        let done = add_ik(&mut doc, joints[0], joints[2]).unwrap();
+        let goal = done.nodes[0];
+        let after = Poses::at(&doc.scene, FRAME);
+        for (now, was) in shown(&doc).into_iter().zip(&before) {
+            assert!(now.abs_diff_eq(*was, 2e-2), "{now} was {was}");
+        }
+        assert_eq!(doc.scene.len(), start + 2, "a goal and a pole");
+        assert_eq!(doc.scene.roots()[1], goal, "next to the character");
+        let Some(&Tag::Ik(ik)) = doc.scene.get(joints[0]).unwrap().data.tags.first() else {
+            panic!("no IK tag");
+        };
+        assert_eq!((ik.end, ik.goal), (Some(joints[2]), Some(goal)));
+        let knee = after.world(&doc.scene, joints[1]).w_axis.truncate();
+        let pole = after.world(&doc.scene, ik.pole.unwrap()).w_axis.truncate();
+        let front = after.world(&doc.scene, group).z_axis.truncate();
+        assert!((pole - knee).dot(front) > 30.0, "in front of the knee: {pole} {knee}");
+        assert_eq!(ik_ends(&doc.scene, &joints), None, "it has its IK now");
+
+        // The hips go down: the foot stays, the toes with it.
+        doc.scene.get_mut(joints[0]).unwrap().data.transform.position.y -= 25.0;
+        for (now, was) in shown(&doc).into_iter().zip(&before).skip(2) {
+            assert!(now.abs_diff_eq(*was, 2e-2), "{now} was {was}");
+        }
+        doc.scene.get_mut(joints[0]).unwrap().data.transform.position.y += 25.0;
+        for inverse in done.inverses {
+            doc.apply(inverse).unwrap();
+        }
+        assert_eq!(doc.scene.len(), start);
+        assert!(doc.scene.get(joints[0]).unwrap().data.tags.is_empty());
+    }
+
+    #[test]
+    fn a_mirrored_leg_gets_its_own_goal_and_pole() {
+        let mut doc = Document::new("Legs");
+        let joints = leg(&mut doc);
+        for (id, name) in joints.iter().zip(["Left Hip", "Left Knee", "Left Ankle", "Left Toes"]) {
+            doc.scene.get_mut(*id).unwrap().data.name = name.to_owned();
+        }
+        let goal = add_ik(&mut doc, joints[0], joints[2]).unwrap().nodes[0];
+        doc.scene.get_mut(goal).unwrap().data.transform.position += Vec3::new(4.0, 12.0, 20.0);
+        let count = doc.scene.len();
+        let done = mirror_joints(&mut doc, &joints[..1], &MirrorSettings::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            doc.scene.len(),
+            count + joints.len() + 2,
+            "the joints, a goal and a pole"
+        );
+        let named = |name: &str| doc.scene.iter().find(|(_, n)| n.data.name == name).unwrap().0;
+        let Some(&Tag::Ik(ik)) = doc.scene.get(done.nodes[0]).unwrap().data.tags.first() else {
+            panic!("no IK tag");
+        };
+        assert_eq!(ik.end, Some(named("Right Ankle")));
+        assert_eq!(
+            (ik.goal, ik.pole),
+            (Some(named("Right Ankle Goal")), Some(named("Right Ankle Pole")))
+        );
+        // Bent alike, on the other side.
+        let poses = Poses::at(&doc.scene, FRAME);
+        let across = Vec3::new(-1.0, 1.0, 1.0);
+        for name in ["Hip", "Knee", "Ankle", "Toes"] {
+            let place = |side: &str| {
+                poses
+                    .world(&doc.scene, named(&format!("{side} {name}")))
+                    .w_axis
+                    .truncate()
+            };
+            let (left, right) = (place("Left"), place("Right"));
+            assert!(right.abs_diff_eq(left * across, 2e-2), "{name}: {left} {right}");
+        }
+    }
+
+    #[test]
+    fn a_chain_of_one_bone_gets_no_pole() {
+        let mut doc = Document::new("Bone");
+        let joints = chain(&mut doc, &[Vec3::ZERO, Vec3::X * 20.0]);
+        add_ik(&mut doc, joints[0], joints[1]).unwrap();
+        let tag = doc.scene.get(joints[0]).unwrap().data.tags[0].clone();
+        assert!(matches!(tag, Tag::Ik(ik) if ik.goal.is_some() && ik.pole.is_none()));
     }
 }
